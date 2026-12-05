@@ -1,0 +1,12 @@
+spec: spec.md
+specId: money
+rules:
+  - id: R-money-001
+    statement: A refund never exceeds the amount paid
+    source:
+      file: spec.md
+      line: 3
+    kind: limit
+    criticality: money
+    pinned: {}
+    witness: null

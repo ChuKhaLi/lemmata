@@ -1,0 +1,10 @@
+# The repo root has no tests of its own: the evidence lives in the nested package packages/api, which has its own
+# package.json, vitest, typescript, vitest.config.ts and tsconfig.json.
+suites:
+  api:
+    runner: vitest
+    root: packages/api
+    evidenceDir: packages/api/tests/lemmata
+    vitestConfig: packages/api/vitest.config.ts
+    tsconfig: packages/api/tsconfig.json
+    description: order API (its own vitest)

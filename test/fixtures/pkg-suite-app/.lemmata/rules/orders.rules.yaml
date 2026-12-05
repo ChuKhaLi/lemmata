@@ -1,0 +1,23 @@
+spec: spec.md
+specId: orders
+rules:
+  - id: R-orders-001
+    statement: An order total never goes below zero
+    source:
+      file: spec.md
+      line: 3
+    kind: behavior
+    criticality: normal
+    pinned: {}
+    suite: api
+    witness: null
+  - id: R-orders-002
+    statement: An order keeps its line items
+    source:
+      file: spec.md
+      line: 5
+    kind: behavior
+    criticality: normal
+    pinned: {}
+    suite: api
+    witness: null

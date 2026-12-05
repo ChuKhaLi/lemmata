@@ -1,0 +1,308 @@
+import { describe, expect, it } from 'vitest';
+import { renderMarkdown, renderSummary, suiteWitnessLine } from '../../src/report/render.js';
+import type { Rule, RuleSet } from '../../src/rules/schema.js';
+import type { Color, RuleStatus } from '../../src/grade/grade.js';
+import type { SurvivorRecord } from '../../src/evidence/survivors.js';
+
+function rule(id: string, over: Partial<Rule> = {}): Rule {
+  return {
+    id,
+    statement: 's',
+    source: { file: 'spec.md', line: 1 },
+    kind: 'behavior',
+    criticality: 'normal',
+    pinned: {},
+    target_level: 'L2',
+    witness: 'w',
+    ...over,
+  };
+}
+function st(id: string, color: Color, over: Partial<RuleStatus> = {}, r: Partial<Rule> = {}): RuleStatus {
+  return {
+    rule: rule(id, r),
+    achieved: color === 'green' ? 'L2' : 'L0',
+    color,
+    reasons: color === 'green' ? [] : ['no-evidence'],
+    tests: [],
+    property: null,
+    mutation: null,
+    ...over,
+  };
+}
+const set = (rules: Rule[] = []): RuleSet => ({ spec: 'spec.md', specId: 'checkout', rules });
+
+describe('renderMarkdown', () => {
+  it('names the witness mode in meta mode only', () => {
+    const line = 'witness: meta (attributed by stack caller; fast-check identity not checked)';
+    expect(renderMarkdown(set(), [st('R-a-001', 'green')], { witness: 'meta' })).toContain(line);
+    expect(renderMarkdown(set(), [st('R-a-001', 'green')], { witness: 'file' })).not.toContain('witness:');
+    expect(renderMarkdown(set(), [st('R-a-001', 'green')])).not.toContain('witness:');
+  });
+
+  it('has title and counts line', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green'), st('R-a-002', 'red'), st('R-a-003', 'red'), st('R-a-004', 'yellow')]);
+    expect(md).toContain('# lemmata — checkout');
+    expect(md).toContain('🔴 2 · 🟡 1 · 🟢 1');
+    expect(md).toContain('| Rule | Kind | Criticality | Achieved / Target | Property | Mutation | Status | Reasons |');
+  });
+
+  it('orders red, yellow, green then by id', () => {
+    const md = renderMarkdown(set(), [
+      st('R-a-001', 'green'),
+      st('R-a-003', 'yellow'),
+      st('R-a-005', 'red'),
+      st('R-a-002', 'red'),
+    ]);
+    const pos = (id: string) => md.indexOf(`| ${id} |`);
+    expect(pos('R-a-002')).toBeLessThan(pos('R-a-005'));
+    expect(pos('R-a-005')).toBeLessThan(pos('R-a-003'));
+    expect(pos('R-a-003')).toBeLessThan(pos('R-a-001'));
+    expect(md).toContain('🔴 red');
+    expect(md).toContain('🟡 yellow');
+    expect(md).toContain('🟢 green');
+  });
+
+  it('escapes pipes, backslashes, backticks, angle brackets and newlines in user text', () => {
+    const BS = String.fromCharCode(92);
+    const md = renderMarkdown(
+      set(),
+      [
+        st('R-a|1', 'red', {
+          reasons: ['a|b\nc'],
+          tests: [{ file: 'f.ts', name: 'x|y\nz', status: 'fail', ruleIds: [] }],
+        }, { statement: 'st|mt `c` <b> ' + BS + 'q' }),
+      ],
+    );
+    expect(md).toContain('a' + BS + '|b c');
+    expect(md).toContain('f.ts — x' + BS + '|y z — fail');
+    expect(md).toContain('R-a' + BS + '|1');
+    expect(md).toContain('st' + BS + '|mt ' + BS + '`c' + BS + '` &lt;b> ' + BS + BS + 'q');
+    expect(md).not.toContain('<b>');
+    // The table row has exactly 6 cells when split on unescaped pipes.
+    const row = md.split('\n').find((l) => l.startsWith('| R-a'))!;
+    const cells = row.split(new RegExp('(?<!' + BS + BS + ')\\|')).slice(1, -1);
+    expect(cells).toHaveLength(8);
+  });
+
+  it('escapes specId in title and summary', () => {
+    const BS = String.fromCharCode(92);
+    const s: RuleSet = { spec: 'x', specId: 'a|b', rules: [] };
+    expect(renderMarkdown(s, [])).toContain('# lemmata — a' + BS + '|b');
+    expect(renderSummary([{ set: s, statuses: [] }])).toContain('a' + BS + '|b: ');
+  });
+
+  it('annotates reached-but-not-accepted levels', () => {
+    const md = renderMarkdown(set(), [
+      st('R-a-001', 'red', { achieved: 'L2', reasons: ['not-locked'] }),
+      st('R-a-002', 'green'),
+    ]);
+    const rows = md.split('\n');
+    expect(rows.find((l) => l.startsWith('| R-a-001'))).toContain('L2 / L2 (not accepted)');
+    expect(rows.find((l) => l.startsWith('| R-a-002'))).not.toContain('not accepted');
+  });
+
+  it('renders an all-green report', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green'), st('R-a-002', 'green')]);
+    expect(md).toContain('🔴 0 · 🟡 0 · 🟢 2');
+    expect(md).not.toContain('###');
+    expect(md).not.toContain('🔴 red');
+  });
+
+  it('lists tests only for non-green rules', () => {
+    const tests = [{ file: 'f.ts', name: 'n1', status: 'pass' as const, ruleIds: [] }];
+    const md = renderMarkdown(set(), [st('R-a-001', 'green', { tests }), st('R-a-002', 'yellow', { tests: [{ ...tests[0]!, name: 'n2' }] })]);
+    expect(md).toContain('f.ts — n2 — pass');
+    expect(md).not.toContain('f.ts — n1 — pass');
+  });
+});
+
+describe('renderMarkdown surviving mutants', () => {
+  const tests = [{ file: 'f.ts', name: 'n1', status: 'pass' as const, ruleIds: [] }];
+  const surv = (i: number, over: Partial<SurvivorRecord> = {}): SurvivorRecord => ({
+    file: 'src/a.ts',
+    line: 3 + i,
+    column: 1,
+    endLine: 3 + i,
+    endColumn: 8,
+    mutator: 'ConditionalExpression',
+    replacement: 'true',
+    original: 'x > 36',
+    function: 'Cart.total',
+    why: 'survived',
+    ...over,
+  });
+  const red = (survivors?: SurvivorRecord[]): RuleStatus =>
+    st('R-x-001', 'red', { tests, mutation: { covered: 3, killed: 1, score: 0.33, ...(survivors ? { survivors } : {}) } });
+
+  it('a rule below threshold lists its surviving mutants', () => {
+    const md = renderMarkdown(set(), [red([surv(0), surv(1, { why: 'killed-by-other' })])]);
+    expect(md).toContain('Surviving mutants (2):');
+    expect(md).toContain('- src/a.ts:3 Cart.total — ConditionalExpression: `x > 36` → `true` (survived)');
+    expect(md).toContain('- src/a.ts:4 Cart.total — ConditionalExpression: `x > 36` → `true` (killed-by-other)');
+  });
+
+  it('more than 30 survivors: 30 lines and a pointer to the command', () => {
+    const md = renderMarkdown(set(), [red(Array.from({ length: 35 }, (_, i) => surv(i)))]);
+    expect(md).toContain('Surviving mutants (35):');
+    expect(md.split('\n').filter((l) => l.startsWith('- src/a.ts:'))).toHaveLength(30);
+    expect(md).toContain('… and 5 more (all in the mutation cache; lemmata evidence --rule R-x-001 --survivors)');
+  });
+
+  it('no survivors field: no section', () => {
+    expect(renderMarkdown(set(), [red()])).not.toContain('Surviving mutants');
+    expect(renderMarkdown(set(), [red([])])).not.toContain('Surviving mutants');
+  });
+
+  it('outOfScope survivors end the section with a count line', () => {
+    const r = (outOfScope?: number): RuleStatus =>
+      st('R-x-001', 'red', { tests, mutation: { covered: 3, killed: 1, score: 0.33, survivors: [surv(0)], ...(outOfScope === undefined ? {} : { outOfScope }) } });
+    const lines = renderMarkdown(set(), [r(72)]).trimEnd().split('\n');
+    expect(lines.at(-1)).toBe("+ 72 outside the rule's scope");
+    expect(renderMarkdown(set(), [r(0)])).not.toContain('outside the rule');
+    expect(renderMarkdown(set(), [r()])).not.toContain('outside the rule');
+  });
+
+  it('every survivor outside the scope: the count line alone, no empty survivors header', () => {
+    const r = st('R-x-001', 'red', { tests, mutation: { covered: 3, killed: 1, score: 0.33, survivors: [], outOfScope: 4 } });
+    const md = renderMarkdown(set(), [r]);
+    expect(md.trimEnd().split('\n').at(-1)).toBe("+ 4 outside the rule's scope");
+    expect(md).not.toContain('Surviving mutants');
+    const green = st('R-x-001', 'green', { tests, mutation: { covered: 3, killed: 3, score: 1, survivors: [], outOfScope: 4 } });
+    expect(renderMarkdown(set(), [green])).not.toContain('outside the rule');
+  });
+
+  it('escapes repo-derived text in survivor lines', () => {
+    const md = renderMarkdown(set(), [red([surv(0, { original: 'a | b', function: '<anon>' })])]);
+    expect(md).toContain('a ' + String.fromCharCode(92) + '| b');
+    expect(md).toContain('&lt;anon>');
+  });
+});
+
+describe('renderSummary', () => {
+  it('ends with BLOCKED when any red', () => {
+    const out = renderSummary([
+      { set: set(), statuses: [st('R-a-001', 'red'), st('R-a-002', 'green')] },
+      { set: { ...set(), specId: 'other' }, statuses: [st('R-b-001', 'yellow')] },
+    ]);
+    const lines = out.trimEnd().split('\n');
+    expect(lines[0]).toBe('checkout: 🔴 1 🟡 0 🟢 1');
+    expect(lines[1]).toBe('other: 🔴 0 🟡 1 🟢 0');
+    expect(lines.at(-1)).toBe('BLOCKED');
+  });
+  it('is just OK for no specs', () => {
+    expect(renderSummary([])).toBe('OK\n');
+  });
+  it('ends with OK otherwise', () => {
+    const out = renderSummary([{ set: set(), statuses: [st('R-a-001', 'yellow')] }]);
+    expect(out.trimEnd().split('\n').at(-1)).toBe('OK');
+  });
+});
+
+describe('renderMarkdown property and mutation columns', () => {
+  it('prints killed/covered (score) and runs/skips', () => {
+    const md = renderMarkdown(
+      set([rule('R-a-001')]),
+      [st('R-a-001', 'green', { property: { numRuns: 100, numSkips: 0 }, mutation: { covered: 10, killed: 9, score: 0.9 } })],
+    );
+    expect(md).toContain('| Property | Mutation |');
+    expect(md).toContain('100/0');
+    expect(md).toContain('9/10 (0.90)');
+  });
+  it('mutation cell shows targets and (cached)', () => {
+    const md = renderMarkdown(
+      set([rule('R-a-001')]),
+      [st('R-a-001', 'green', { mutation: { covered: 390, killed: 355, score: 355 / 390, targets: 5, cached: true } })],
+    );
+    expect(md).toContain('355/390 (0.91) · 5 files (cached)');
+  });
+  it('scoped cell shows scoped and whole scores', () => {
+    const md = renderMarkdown(
+      set([rule('R-a-001')]),
+      [
+        st('R-a-001', 'green', {
+          mutation: {
+            covered: 52, killed: 46, score: 46 / 52, targets: 3, scope: ['src/a.ts#f'],
+            whole: { covered: 124, killed: 46, score: 46 / 124 },
+          },
+        }),
+      ],
+    );
+    expect(md).toContain('46/52 (0.88) scoped · whole 46/124 (0.37) · 3 files');
+  });
+  it('scoped cell keeps the (cached) suffix at the end', () => {
+    const md = renderMarkdown(
+      set([rule('R-a-001')]),
+      [
+        st('R-a-001', 'green', {
+          mutation: {
+            covered: 52, killed: 46, score: 46 / 52, targets: 3, cached: true, scope: ['src/a.ts#f'],
+            whole: { covered: 124, killed: 46, score: 46 / 124 },
+          },
+        }),
+      ],
+    );
+    expect(md).toContain('46/52 (0.88) scoped · whole 46/124 (0.37) · 3 files (cached)');
+  });
+  it('unscoped cell has no scoped/whole text', () => {
+    const md = renderMarkdown(set([rule('R-a-001')]), [st('R-a-001', 'green', { mutation: { covered: 10, killed: 9, score: 0.9 } })]);
+    expect(md).not.toContain('scoped');
+    expect(md).not.toContain('whole');
+  });
+  it('shows a dash when absent', () => {
+    const md = renderMarkdown(set([rule('R-a-001')]), [st('R-a-001', 'red')]);
+    expect(md).toMatch(/\| \u2014 \| \u2014 \|/);
+  });
+});
+
+describe('renderMarkdown suite column', () => {
+  it('rules all in main (or without a suite) render exactly as before', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green'), st('R-a-002', 'red', {}, { suite: 'main' })]);
+    expect(md).toBe(
+      [
+        '# lemmata \u2014 checkout',
+        '',
+        '\ud83d\udd34 1 \u00b7 \ud83d\udfe1 0 \u00b7 \ud83d\udfe2 1',
+        '',
+        '| Rule | Kind | Criticality | Achieved / Target | Property | Mutation | Status | Reasons |',
+        '| --- | --- | --- | --- | --- | --- | --- | --- |',
+        '| R-a-002 | behavior | normal | L0 / L2 | \u2014 | \u2014 | \ud83d\udd34 red | no-evidence |',
+        '| R-a-001 | behavior | normal | L2 / L2 | \u2014 | \u2014 | \ud83d\udfe2 green |  |',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('a rule outside main adds a Suite column to every row', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green'), st('R-a-002', 'red', {}, { suite: 'web' })]);
+    const lines = md.split('\n');
+    expect(lines).toContain('| Rule | Suite | Kind | Criticality | Achieved / Target | Property | Mutation | Status | Reasons |');
+    expect(lines).toContain('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    expect(lines).toContain('| R-a-002 | web | behavior | normal | L0 / L2 | \u2014 | \u2014 | \ud83d\udd34 red | no-evidence |');
+    expect(lines).toContain('| R-a-001 | main | behavior | normal | L2 / L2 | \u2014 | \u2014 | \ud83d\udfe2 green |  |');
+  });
+
+  it('each non-main suite with rules in the set gets a witness line; main-only sets get none', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green'), st('R-a-002', 'red', {}, { suite: 'web' }), st('R-a-003', 'green', {}, { suite: 'admin' })]);
+    const lines = md.split('\n');
+    expect(lines).toContain('web suite: witness meta, no runtime import guard');
+    expect(lines).toContain('admin suite: witness meta, no runtime import guard');
+    expect(lines.indexOf('admin suite: witness meta, no runtime import guard')).toBeLessThan(lines.indexOf('web suite: witness meta, no runtime import guard'));
+    expect(renderMarkdown(set(), [st('R-a-001', 'green')])).not.toContain('suite:');
+  });
+
+  it('a guarded suite (runner: vitest) gets the witness line without the no-guard note', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green', {}, { suite: 'worker' }), st('R-a-002', 'green', {}, { suite: 'web' })], { guardedSuites: new Set(['worker']) });
+    const lines = md.split('\n');
+    expect(lines).toContain('worker suite: witness meta');
+    expect(lines).toContain('web suite: witness meta, no runtime import guard');
+  });
+});
+
+describe('suiteWitnessLine', () => {
+  it('suiteWitnessLine guarded', () => {
+    expect(suiteWitnessLine('worker', true)).toBe('worker suite: witness meta');
+  });
+  it('suiteWitnessLine unguarded', () => {
+    expect(suiteWitnessLine('web', false)).toBe('web suite: witness meta, no runtime import guard');
+  });
+});

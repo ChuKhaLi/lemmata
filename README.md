@@ -1,0 +1,91 @@
+# lemmata
+
+Check AI-written code against locked spec rules.
+
+lemmata reads your spec documents, drafts rules from them with an LLM, and lets you review and lock those rules. It then drafts evidence tests tagged with a rule id, and `verify` runs them and grades how well each rule is proven. Each rule in a spec is a lemma that needs its own proof.
+
+## Levels
+
+`verify` grades every locked rule. The levels it can award:
+
+| level | meaning |
+|---|---|
+| L0 | no proof: no evidence tagged with the rule, a failing or skipped test, no witness reached from the rule's own tests, or a forced-red problem (a cheat found in the evidence, a lock violation, a run error, a broken contract) |
+| L2 | every test tagged with the rule passes and one of them recorded a witness (`lemmata/witness`) from the rule's own test file, showing it reached the code it claims to check |
+| L3 | L2, plus a property test that ran (not mostly skipped) and a Stryker mutation score at or above `mutationThreshold` (default 0.8) over enough covered mutants (`verify.mutationMinMutants`, default 10) |
+
+Rules also carry a `target_level` (L1 to L4). `verify` never awards L1 or L4: a target of L1 or L2 asks for L2, a target of L3 asks for L3, and a target of L4 cannot be reached yet, so such a rule never shows green (its evidence is still drafted and mutation-tested like an L3 rule). A rule below its target reports why (for example `mutation-unavailable:timeout` keeps it at L2) and shows red or yellow depending on its criticality and `blockOn`.
+
+## Requirements
+
+- Node >= 20.16
+- vitest in the repository you check (the evidence tests are vitest tests)
+- Stryker, for L3 mutation scores
+- An LLM backend for the commands that draft (`lock`, `evidence`, `init`, `seed`, `check-plan`); see [LLM backend](docs/config.md#llm-backend) in docs/config.md
+
+## Install
+
+From git:
+
+```sh
+npm install --save-dev git+https://github.com/ChuKhaLi/lemmata.git
+```
+
+The package builds itself on install (`prepare` runs `tsc`) and provides the `lemmata` command plus two imports: `lemmata/witness` (used by evidence tests) and `lemmata/guard`.
+
+## Quick start
+
+Run these from the root of the repository you want to check. Every command takes `--root <dir>` (default `.`).
+
+```sh
+lemmata init                  # optional: audit existing code against the spec rules
+lemmata lock                  # draft rules from your specs; review the drafts
+lemmata lock --accept         # promote the reviewed drafts to locked rules and hash them (no LLM calls)
+lemmata evidence              # draft rule-tagged evidence tests and an interface contract; review them
+lemmata lock --accept         # lock the evidence you reviewed
+lemmata verify                # run the evidence and print each rule's level
+```
+
+Changing or removing an already-locked rule, or changing locked evidence, needs `lock --accept --allow-changes`.
+
+Specs are read from `docs/superpowers/specs/*-design.md` (the rule set id is the file name without `-design.md`); `check-plan` reads plans from `docs/superpowers/plans/*.md`.
+
+## Commands
+
+| command | what it does |
+|---|---|
+| `lemmata lock [--accept] [--allow-changes] [--spec <pathOrSpecId>]` | draft rules from specs; with `--accept`, lock reviewed drafts |
+| `lemmata evidence [--spec <specId>] [--rule <id...>] [--suite <name>] [--survivors] [--trial]` | draft evidence tests from locked rules; `--survivors` aims new tests at the surviving mutants of the last `verify --cache` |
+| `lemmata verify [--cache]` | run the evidence and grade each rule; `--cache` keeps per-rule mutation scores outside the repo (ignored when `CI` is set) |
+| `lemmata check-plan [--plan <path>] [--spec <specId>]` | compare locked rules with an implementation plan and report the rules it does not cover |
+| `lemmata init [--spec <path\|specId>] [--expect <file>]` | audit existing code against spec rules (sends code to the model) |
+| `lemmata seed <commits...> [--force]` | turn old fix commits into draft patches that bring each bug back at HEAD |
+| `lemmata invert [commits...] [--seeds [manifest]] [--mutation] [--at-commit] [--spec <specId>]` | revert old fix commits (or apply approved seeds) in a throwaway worktree and report which rules turn red |
+
+Exit code 0 is a pass, 1 a failed check, 2 a usage or configuration error.
+
+## The `.lemmata/` directory
+
+```
+.lemmata/
+  config.yaml     settings (backend, cost ceiling, verify, suites, ...)
+  rules/          locked rules
+  contracts/      interface contracts for the evidence
+  drafts/         rules and evidence waiting for review
+  seeds/          seeded-bug patches (seeds.yaml)
+  reports/        verify, init and invert reports
+  lock.json       hashes of everything locked
+  costs.jsonl     LLM cost log
+```
+
+Evidence tests live outside `.lemmata/`, in `tests/lemmata/` by default (`evidenceDir` in `config.yaml`; each package suite has its own).
+
+Commit `rules/`, `contracts/`, `config.yaml` and `lock.json`. Drafts, reports and temporary files are working state.
+
+## Configuration
+
+See [docs/config.md](docs/config.md) for the `verify` keys, package suites and how to run evidence in a non-default vitest setup.
+
+## License
+
+MIT

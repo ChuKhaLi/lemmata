@@ -1,0 +1,1398 @@
+import { cpSync, existsSync, mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parse, stringify } from 'yaml';
+import { acceptDrafts, lockDraft, type LockDeps } from '../../src/lock/draft.js';
+import { CostMeter } from '../../src/llm/meter.js';
+import { LlmError } from '../../src/llm/types.js';
+import { RuleSetSchema, type Rule, type RuleSet } from '../../src/rules/schema.js';
+import { saveRuleSet } from '../../src/rules/store.js';
+import { superpowersAdapter } from '../../src/specs/superpowers.js';
+import { lockAccept, verify } from '../../src/verify.js';
+import { fakeLlm } from '../helpers/fakeLlm.js';
+import { skipTempFiles } from '../helpers/fixtureFilter.js';
+
+vi.mock('../../src/verify.js', async (orig) => {
+  const real = await orig<typeof import('../../src/verify.js')>();
+  return { ...real, lockAccept: vi.fn(real.lockAccept) };
+});
+
+const SPEC = 'docs/superpowers/specs/2026-01-02-cover-cap-design.md';
+const SPEC2 = 'docs/superpowers/specs/2026-01-04-other-design.md';
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'lemmata-draft-'));
+  cpSync(join(__dirname, '../fixtures/sp-repo'), root, { recursive: true, filter: skipTempFiles });
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const out = (o: Record<string, unknown> = {}) => ({
+  existingId: null,
+  statement: 'The covers endpoint must create at most 36 covers per call',
+  quote: 'creates at most 36 covers per call',
+  line: 18,
+  kind: 'limit',
+  criticality: 'normal',
+  witness: 'a request with 37 covers',
+  vague: [],
+  ...o,
+});
+const extracted = (o: Record<string, unknown> = {}) => ({ rules: [out(o)] });
+const vagueCap = extracted({ vague: [{ phrase: 'fail fast', question: 'within how many ms?' }] });
+const noFindings = { findings: [] };
+
+function deps(script: Record<string, unknown>, over: Partial<LockDeps> = {}): LockDeps {
+  return {
+    adapter: superpowersAdapter,
+    extractor: fakeLlm(script),
+    reviewers: [fakeLlm(script)],
+    skipped: [],
+    meter: new CostMeter(root, 100),
+    ...over,
+  };
+}
+const ok = { 'extract:cover-cap': vagueCap, 'review:cover-cap:anthropic': noFindings };
+const draftFiles = () =>
+  existsSync(join(root, '.lemmata/drafts')) ? readdirSync(join(root, '.lemmata/drafts')).sort() : [];
+const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
+
+describe('lockDraft', () => {
+  it('writes draft yaml and review md for each spec; exit 0', async () => {
+    const r = await lockDraft(root, deps(ok), {});
+    expect(r.exitCode).toBe(0);
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+    const set = RuleSetSchema.parse(parse(read('.lemmata/drafts/cover-cap.rules.yaml')));
+    expect(set.rules).toHaveLength(1);
+    expect(set.rules[0]!.pinned).toEqual({ 'fail fast': 'TODO' });
+    expect(r.summary).toContain('cover-cap');
+    expect(existsSync(join(root, '.lemmata/rules'))).toBe(false);
+  });
+
+  it('review md lists TODO pins with spec file:line', async () => {
+    await lockDraft(root, deps(ok), {});
+    const md = read('.lemmata/drafts/cover-cap.review.md');
+    expect(md).toContain('Pin these');
+    expect(md).toContain('R-cover-cap-001');
+    expect(md).toContain('fail fast');
+    expect(md).toContain('within how many ms?');
+    expect(md).toContain(`${SPEC}:18`);
+    expect(md).toMatch(/1 rules? · 1 need a number · 0 rejected · cost \$\d+\.\d\d/);
+    expect(md).not.toContain('Skipped');
+    expect(md).not.toContain('Reviewer findings');
+    expect(md).not.toContain('No evidence will be written');
+  });
+
+  it('review md lists external-contract and global rules as getting no evidence', async () => {
+    const script = {
+      'extract:cover-cap': {
+        rules: [
+          out(),
+          out({ statement: 'POST /groups must return { code }', quote: 'A single call to the covers endpoint', kind: 'external-contract' }),
+          out({ statement: 'Groups must stay behind a flag', quote: 'A single call to the covers endpoint', kind: 'global' }),
+        ],
+      },
+      'review:cover-cap:anthropic': noFindings,
+    };
+    await lockDraft(root, deps(script), {});
+    const md = read('.lemmata/drafts/cover-cap.review.md');
+    expect(md).toContain('## No evidence will be written');
+    expect(md).toMatch(/- R-cover-cap-002 \(external-contract\): POST \/groups must return \{ code \}/);
+    expect(md).toMatch(/- R-cover-cap-003 \(global\): Groups must stay behind a flag/);
+    expect(md).not.toMatch(/- R-cover-cap-001 \(/);
+    expect(md).toMatch(/change the kind to "behavior"/);
+  });
+
+  it('review md lists rules of a non-main suite under a Suite section', async () => {
+    mkdirSync(join(root, '.lemmata'), { recursive: true });
+    writeFileSync(
+      join(root, 'angular.json'),
+      JSON.stringify({ projects: { app: { architect: { test: { builder: '@angular/build:unit-test', options: { tsConfig: 'tsconfig.spec.json' } } } } } }),
+    );
+    writeFileSync(
+      join(root, '.lemmata/config.yaml'),
+      'suites:\n  web:\n    evidenceDir: test/web/lemmata\n    runner: angular\n    description: browser rules\n',
+    );
+    const script = {
+      'extract:cover-cap': {
+        rules: [out(), out({ statement: 'The form must show an error', quote: 'A single call to the covers endpoint', suite: 'web' })],
+      },
+      'review:cover-cap:anthropic': noFindings,
+    };
+    const res = await lockDraft(root, deps(script), {});
+    expect(res.summary).not.toContain('lemmata:');
+    const md = read('.lemmata/drafts/cover-cap.review.md');
+    expect(md).toContain('## Suite: web');
+    expect(md).toMatch(/- R-cover-cap-002: The form must show an error/);
+    expect(md).not.toMatch(/- R-cover-cap-001:/);
+    expect(read('.lemmata/drafts/cover-cap.rules.yaml')).toContain('suite: web');
+  });
+
+  it('review md lists reviewer findings, rejected quotes, dropped ids and skipped reviewers', async () => {
+    const old: Rule = {
+      id: 'R-cover-cap-009',
+      statement: 'old',
+      source: { file: SPEC, line: 1 },
+      kind: 'limit',
+      criticality: 'normal',
+      pinned: {},
+      target_level: 'L2',
+      witness: null,
+    };
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [old] });
+    const script = {
+      'extract:cover-cap': { rules: [out(), out({ statement: 'bogus', quote: 'not in the spec', line: 7 })] },
+      'review:cover-cap:anthropic': {
+        findings: [
+          {
+            ruleId: null,
+            problem: 'missing',
+            detail: 'refund cap not covered',
+            line: 28,
+            quote: 'A refund must never exceed the amount the customer actually paid',
+          },
+          { ruleId: null, problem: 'missing', detail: 'invented gap', line: 3, quote: 'a sentence this spec never says' },
+        ],
+      },
+    };
+    await lockDraft(root, deps(script, { skipped: ['cross-vendor review skipped: GEMINI_API_KEY not set'] }), {});
+    const md = read('.lemmata/drafts/cover-cap.review.md');
+    expect(md).toContain('Reviewer findings');
+    expect(md).toContain('missing');
+    expect(md).toContain('missing (line 28) - refund cap not covered');
+    expect(md).toContain('missing (line unverified) - invented gap');
+    expect(md).not.toContain('(line 3)');
+    expect(md).toContain('Rejected by quote check');
+    expect(md).toContain('model cited line 7 (quote not found)');
+    expect(md).toContain('Dropped from locked rules');
+    expect(md).toContain('R-cover-cap-009');
+    expect(md).toContain('Skipped');
+    expect(md).toContain('GEMINI_API_KEY');
+    expect(md).toMatch(/⚠ 1 reviewer\(s\) skipped/);
+  });
+
+  it('LlmError from extractor -> exit 2, no files under .lemmata/drafts', async () => {
+    const script = { 'extract:cover-cap': new LlmError('extract:cover-cap: refused') };
+    const r = await lockDraft(root, deps(script), {});
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('refused');
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('a failure in review writes nothing for that spec', async () => {
+    const script = { 'extract:cover-cap': extracted(), 'review:cover-cap:anthropic': new Error('boom') };
+    await expect(lockDraft(root, deps(script), {})).rejects.toThrow('boom');
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('cost ceiling after spec 1 of 2 -> exit 2, first draft kept, second named unfinished, costs logged', async () => {
+    cpSync(join(root, SPEC), join(root, SPEC2));
+    const meter = new CostMeter(root, 1.5);
+    const script = {
+      'extract:cover-cap': extracted(),
+      'review:cover-cap:anthropic': noFindings,
+      'extract:other': extracted(),
+      'review:other:anthropic': noFindings,
+    };
+    const d = deps(script, {
+      meter,
+      extractor: fakeLlm(script, { costUsd: 1, meter }),
+      reviewers: [fakeLlm(script, { costUsd: 1, meter })],
+    });
+    const r = await lockDraft(root, d, {});
+    expect(r.exitCode).toBe(2);
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+    expect(r.summary).toContain('cost ceiling');
+    const notDone = r.summary.split('\n').filter((l) => l.includes('not done'));
+    expect(notDone.join('\n')).toContain(SPEC2);
+    expect(notDone.join('\n')).not.toContain('cover-cap-design');
+    expect(read('.lemmata/costs.jsonl').trim().split('\n')).toHaveLength(2);
+  });
+
+  it('--spec limits to one spec; unknown --spec -> exit 2', async () => {
+    cpSync(join(root, SPEC), join(root, SPEC2));
+    const one = await lockDraft(root, deps(ok), { spec: SPEC });
+    expect(one.exitCode).toBe(0);
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+    rmSync(join(root, '.lemmata'), { recursive: true });
+    const bad = await lockDraft(root, deps(ok), { spec: 'docs/nope.md' });
+    expect(bad.exitCode).toBe(2);
+    expect(bad.summary).toContain('docs/nope.md');
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('reviewer failing at runtime -> warning line in review md and summary', async () => {
+    const script = { 'extract:cover-cap': extracted(), 'review:cover-cap:anthropic': new LlmError('review:cover-cap:anthropic: refused') };
+    const r = await lockDraft(root, deps(script), {});
+    expect(r.exitCode).toBe(0);
+    expect(read('.lemmata/drafts/cover-cap.review.md')).toMatch(/⚠ 1 reviewer[(]s[)] skipped/);
+    expect(r.summary).toContain('skipped');
+    expect(r.summary).toContain('refused');
+  });
+
+  it('existing draft is kept: no LLM call for that spec, summary says so', async () => {
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/cover-cap.rules.yaml'), 'human pins\n');
+    const d = deps({});
+    const r = await lockDraft(root, d, {});
+    expect(r.exitCode).toBe(0);
+    expect((d.extractor as ReturnType<typeof fakeLlm>).calls).toHaveLength(0);
+    expect(r.summary).toContain('draft kept: .lemmata/drafts/cover-cap.rules.yaml (delete it to re-draft)');
+    expect(read('.lemmata/drafts/cover-cap.rules.yaml')).toBe('human pins\n');
+  });
+
+  it('LLM failure on spec 1 lists a later spec whose draft exists as kept, never as not done', async () => {
+    cpSync(join(root, SPEC), join(root, SPEC2));
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/other.rules.yaml'), 'human pins\n');
+    const r = await lockDraft(root, deps({ 'extract:cover-cap': new LlmError('extract:cover-cap: refused') }), {});
+    expect(r.exitCode).toBe(2);
+    const lines = r.summary.split('\n');
+    expect(lines.filter((l) => l.includes('not done')).join('\n')).not.toContain(SPEC2);
+    expect(lines.filter((l) => l.includes('not done')).join('\n')).toContain(SPEC);
+    expect(lines.filter((l) => l.includes('draft kept')).join('\n')).toContain(SPEC2);
+  });
+
+  it('two specs mapping to the same rule prefix -> exit 2 before any LLM call', async () => {
+    const dot = 'docs/superpowers/specs/2026-01-05-cover.cap-design.md';
+    cpSync(join(root, SPEC), join(root, dot));
+    const d = deps(ok);
+    const r = await lockDraft(root, d, {});
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap');
+    expect(r.summary).toContain(SPEC);
+    expect(r.summary).toContain(dot);
+    expect((d.extractor as ReturnType<typeof fakeLlm>).calls).toHaveLength(0);
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('review md shows old -> new for a re-extracted rule whose guarded fields changed', async () => {
+    const locked: Rule = {
+      id: 'R-cover-cap-001',
+      statement: 'The covers endpoint must create at most 36 covers per call',
+      source: { file: SPEC, line: 18 },
+      kind: 'limit',
+      criticality: 'money',
+      pinned: {},
+      target_level: 'L3',
+      witness: null,
+    };
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [locked] });
+    const script = {
+      'extract:cover-cap': extracted({ existingId: 'R-cover-cap-001', criticality: 'normal' }),
+      'review:cover-cap:anthropic': noFindings,
+    };
+    await lockDraft(root, deps(script), {});
+    const md = read('.lemmata/drafts/cover-cap.review.md');
+    expect(md).toContain('Changed from locked rules');
+    expect(md).toContain('R-cover-cap-001');
+    expect(md).toContain('criticality: money → normal');
+    expect(md).not.toContain('statement:');
+  });
+
+  it('rules tampered after the lock -> exit 2 naming the file, zero LLM calls', async () => {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1, { pinned: { max: 36 } })] });
+    expect((await lockAccept(root)).exitCode).toBe(0);
+    const f = join(root, '.lemmata/rules/cover-cap.rules.yaml');
+    writeFileSync(f, readFileSync(f, 'utf8').replace('max: 36', 'max: 99'));
+    const d = deps(ok);
+    const r = await lockDraft(root, d, {});
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('.lemmata/rules/cover-cap.rules.yaml');
+    expect(r.summary).toContain('lock --accept --allow-changes');
+    expect((d.extractor as ReturnType<typeof fakeLlm>).calls).toHaveLength(0);
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('no specs found -> exit 2', async () => {
+    rmSync(join(root, 'docs'), { recursive: true });
+    const r = await lockDraft(root, deps(ok), {});
+    expect(r.exitCode).toBe(2);
+  });
+});
+
+const rule = (n: number, o: Partial<Rule> = {}): Rule => ({
+  id: `R-cover-cap-00${n}`,
+  statement: `rule ${n}`,
+  source: { file: SPEC, line: 18 },
+  kind: 'limit',
+  criticality: 'normal',
+  pinned: {},
+  target_level: 'L2',
+  witness: null,
+  ...o,
+});
+function putDraft(rules: Rule[]) {
+  const set: RuleSet = { spec: SPEC, specId: 'cover-cap', rules };
+  mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+  writeFileSync(join(root, '.lemmata/drafts/cover-cap.rules.yaml'), stringify(set));
+  writeFileSync(join(root, '.lemmata/drafts/cover-cap.review.md'), '# review\n');
+}
+const lockedYaml = () => read('.lemmata/rules/cover-cap.rules.yaml');
+
+describe('lockAccept: hand edits to locked rules and contracts', () => {
+  const RULES = '.lemmata/rules/cover-cap.rules.yaml';
+  const CONTRACT = '.lemmata/contracts/cover-cap.contract.yaml';
+  async function lockedWithContract() {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1, { pinned: { max: 36 } })] });
+    mkdirSync(join(root, '.lemmata/contracts'), { recursive: true });
+    writeFileSync(join(root, CONTRACT), 'specId: cover-cap\nentries: []\n');
+    expect((await lockAccept(root)).exitCode).toBe(0);
+  }
+
+  it('hand-edited locked contract needs --allow-changes', async () => {
+    await lockedWithContract();
+    writeFileSync(join(root, CONTRACT), 'specId: cover-cap\nentries: []\nscopes:\n  R-cover-cap-001: ["src/a.ts#f"]\n');
+    const refused = await lockAccept(root);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.summary).toContain(`${CONTRACT} (modified)`);
+    expect(refused.summary).toContain('locked rules or contracts edited by hand');
+    const ok = await lockAccept(root, { allowChanges: true });
+    expect(ok.exitCode).toBe(0);
+    expect(ok.summary).toContain('Changes approved:');
+    expect(ok.summary).toContain(`${CONTRACT} (modified)`);
+  });
+
+  it('hand-edited locked rules file needs --allow-changes', async () => {
+    await lockedWithContract();
+    writeFileSync(join(root, RULES), read(RULES).replace('target_level: L2', 'target_level: L1'));
+    const refused = await lockAccept(root);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.summary).toContain(`${RULES} (modified)`);
+    const ok = await lockAccept(root, { allowChanges: true });
+    expect(ok.exitCode).toBe(0);
+    expect(ok.summary).toContain('Changes approved:');
+    expect(ok.summary).toContain(`${RULES} (modified)`);
+  });
+
+  it('a new rules file added by hand needs --allow-changes', async () => {
+    await lockedWithContract();
+    writeFileSync(join(root, '.lemmata/rules/extra.rules.yaml'), 'rules: []\n');
+    const refused = await lockAccept(root);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.summary).toContain('.lemmata/rules/extra.rules.yaml (added)');
+    expect((await lockAccept(root, { allowChanges: true })).exitCode).toBe(0);
+  });
+
+  it('a locked rules file deleted by hand needs --allow-changes', async () => {
+    await lockedWithContract();
+    rmSync(join(root, RULES));
+    const refused = await lockAccept(root);
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.summary).toContain(`${RULES} (removed)`);
+    const ok = await lockAccept(root, { allowChanges: true });
+    expect(ok.exitCode).toBe(0);
+    expect(ok.summary).toContain('Changes approved:');
+    expect(ok.summary).toContain(`${RULES} (removed)`);
+  });
+
+  it('a draft promoted over a locked rules file: a changed rule needs the flag by design, an unchanged one does not', async () => {
+    await lockedWithContract();
+    putDraft([rule(1, { pinned: { max: 40 } })]);
+    const changed = await acceptDrafts(root, { allowChanges: false });
+    expect(changed.exitCode).toBe(2);
+    expect(changed.summary).toContain('--allow-changes');
+    putDraft([rule(1, { pinned: { max: 36 } })]);
+    const same = await acceptDrafts(root, { allowChanges: false });
+    expect(same.exitCode).toBe(0);
+    expect(lockedYaml()).toContain('max: 36');
+  });
+
+  it('first lock lists nothing', async () => {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1)] });
+    mkdirSync(join(root, '.lemmata/contracts'), { recursive: true });
+    writeFileSync(join(root, CONTRACT), 'specId: cover-cap\nentries: []\n');
+    const r = await lockAccept(root);
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).not.toContain('Changes approved:');
+  });
+
+  it('approved paths are not listed', async () => {
+    await lockedWithContract();
+    writeFileSync(join(root, CONTRACT), 'specId: cover-cap\nentries: []\nscopes:\n  R-cover-cap-001: ["src/a.ts#f"]\n');
+    expect((await lockAccept(root, { approved: new Set([CONTRACT]) })).exitCode).toBe(0);
+  });
+});
+
+describe('acceptDrafts', () => {
+  it('TODO pin -> exit 2, names rule id and phrase, nothing moved', async () => {
+    putDraft([rule(1, { pinned: { 'fail fast': 'TODO' } })]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-001');
+    expect(r.summary).toContain('fail fast');
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+    expect(existsSync(join(root, '.lemmata/rules'))).toBe(false);
+    expect(existsSync(join(root, '.lemmata/lock.json'))).toBe(false);
+  });
+
+  it.each([['todo '], [''], ['  ']])('pin %j counts as unpinned -> exit 2', async (v) => {
+    putDraft([rule(1, { pinned: { 'fail fast': v } })]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('fail fast');
+    expect(existsSync(join(root, '.lemmata/rules'))).toBe(false);
+  });
+
+  it('rules or config tampered after the lock -> exit 2 naming the paths; --allow-changes -> exit 0', async () => {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1, { pinned: { max: 36 } })] });
+    expect((await lockAccept(root)).exitCode).toBe(0);
+    const f = join(root, '.lemmata/rules/cover-cap.rules.yaml');
+    writeFileSync(f, readFileSync(f, 'utf8').replace('max: 36', 'max: 99'));
+    writeFileSync(join(root, '.lemmata/config.yaml'), 'costCeilingUsd: 9\n');
+    putDraft([rule(1, { pinned: { max: 99 } })]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('.lemmata/rules/cover-cap.rules.yaml');
+    expect(r.summary).toContain('.lemmata/config.yaml');
+    expect(r.summary).toContain('--allow-changes');
+    expect(draftFiles()).toHaveLength(2);
+    const r2 = await acceptDrafts(root, { allowChanges: true });
+    expect(r2.exitCode).toBe(0);
+    expect(lockedYaml()).toContain('max: 99');
+  });
+
+  describe('with a spec filter', () => {
+    const putOther = () => {
+      const set: RuleSet = { spec: SPEC2, specId: 'other', rules: [rule(1, { id: 'R-other-001', source: { file: SPEC2, line: 5 } })] };
+      writeFileSync(join(root, '.lemmata/drafts/other.rules.yaml'), stringify(set));
+      writeFileSync(join(root, '.lemmata/drafts/other.review.md'), '# review\n');
+      mkdirSync(join(root, '.lemmata/drafts/evidence/other'), { recursive: true });
+      writeFileSync(join(root, '.lemmata/drafts/evidence/other/R-other-001.test.ts'), '// other evidence\n');
+    };
+
+    it('promotes only that spec; the other spec drafts stay out of rules and lock.json', async () => {
+      putDraft([rule(1)]);
+      putOther();
+      const r = await acceptDrafts(root, { allowChanges: false, spec: 'cover-cap' });
+      expect(r.exitCode).toBe(0);
+      expect(existsSync(join(root, '.lemmata/rules/cover-cap.rules.yaml'))).toBe(true);
+      expect(existsSync(join(root, '.lemmata/rules/other.rules.yaml'))).toBe(false);
+      expect(draftFiles().sort()).toEqual(['evidence', 'other.review.md', 'other.rules.yaml']);
+      expect(existsSync(join(root, '.lemmata/drafts/evidence/other/R-other-001.test.ts'))).toBe(true);
+      const lock = JSON.parse(read('.lemmata/lock.json')) as { files: Record<string, string> };
+      expect(Object.keys(lock.files).some((f) => f.includes('other'))).toBe(false);
+    });
+
+    it('promotes the selected spec evidence and contract drafts too, leaving the other spec untouched', async () => {
+      putDraft([rule(1)]);
+      putOther();
+      const ent = (m: string, rules: string[]) => ({ module: m, export: 'f', signature: '() => void', rules, origin: 'proposed' as const });
+      writeFileSync(join(root, '.lemmata/drafts/cover-cap.contract.yaml'), stringify({ specId: 'cover-cap', entries: [ent('src/a.ts', ['R-cover-cap-001'])] }));
+      writeFileSync(join(root, '.lemmata/drafts/other.contract.yaml'), stringify({ specId: 'other', entries: [ent('src/b.ts', ['R-other-001'])] }));
+      writeFileSync(join(root, '.lemmata/drafts/cover-cap.evidence-review.md'), '# r\n');
+      mkdirSync(join(root, '.lemmata/drafts/evidence/cover-cap'), { recursive: true });
+      writeFileSync(join(root, '.lemmata/drafts/evidence/cover-cap/R-cover-cap-001.test.ts'), '// cover evidence\n');
+      const r = await acceptDrafts(root, { allowChanges: false, spec: 'cover-cap' });
+      expect(r.exitCode).toBe(0);
+      expect(existsSync(join(root, '.lemmata/contracts/cover-cap.contract.yaml'))).toBe(true);
+      expect(existsSync(join(root, '.lemmata/contracts/other.contract.yaml'))).toBe(false);
+      expect(existsSync(join(root, 'tests/lemmata/cover-cap/R-cover-cap-001.test.ts'))).toBe(true);
+      expect(draftFiles().sort()).toEqual(['evidence', 'other.contract.yaml', 'other.review.md', 'other.rules.yaml']);
+      expect(readdirSync(join(root, '.lemmata/drafts/evidence'))).toEqual(['other']);
+    });
+
+    it('a draft whose file name differs from its specId is promoted and its file removed', async () => {
+      const set: RuleSet = { spec: SPEC, specId: 'cover-cap', rules: [rule(1)] };
+      mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+      writeFileSync(join(root, '.lemmata/drafts/renamed.rules.yaml'), stringify(set));
+      const r = await acceptDrafts(root, { allowChanges: false, spec: 'cover-cap' });
+      expect(r.exitCode).toBe(0);
+      expect(existsSync(join(root, '.lemmata/rules/cover-cap.rules.yaml'))).toBe(true);
+      expect(existsSync(join(root, '.lemmata/drafts/renamed.rules.yaml'))).toBe(false);
+    });
+
+    it('accepting foo never touches the drafts of a spec whose id extends it (foo.bar)', async () => {
+      const mk = (specId: string, id: string): RuleSet => ({ spec: SPEC, specId, rules: [rule(1, { id })] });
+      const dd = join(root, '.lemmata/drafts');
+      mkdirSync(join(dd, 'evidence/foo.bar'), { recursive: true });
+      writeFileSync(join(dd, 'foo.rules.yaml'), stringify(mk('foo', 'R-foo-001')));
+      writeFileSync(join(dd, 'foo.review.md'), '# r\n');
+      writeFileSync(join(dd, 'foo.bar.rules.yaml'), stringify(mk('foo.bar', 'R-foobar-001')));
+      writeFileSync(join(dd, 'foo.bar.review.md'), '# r\n');
+      writeFileSync(join(dd, 'foo.bar.evidence-review.md'), '# r\n');
+      writeFileSync(join(dd, 'foo.bar.contract.yaml'), stringify({ specId: 'foo.bar', entries: [] }));
+      writeFileSync(join(dd, 'evidence/foo.bar/R-foobar-001.test.ts'), '// e\n');
+      const r = await acceptDrafts(root, { allowChanges: false, spec: 'foo' });
+      expect(r.exitCode).toBe(0);
+      expect(existsSync(join(root, '.lemmata/rules/foo.rules.yaml'))).toBe(true);
+      expect(readdirSync(dd).sort()).toEqual(['evidence', 'foo.bar.contract.yaml', 'foo.bar.evidence-review.md', 'foo.bar.review.md', 'foo.bar.rules.yaml']);
+      expect(existsSync(join(dd, 'evidence/foo.bar/R-foobar-001.test.ts'))).toBe(true);
+    });
+
+    it('an unknown spec id exits 2 naming it and touches nothing', async () => {
+      putDraft([rule(1)]);
+      const r = await acceptDrafts(root, { allowChanges: false, spec: 'nope' });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('nope');
+      expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+      expect(existsSync(join(root, '.lemmata/rules'))).toBe(false);
+    });
+  });
+
+  it('pinned filled -> rules written, drafts deleted, lock.json written', async () => {
+    putDraft([rule(1, { pinned: { 'fail fast': 200 } })]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(draftFiles()).toEqual([]);
+    expect(lockedYaml()).toContain('fail fast: 200');
+    const lock = JSON.parse(read('.lemmata/lock.json')) as { files: Record<string, string> };
+    expect(Object.keys(lock.files)).toContain('.lemmata/rules/cover-cap.rules.yaml');
+  });
+
+  describe('against a locked rule set', () => {
+    beforeEach(async () => {
+      await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1), rule(2)] });
+    });
+
+    it('changed statement -> exit 2 listing the id; --allow-changes -> exit 0', async () => {
+      putDraft([rule(1, { statement: 'weakened' }), rule(2)]);
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('R-cover-cap-001');
+      expect(r.summary).toContain('statement: "rule 1" → "weakened"');
+      expect(r.summary).not.toContain('R-cover-cap-002');
+      expect(lockedYaml()).not.toContain('weakened');
+      expect(draftFiles()).toHaveLength(2);
+      const r2 = await acceptDrafts(root, { allowChanges: true });
+      expect(r2.exitCode).toBe(0);
+      expect(lockedYaml()).toContain('weakened');
+      expect(draftFiles()).toEqual([]);
+    });
+
+    it.each([
+      ['criticality', { criticality: 'money' as const }],
+      ['target_level', { target_level: 'L3' as const }],
+      ['pinned', { pinned: { x: 1 } }],
+      ['kind', { kind: 'data' as const }],
+      ['witness', { witness: 'new witness' }],
+    ])('changed %s -> exit 2', async (field, change) => {
+      putDraft([rule(1, change), rule(2)]);
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(field);
+    });
+
+    it('changed suite -> exit 2 naming suite; passes with --allow-changes', async () => {
+      // the suite must be configured (an unknown one is refused outright)
+      writeFileSync(
+        join(root, 'angular.json'),
+        JSON.stringify({ projects: { app: { architect: { test: { builder: '@angular/build:unit-test', options: { tsConfig: 'tsconfig.spec.json' } } } } } }),
+      );
+      mkdirSync(join(root, '.lemmata'), { recursive: true });
+      writeFileSync(join(root, '.lemmata/config.yaml'), 'suites:\n  web:\n    evidenceDir: test/web/lemmata\n    runner: angular\n');
+      putDraft([rule(1, { suite: 'web' }), rule(2)]);
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('suite');
+      expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    });
+
+    it('suite: main written explicitly equals absent', async () => {
+      putDraft([rule(1, { suite: 'main' }), rule(2)]);
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(0);
+    });
+
+    it('changed witness shows old -> new and passes with --allow-changes', async () => {
+      putDraft([rule(1, { witness: 'an easier input' }), rule(2)]);
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.summary).toMatch(/witness: .* → "an easier input"/);
+      expect(lockedYaml()).not.toContain('an easier input');
+      const r2 = await acceptDrafts(root, { allowChanges: true });
+      expect(r2.exitCode).toBe(0);
+      expect(lockedYaml()).toContain('an easier input');
+    });
+
+    it('new rules are allowed', async () => {
+      putDraft([rule(1), rule(2), rule(3)]);
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(0);
+      expect(lockedYaml()).toContain('R-cover-cap-003');
+    });
+
+    it('locked rule missing from draft -> exit 2; --allow-changes -> exit 0', async () => {
+      putDraft([rule(1)]);
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('R-cover-cap-002');
+      expect(r.summary).toMatch(/missing|dropped/i);
+      expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+      expect(lockedYaml()).not.toContain('R-cover-cap-002');
+    });
+  });
+
+  it('broken config -> exit 2, locked rules byte-identical, drafts kept', async () => {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1)] });
+    const before = lockedYaml();
+    putDraft([rule(1), rule(2)]);
+    mkdirSync(join(root, '.lemmata'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/config.yaml'), 'bogusKey: 1\n');
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(lockedYaml()).toBe(before);
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+    expect(existsSync(join(root, '.lemmata/lock.json'))).toBe(false);
+  });
+
+  it('after accept, verify reports no rule as not-locked', async () => {
+    const app = join(__dirname, '../fixtures/sample-app');
+    const dir = mkdtempSync(join(tmpdir(), 'lemmata-draft-app-'));
+    try {
+      for (const f of ['package.json', 'tsconfig.json', 'vitest.config.ts', 'src', 'tests']) cpSync(join(app, f), join(dir, f), { recursive: true, filter: skipTempFiles });
+      symlinkSync(join(app, 'node_modules'), join(dir, 'node_modules'), 'junction');
+      mkdirSync(join(dir, '.lemmata/drafts'), { recursive: true });
+      cpSync(join(app, '.lemmata/rules/demo.rules.yaml'), join(dir, '.lemmata/drafts/demo.rules.yaml'));
+      expect((await acceptDrafts(dir, { allowChanges: false })).exitCode).toBe(0);
+      await verify(dir);
+      expect(readFileSync(join(dir, '.lemmata/reports/demo.md'), 'utf8')).not.toContain('not-locked');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('invalid draft file -> exit 2 naming the file', async () => {
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/bad.rules.yaml'), 'spec: x\nrules: 5\n');
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('bad.rules.yaml');
+  });
+
+  it('no drafts -> same as plan 1 lock --accept', async () => {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1)] });
+    const a = await acceptDrafts(root, { allowChanges: false });
+    expect(a.exitCode).toBe(0);
+    expect(a.summary).toMatch(/^Locked \d+ files\.\n$/);
+    expect(a.summary).toBe((await lockAccept(root)).summary);
+  });
+});
+
+describe('acceptDrafts: evidence and contracts', () => {
+  const FIXTURE = join(__dirname, '../fixtures/ev-repo');
+  const SPEC_EV = 'docs/superpowers/specs/2026-01-02-cover-cap-design.md';
+  const T = 120_000;
+  const TEST_001 = `import { describe, expect, it } from 'vitest';
+import { witness } from 'lemmata/witness';
+import { pickCovers } from '../../../src/covers.js';
+
+describe('covers', () => {
+  it('caps at 36 covers [R-cover-cap-001]', () => {
+    const clips = Array.from({ length: 40 }, (_, i) => String(i));
+    witness('R-cover-cap-001');
+    expect(pickCovers(clips)).toHaveLength(36);
+  });
+});
+`;
+  const entry = (signature = 'function pickCovers(clips: string[]): string[]') => ({
+    module: 'src/covers.ts',
+    export: 'pickCovers',
+    signature,
+    rules: ['R-cover-cap-001'],
+    origin: 'existing' as const,
+  });
+  let evRoot: string;
+  beforeEach(() => {
+    evRoot = mkdtempSync(join(tmpdir(), 'lemmata-acc-'));
+    cpSync(FIXTURE, evRoot, { recursive: true, filter: (s) => !/node_modules/.test(s) });
+    symlinkSync(join(FIXTURE, 'node_modules'), join(evRoot, 'node_modules'), 'junction');
+  });
+  afterEach(() => rmSync(evRoot, { recursive: true, force: true }));
+
+  const put = (rel: string, text: string) => {
+    mkdirSync(join(evRoot, rel, '..'), { recursive: true });
+    writeFileSync(join(evRoot, rel), text);
+  };
+  const evRead = (rel: string) => readFileSync(join(evRoot, rel), 'utf8');
+  async function lockRules(suite?: string): Promise<void> {
+    const set: RuleSet = {
+      spec: SPEC_EV,
+      specId: 'cover-cap',
+      rules: [
+        {
+          id: 'R-cover-cap-001',
+          statement: 'The covers endpoint must create at most 36 covers per call',
+          source: { file: SPEC_EV, line: 18 },
+          kind: 'limit',
+          criticality: 'normal',
+          pinned: { 'covers per call': 36 },
+          target_level: 'L2',
+          witness: null,
+          ...(suite ? { suite } : {}),
+        },
+      ],
+    };
+    put('.lemmata/drafts/cover-cap.rules.yaml', stringify(set));
+    expect((await acceptDrafts(evRoot, { allowChanges: false })).exitCode).toBe(0);
+  }
+  const draftEvidence = (content = TEST_001, signature?: string) => {
+    put('.lemmata/drafts/evidence/cover-cap/R-cover-cap-001.test.ts', content);
+    put('.lemmata/drafts/evidence/cover-cap/helpers/h.ts', 'export const h = 1;\n');
+    put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [entry(signature)] }));
+    put('.lemmata/drafts/cover-cap.evidence-review.md', '# review\n');
+  };
+
+  it('promotes evidence-only drafts, hashes them, deletes drafts, and verify runs', async () => {
+    await lockRules();
+    draftEvidence();
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(evRead('tests/lemmata/cover-cap/R-cover-cap-001.test.ts')).toBe(TEST_001);
+    expect(existsSync(join(evRoot, 'tests/lemmata/cover-cap/helpers/h.ts'))).toBe(true);
+    expect(existsSync(join(evRoot, '.lemmata/contracts/cover-cap.contract.yaml'))).toBe(true);
+    expect(existsSync(join(evRoot, '.lemmata/drafts'))).toBe(false);
+    const lock = JSON.parse(evRead('.lemmata/lock.json')).files as Record<string, string>;
+    expect(Object.keys(lock)).toEqual(
+      expect.arrayContaining([
+        'tests/lemmata/cover-cap/R-cover-cap-001.test.ts',
+        'tests/lemmata/cover-cap/helpers/h.ts',
+        '.lemmata/contracts/cover-cap.contract.yaml',
+      ]),
+    );
+    expect([0, 1]).toContain((await verify(evRoot)).exitCode);
+  }, T);
+
+  it('refuses to replace locked evidence without --allow-changes, then lists it as approved', async () => {
+    await lockRules();
+    draftEvidence();
+    await acceptDrafts(evRoot, { allowChanges: false });
+    draftEvidence(TEST_001 + '// changed\n');
+    const refused = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain('evidence: tests/lemmata/cover-cap/R-cover-cap-001.test.ts (replaced)');
+    expect(refused.summary).not.toContain('helpers/h.ts');
+    expect(evRead('tests/lemmata/cover-cap/R-cover-cap-001.test.ts')).toBe(TEST_001);
+    expect(existsSync(join(evRoot, '.lemmata/drafts'))).toBe(true);
+    const ok = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(ok.exitCode).toBe(0);
+    expect(ok.summary).toMatch(/Changes approved:[\s\S]*\(replaced\)/);
+    expect(evRead('tests/lemmata/cover-cap/R-cover-cap-001.test.ts')).toContain('// changed');
+  }, T);
+
+  it('lock --accept adds a mutants file of a locked rule without --allow-changes', async () => {
+    await lockRules();
+    draftEvidence();
+    await acceptDrafts(evRoot, { allowChanges: false });
+    const lockBefore = JSON.parse(evRead('.lemmata/lock.json')).files as Record<string, string>;
+    const mutants = TEST_001.replace('caps at 36', 'mutants: caps at 36');
+    put('.lemmata/drafts/evidence/cover-cap/R-cover-cap-001.mutants.test.ts', mutants);
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(evRead('tests/lemmata/cover-cap/R-cover-cap-001.mutants.test.ts')).toBe(mutants);
+    const lock = JSON.parse(evRead('.lemmata/lock.json')).files as Record<string, string>;
+    expect(Object.keys(lock)).toContain('tests/lemmata/cover-cap/R-cover-cap-001.mutants.test.ts');
+    const old = 'tests/lemmata/cover-cap/R-cover-cap-001.test.ts';
+    expect(lock[old]).toBe(lockBefore[old]);
+  }, T);
+
+  it('identical evidence content is not a change', async () => {
+    await lockRules();
+    draftEvidence();
+    await acceptDrafts(evRoot, { allowChanges: false });
+    draftEvidence();
+    expect((await acceptDrafts(evRoot, { allowChanges: false })).exitCode).toBe(0);
+  }, T);
+
+  it('refuses a changed or dropped contract signature without --allow-changes', async () => {
+    await lockRules();
+    draftEvidence();
+    await acceptDrafts(evRoot, { allowChanges: false });
+    const wider = 'function pickCovers(clips: string[], n: number): string[]';
+    draftEvidence(TEST_001, wider);
+    const refused = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain(
+      `contract: src/covers.ts#pickCovers signature function pickCovers(clips: string[]): string[] -> ${wider}`,
+    );
+    expect((await acceptDrafts(evRoot, { allowChanges: true })).exitCode).toBe(0);
+    expect(evRead('.lemmata/contracts/cover-cap.contract.yaml')).toContain('n: number');
+    put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [] }));
+    const dropped = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(dropped.exitCode).toBe(2);
+    expect(dropped.summary).toContain('contract: src/covers.ts#pickCovers (dropped)');
+  }, T);
+
+  describe('contract scopes', () => {
+    const R = 'R-cover-cap-001';
+    const putScoped = (scopes?: Record<string, string[]>) =>
+      put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [entry()], ...(scopes ? { scopes } : {}) }));
+    const lockScoped = async (scopes?: Record<string, string[]>) => {
+      await lockRules();
+      draftEvidence();
+      if (scopes) putScoped(scopes);
+      expect((await acceptDrafts(evRoot, { allowChanges: true })).exitCode).toBe(0);
+    };
+
+    it('first scope on a locked contract needs --allow-changes', async () => {
+      await lockScoped();
+      putScoped({ [R]: ['src/covers.ts#pickCovers'] });
+      const refused = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(refused.exitCode).toBe(2);
+      expect(refused.summary).toContain(`contract: scope ${R} - -> src/covers.ts#pickCovers`);
+      const ok = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(ok.exitCode).toBe(0);
+      expect(ok.summary).toContain(`contract: scope ${R} - -> src/covers.ts#pickCovers`);
+    }, T);
+
+    it('new contract carrying a scope needs --allow-changes', async () => {
+      await lockRules();
+      draftEvidence();
+      putScoped({ [R]: ['src/covers.ts#pickCovers'] });
+      const refused = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(refused.exitCode).toBe(2);
+      expect(refused.summary).toContain(`contract: scope ${R} - -> src/covers.ts#pickCovers`);
+      expect((await acceptDrafts(evRoot, { allowChanges: true })).exitCode).toBe(0);
+    }, T);
+
+    it('changed scope needs it', async () => {
+      await lockScoped({ [R]: ['src/covers.ts#pickCovers'] });
+      putScoped({ [R]: ['src/covers.ts#pickCovers', 'src/covers.ts#other'] });
+      const refused = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(refused.exitCode).toBe(2);
+      expect(refused.summary).toContain(`contract: scope ${R} src/covers.ts#pickCovers -> src/covers.ts#other,src/covers.ts#pickCovers`);
+    }, T);
+
+    it('removed scope is listed but accepted without the flag', async () => {
+      await lockScoped({ [R]: ['src/covers.ts#pickCovers'] });
+      putScoped();
+      const r = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).toContain(`contract: scope ${R} removed (scored on whole files again)`);
+    }, T);
+
+    it('unchanged or reordered scope is not listed', async () => {
+      await lockScoped({ [R]: ['src/covers.ts#a', 'src/covers.ts#b'] });
+      putScoped({ [R]: ['src/covers.ts#b', 'src/covers.ts#a'] });
+      const r = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).not.toContain('scope');
+    }, T);
+  });
+
+  it('a failing hash step copies nothing and keeps the drafts', async () => {
+    await lockRules();
+    draftEvidence();
+    put('.lemmata/config.yaml', 'evidenceDir: [\n');
+    const r = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(existsSync(join(evRoot, 'tests/lemmata'))).toBe(false);
+    expect(existsSync(join(evRoot, '.lemmata/contracts'))).toBe(false);
+    expect(existsSync(join(evRoot, '.lemmata/drafts/evidence/cover-cap/R-cover-cap-001.test.ts'))).toBe(true);
+  }, T);
+
+  it('rolls back files and new directories when the hash step fails after the copy', async () => {
+    await lockRules();
+    draftEvidence();
+    vi.mocked(lockAccept).mockResolvedValueOnce({ exitCode: 2, summary: 'lemmata: boom' });
+    const r = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(existsSync(join(evRoot, '.lemmata/contracts'))).toBe(false);
+    expect(existsSync(join(evRoot, 'tests/lemmata'))).toBe(false);
+    expect(existsSync(join(evRoot, '.lemmata/drafts/cover-cap.contract.yaml'))).toBe(true);
+    expect(existsSync(join(evRoot, '.lemmata/drafts/evidence/cover-cap/helpers/h.ts'))).toBe(true);
+  }, T);
+
+  const EV = 'tests/lemmata/cover-cap/R-cover-cap-001.test.ts';
+  const lockedEvidence = async () => {
+    await lockRules();
+    draftEvidence();
+    expect((await acceptDrafts(evRoot, { allowChanges: false })).exitCode).toBe(0);
+  };
+  const draftOther = () => put('.lemmata/drafts/evidence/cover-cap/helpers/other.ts', 'export {};\n');
+
+  it('an edit to locked evidence is not blessed by accepting an unrelated draft', async () => {
+    await lockedEvidence();
+    put(EV, TEST_001 + '// weakened\n');
+    draftOther();
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain(`${EV} (modified)`);
+    expect(r.summary).not.toContain('helpers/other.ts');
+    const ok = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(ok.exitCode).toBe(0);
+    expect(ok.summary).toContain('Changes approved:');
+    expect(ok.summary).toContain(`edited since lock: ${EV} (modified)`);
+  }, T);
+
+  it('a deleted locked evidence file makes a draft for that path a replacement', async () => {
+    await lockedEvidence();
+    rmSync(join(evRoot, EV));
+    draftEvidence(TEST_001 + '// different\n');
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain(`evidence: ${EV} (replaced)`);
+    expect(existsSync(join(evRoot, EV))).toBe(false);
+  }, T);
+
+  it('a draft equal to the locked content still reports an edited disk copy, and restores it on approval', async () => {
+    await lockedEvidence();
+    put(EV, TEST_001 + '// weakened\n');
+    draftEvidence();
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain(`${EV} (modified)`);
+    expect(r.summary).not.toContain('(replaced)');
+    expect((await acceptDrafts(evRoot, { allowChanges: true })).exitCode).toBe(0);
+    expect(evRead(EV)).toBe(TEST_001);
+  }, T);
+
+  it('a narrowed rules set or changed origin on a locked contract entry needs approval', async () => {
+    await lockRules();
+    const two = { ...entry(), rules: ['R-cover-cap-001', 'R-cover-cap-002'] };
+    put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [two] }));
+    expect((await acceptDrafts(evRoot, { allowChanges: false })).exitCode).toBe(0);
+    put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [{ ...two, rules: ['R-cover-cap-001'] }] }));
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('contract: src/covers.ts#pickCovers rules R-cover-cap-001,R-cover-cap-002 -> R-cover-cap-001');
+    put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [{ ...two, origin: 'proposed' }] }));
+    const o = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(o.exitCode).toBe(2);
+    expect(o.summary).toContain('origin existing -> proposed');
+  }, T);
+
+  it('a lockAccept that throws rolls everything back', async () => {
+    await lockRules();
+    draftEvidence();
+    vi.mocked(lockAccept).mockRejectedValueOnce(new Error('kaboom'));
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('kaboom');
+    expect(existsSync(join(evRoot, 'tests/lemmata'))).toBe(false);
+    expect(existsSync(join(evRoot, '.lemmata/contracts'))).toBe(false);
+  }, T);
+
+  it('reports rollback incomplete when a restore step fails', async () => {
+    await lockRules();
+    draftEvidence();
+    vi.mocked(lockAccept).mockImplementationOnce(async () => {
+      rmSync(join(evRoot, EV));
+      mkdirSync(join(evRoot, EV, 'blocker'), { recursive: true });
+      return { exitCode: 2, summary: 'lemmata: boom\n' };
+    });
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain(`rollback incomplete: ${EV}`);
+  }, T);
+
+  it('rejects a draft path that differs only in case from a locked evidence path', async () => {
+    await lockedEvidence();
+    put('.lemmata/drafts/evidence/cover-cap/helpers/H.ts', 'export const h = 2;\n');
+    const r = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain(
+      'evidence: tests/lemmata/cover-cap/helpers/H.ts differs only in case from locked tests/lemmata/cover-cap/helpers/h.ts',
+    );
+    expect(readFileSync(join(evRoot, 'tests/lemmata/cover-cap/helpers/h.ts'), 'utf8')).toBe('export const h = 1;\n');
+    expect(existsSync(join(evRoot, '.lemmata/drafts'))).toBe(true);
+  }, T);
+
+  it.skipIf(process.platform === 'win32' || process.platform === 'darwin')('rejects two drafts that collide case-insensitively', async () => {
+    await lockRules();
+    put('.lemmata/drafts/evidence/cover-cap/helpers/x.ts', 'export const x = 1;\n');
+    put('.lemmata/drafts/evidence/cover-cap/helpers/X.ts', 'export const x = 2;\n');
+    const r = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('differs only in case');
+    expect(existsSync(join(evRoot, 'tests/lemmata'))).toBe(false);
+  }, T);
+
+  it('refuses draft evidence for a rule that is not in the spec, even with --allow-changes', async () => {
+    await lockRules();
+    for (const foreign of ['R-other-001', 'R-cover-cap-002']) {
+      rmSync(join(evRoot, '.lemmata/drafts'), { recursive: true, force: true });
+      put(`.lemmata/drafts/evidence/cover-cap/${foreign}.test.ts`, 'export {};\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(`evidence: cover-cap/${foreign}.test.ts names a rule that is not in cover-cap`);
+      expect(existsSync(join(evRoot, 'tests/lemmata'))).toBe(false);
+      expect(existsSync(join(evRoot, `.lemmata/drafts/evidence/cover-cap/${foreign}.test.ts`))).toBe(true);
+    }
+  }, T);
+
+  it('accepts evidence for a rule that exists only in the draft rule set', async () => {
+    await lockRules();
+    const set = parse(evRead('.lemmata/rules/cover-cap.rules.yaml')) as RuleSet;
+    set.rules.push({ ...set.rules[0]!, id: 'R-cover-cap-002', statement: 'second rule' });
+    put('.lemmata/drafts/cover-cap.rules.yaml', stringify(set));
+    put('.lemmata/drafts/evidence/cover-cap/R-cover-cap-002.test.ts', 'export {};\n');
+    const r = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(r.exitCode).toBe(0);
+    expect(existsSync(join(evRoot, 'tests/lemmata/cover-cap/R-cover-cap-002.test.ts'))).toBe(true);
+  }, T);
+
+  it('the accept summary lists every promoted evidence file and contract', async () => {
+    await lockRules();
+    draftEvidence();
+    const r = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain('  tests/lemmata/cover-cap/R-cover-cap-001.test.ts');
+    expect(r.summary).toContain('  tests/lemmata/cover-cap/helpers/h.ts');
+    expect(r.summary).toContain('  .lemmata/contracts/cover-cap.contract.yaml');
+  }, T);
+
+  it('refuses a contract module under the evidence dir, even with --allow-changes', async () => {
+    await lockRules();
+    const bad = { ...entry(), module: 'tests/lemmata/cover-cap/helpers/h.ts', export: 'h', signature: 'number' };
+    put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [bad] }));
+    const r = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('contract: cover-cap tests/lemmata/cover-cap/helpers/h.ts#h is under the evidence dir tests/lemmata');
+    expect(existsSync(join(evRoot, '.lemmata/contracts'))).toBe(false);
+  }, T);
+
+  it('refuses draft evidence paths outside the writer grammar', async () => {
+    await lockRules();
+    for (const bad of ['helpers/é.ts', 'sub/x.ts', 'notarule.test.ts']) {
+      rmSync(join(evRoot, '.lemmata/drafts'), { recursive: true, force: true });
+      put(`.lemmata/drafts/evidence/cover-cap/${bad}`, 'export {};\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(`evidence: cover-cap/${bad} is not a valid evidence path`);
+      expect(existsSync(join(evRoot, 'tests/lemmata'))).toBe(false);
+    }
+  }, T);
+
+  describe('a web suite', () => {
+    const WEB_LINE = 'web suite evidence runs with no runtime import guard: read these files before relying on them';
+    const withWebSuite = () => {
+      put(
+        'angular.json',
+        JSON.stringify({
+          projects: {
+            app: {
+              architect: {
+                test: { builder: '@angular/build:unit-test', options: { tsConfig: 'tsconfig.spec.json', setupFiles: ['src/test-setup.ts'] } },
+              },
+            },
+          },
+        }),
+      );
+      put('.lemmata/config.yaml', 'suites:\n  web:\n    evidenceDir: test/web/lemmata\n    runner: angular\n    description: browser rules\n');
+    };
+
+    it('drafts under evidence-web/<specId>/ land in the web evidence dir; the summary lists them and warns', async () => {
+      withWebSuite();
+      await lockRules('web');
+      put('.lemmata/drafts/evidence-web/cover-cap/R-cover-cap-001.test.ts', '// web evidence\n');
+      put('.lemmata/drafts/evidence-web/cover-cap/helpers/w.ts', 'export const w = 1;\n');
+      put('.lemmata/drafts/cover-cap@web.evidence-review.md', '# review\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(r.exitCode).toBe(0);
+      expect(evRead('test/web/lemmata/cover-cap/R-cover-cap-001.test.ts')).toBe('// web evidence\n');
+      expect(existsSync(join(evRoot, 'tests/lemmata/cover-cap/R-cover-cap-001.test.ts'))).toBe(false);
+      expect(r.summary).toContain('  test/web/lemmata/cover-cap/R-cover-cap-001.test.ts');
+      expect(r.summary).toContain('  test/web/lemmata/cover-cap/helpers/w.ts');
+      expect(r.summary).toContain(WEB_LINE);
+      const lock = JSON.parse(evRead('.lemmata/lock.json')).files as Record<string, string>;
+      expect(Object.keys(lock)).toContain('test/web/lemmata/cover-cap/R-cover-cap-001.test.ts');
+      expect(existsSync(join(evRoot, '.lemmata/drafts'))).toBe(false);
+    }, T);
+
+    const dropPackageName = () => {
+      const lock = JSON.parse(evRead('.lemmata/lock.json'));
+      expect(lock).toHaveProperty('packageName');
+      delete lock.packageName;
+      put('.lemmata/lock.json', JSON.stringify(lock, null, 2) + '\n');
+    };
+    const PKG_LINE = 'package.json (name: not recorded in lock.json)';
+
+    it('a first lock records the package name without --allow-changes', async () => {
+      withWebSuite();
+      await lockRules('web');
+      expect(JSON.parse(evRead('.lemmata/lock.json'))).toHaveProperty('packageName');
+    }, T);
+
+    it('with drafts, a prior suites lock without a package name record needs --allow-changes; nothing is written without it', async () => {
+      withWebSuite();
+      await lockRules('web');
+      dropPackageName();
+      const before = evRead('.lemmata/lock.json');
+      put('.lemmata/drafts/evidence-web/cover-cap/R-cover-cap-001.test.ts', '// web evidence\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(PKG_LINE);
+      expect(r.summary).toContain(WEB_LINE);
+      expect(evRead('.lemmata/lock.json')).toBe(before);
+      expect(existsSync(join(evRoot, 'test/web/lemmata/cover-cap/R-cover-cap-001.test.ts'))).toBe(false);
+      const ok = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(ok.exitCode).toBe(0);
+      expect(ok.summary).toContain(PKG_LINE);
+      expect(JSON.parse(evRead('.lemmata/lock.json'))).toHaveProperty('packageName');
+    }, T);
+
+    it('without drafts (lock --accept), a prior suites lock without a package name record needs --allow-changes', async () => {
+      withWebSuite();
+      await lockRules('web');
+      dropPackageName();
+      const before = evRead('.lemmata/lock.json');
+      const r = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(PKG_LINE);
+      expect(r.summary).toContain(WEB_LINE);
+      expect(evRead('.lemmata/lock.json')).toBe(before);
+      const ok = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(ok.exitCode).toBe(0);
+      expect(JSON.parse(evRead('.lemmata/lock.json'))).toHaveProperty('packageName');
+    }, T);
+
+    it('main-only evidence prints no web warning', async () => {
+      withWebSuite();
+      await lockRules();
+      draftEvidence();
+      const r = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).not.toContain(WEB_LINE);
+    }, T);
+
+    it('with a spec filter, only that spec\'s web drafts and web review are removed', async () => {
+      withWebSuite();
+      await lockRules('web');
+      put('.lemmata/drafts/evidence-web/cover-cap/R-cover-cap-001.test.ts', '// web evidence\n');
+      put('.lemmata/drafts/cover-cap@web.evidence-review.md', '# review\n');
+      put('.lemmata/drafts/evidence-web/other/R-other-001.test.ts', '// other\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: false, spec: 'cover-cap' });
+      expect(r.exitCode).toBe(0);
+      expect(existsSync(join(evRoot, '.lemmata/drafts/evidence-web/cover-cap'))).toBe(false);
+      expect(existsSync(join(evRoot, '.lemmata/drafts/cover-cap@web.evidence-review.md'))).toBe(false);
+      expect(existsSync(join(evRoot, '.lemmata/drafts/evidence-web/other/R-other-001.test.ts'))).toBe(true);
+    }, T);
+
+    it('refuses a web draft for a main rule; nothing is moved', async () => {
+      withWebSuite();
+      await lockRules();
+      put('.lemmata/drafts/evidence-web/cover-cap/R-cover-cap-001.test.ts', '// web evidence\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('evidence: evidence-web/cover-cap/R-cover-cap-001.test.ts is for rule R-cover-cap-001 of suite main, not suite web');
+      expect(existsSync(join(evRoot, 'test/web/lemmata'))).toBe(false);
+      expect(existsSync(join(evRoot, '.lemmata/drafts/evidence-web/cover-cap/R-cover-cap-001.test.ts'))).toBe(true);
+    }, T);
+
+    it('refuses a main draft for a web rule; nothing is moved', async () => {
+      withWebSuite();
+      await lockRules('web');
+      put('.lemmata/drafts/evidence/cover-cap/R-cover-cap-001.test.ts', '// main evidence\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('evidence: cover-cap/R-cover-cap-001.test.ts is for rule R-cover-cap-001 of suite web, not suite main');
+      expect(existsSync(join(evRoot, 'tests/lemmata'))).toBe(false);
+      expect(existsSync(join(evRoot, '.lemmata/drafts/evidence/cover-cap/R-cover-cap-001.test.ts'))).toBe(true);
+    }, T);
+
+    it('refuses drafts of a suite that is not configured', async () => {
+      await lockRules();
+      put('.lemmata/drafts/evidence-nope/cover-cap/R-cover-cap-001.test.ts', '// x\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('evidence-nope');
+      expect(r.summary).toContain('unknown suite');
+    }, T);
+
+    const WEB_FILE = 'test/web/lemmata/cover-cap/R-cover-cap-001.test.ts';
+    const lockText = () => evRead('.lemmata/lock.json');
+
+    it('lock --accept with no drafts: a hand-written web file is refused without --allow-changes, nothing written', async () => {
+      withWebSuite();
+      await lockRules('web');
+      const before = lockText();
+      put(WEB_FILE, '// hand-written\n');
+      for (const r of [await lockAccept(evRoot), await acceptDrafts(evRoot, { allowChanges: false })]) {
+        expect(r.exitCode).toBe(2);
+        expect(r.summary).toContain('--allow-changes');
+        expect(r.summary).toContain(`  ${WEB_FILE} (added)`);
+        expect(r.summary).toContain(WEB_LINE);
+        expect(lockText()).toBe(before);
+      }
+    }, T);
+
+    it('lock --accept --allow-changes: the web file is listed with the reminder and locked', async () => {
+      withWebSuite();
+      await lockRules('web');
+      put(WEB_FILE, '// hand-written\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).toContain(`  ${WEB_FILE} (added)`);
+      expect(r.summary).toContain(WEB_LINE);
+      expect(r.summary).toMatch(/Locked \d+ files\.\n$/);
+      expect(Object.keys(JSON.parse(lockText()).files)).toContain(WEB_FILE);
+      // a later edit is "modified" and needs the flag again
+      put(WEB_FILE, '// edited\n');
+      const again = await lockAccept(evRoot);
+      expect(again.exitCode).toBe(2);
+      expect(again.summary).toContain(`  ${WEB_FILE} (modified)`);
+      const ok = await lockAccept(evRoot, { allowChanges: true });
+      expect(ok.exitCode).toBe(0);
+      expect(ok.summary).toContain(`  ${WEB_FILE} (modified)`);
+      expect(ok.summary).toContain(WEB_LINE);
+    }, T);
+
+    const ngJson = (options: object) =>
+      JSON.stringify({ projects: { app: { architect: { test: { builder: '@angular/build:unit-test', options: { tsConfig: 'tsconfig.spec.json', ...options } } } } } });
+
+    it('R2: a changed web test target record needs --allow-changes and is listed with the reminder', async () => {
+      withWebSuite();
+      await lockRules('web');
+      const before = lockText();
+      put('angular.json', ngJson({ setupFiles: ['src/test-setup.ts'], providersFile: 'src/providers.ts' }));
+      const r = await lockAccept(evRoot);
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('  angular.json (web test target changed: providersFile)');
+      expect(r.summary).toContain(WEB_LINE);
+      expect(lockText()).toBe(before);
+      const ok = await lockAccept(evRoot, { allowChanges: true });
+      expect(ok.exitCode).toBe(0);
+      expect(ok.summary).toContain('  angular.json (web test target changed: providersFile)');
+      expect(ok.summary).toContain(WEB_LINE);
+      expect((await lockAccept(evRoot)).summary).toMatch(/^Locked \d+ files\.\n$/);
+    }, T);
+
+    it('R2: an added or modified web setup file needs --allow-changes and is listed with the reminder', async () => {
+      withWebSuite();
+      await lockRules('web');
+      put('src/test-setup.ts', 'export {};\n');
+      const added = await lockAccept(evRoot);
+      expect(added.exitCode).toBe(2);
+      expect(added.summary).toContain('  src/test-setup.ts (added)');
+      expect(added.summary).toContain(WEB_LINE);
+      expect((await lockAccept(evRoot, { allowChanges: true })).exitCode).toBe(0);
+      put('src/test-setup.ts', "import { vi } from 'vitest';\n");
+      const modified = await lockAccept(evRoot);
+      expect(modified.exitCode).toBe(2);
+      expect(modified.summary).toContain('  src/test-setup.ts (modified)');
+    }, T);
+
+    it('R2: accepting drafts with a changed web setup file names the reminder', async () => {
+      withWebSuite();
+      await lockRules('web');
+      put('src/test-setup.ts', 'export {};\n');
+      expect((await lockAccept(evRoot, { allowChanges: true })).exitCode).toBe(0);
+      put('src/test-setup.ts', "import { vi } from 'vitest';\n");
+      put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [entry()] }));
+      const refused = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(refused.exitCode).toBe(2);
+      expect(refused.summary).toContain('edited since lock: src/test-setup.ts (modified)');
+      expect(refused.summary).toContain(WEB_LINE);
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).toContain(WEB_LINE);
+    }, T);
+
+    it('R2: a main protected file keeps today\'s behaviour', async () => {
+      withWebSuite();
+      await lockRules('web');
+      put('vitest.setup.ts', 'export {};\n');
+      const r = await lockAccept(evRoot);
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).toMatch(/^Locked \d+ files\.\n$/);
+    }, T);
+
+    it('a root package rename names the angular suites only, never a vitest suite', async () => {
+      put('angular.json', ngJson({ setupFiles: ['src/test-setup.ts'] }));
+      put('shop/worker/package.json', JSON.stringify({ name: 'booking-worker' }));
+      put('shop/worker/vitest.config.ts', 'export default {};\n');
+      put('shop/worker/tsconfig.json', '{}\n');
+      put(
+        '.lemmata/config.yaml',
+        [
+          'suites:',
+          '  web:',
+          '    evidenceDir: test/web/lemmata',
+          '    runner: angular',
+          '    description: browser rules',
+          '  worker:',
+          '    runner: vitest',
+          '    root: shop/worker',
+          '    evidenceDir: shop/worker/lemmata',
+          '    vitestConfig: shop/worker/vitest.config.ts',
+          '    tsconfig: shop/worker/tsconfig.json',
+          '    description: worker rules',
+          '',
+        ].join('\n'),
+      );
+      await lockRules('web');
+      put('package.json', JSON.stringify({ name: 'renamed-root' }));
+      put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [entry()] }));
+      const refused = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(refused.exitCode).toBe(2);
+      expect(refused.summary).toContain('edited since lock: package.json (name changed: ev-repo → renamed-root)');
+      expect(refused.summary).toContain(WEB_LINE);
+      expect(refused.summary).not.toContain('worker suite evidence runs with no runtime import guard');
+    }, T);
+
+    it('accepting drafted evidence for a vitest suite prints no runtime import guard reminder', async () => {
+      put('shop/worker/package.json', JSON.stringify({ name: 'booking-worker' }));
+      put('shop/worker/vitest.config.ts', 'export default {};\n');
+      put('shop/worker/tsconfig.json', '{}\n');
+      put(
+        '.lemmata/config.yaml',
+        [
+          'suites:',
+          '  worker:',
+          '    runner: vitest',
+          '    root: shop/worker',
+          '    evidenceDir: shop/worker/lemmata',
+          '    vitestConfig: shop/worker/vitest.config.ts',
+          '    tsconfig: shop/worker/tsconfig.json',
+          '    description: worker rules',
+          '',
+        ].join('\n'),
+      );
+      await lockRules('worker');
+      put('.lemmata/drafts/evidence-worker/cover-cap/R-cover-cap-001.test.ts', '// worker evidence\n');
+      const r = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).toContain('  shop/worker/lemmata/cover-cap/R-cover-cap-001.test.ts');
+      expect(r.summary).not.toContain('no runtime import guard');
+    }, T);
+
+    it('lock --accept: a main-only change behaves as before', async () => {
+      withWebSuite();
+      await lockRules();
+      put('tests/lemmata/cover-cap/R-cover-cap-001.test.ts', '// main\n');
+      const r = await lockAccept(evRoot);
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).toMatch(/^Locked \d+ files\.\n$/);
+      expect(r.summary).not.toContain(WEB_LINE);
+    }, T);
+
+    it('accepting drafts with a hand-edited web file lists it with the reminder', async () => {
+      withWebSuite();
+      await lockRules('web');
+      put('.lemmata/drafts/evidence-web/cover-cap/R-cover-cap-001.test.ts', '// web evidence\n');
+      expect((await acceptDrafts(evRoot, { allowChanges: false })).exitCode).toBe(0);
+      put('test/web/lemmata/cover-cap/helpers/w.ts', 'export const w = 1;\n');
+      put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [entry()] }));
+      const refused = await acceptDrafts(evRoot, { allowChanges: false });
+      expect(refused.exitCode).toBe(2);
+      expect(refused.summary).toContain('edited since lock: test/web/lemmata/cover-cap/helpers/w.ts (added)');
+      expect(refused.summary).toContain(WEB_LINE);
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).toContain('edited since lock: test/web/lemmata/cover-cap/helpers/w.ts (added)');
+      expect(r.summary).toContain(WEB_LINE);
+    }, T);
+
+    it('refuses draft rules naming a suite that is not configured, naming the rule and the known suites', async () => {
+      withWebSuite();
+      await lockRules('nope').catch(() => undefined);
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('R-cover-cap-001');
+      expect(r.summary).toContain('"nope"');
+      expect(r.summary).toContain('known suites: main, web');
+      expect(existsSync(join(evRoot, '.lemmata/rules/cover-cap.rules.yaml'))).toBe(false);
+      expect(existsSync(join(evRoot, '.lemmata/drafts/cover-cap.rules.yaml'))).toBe(true);
+    }, T);
+
+    it('refuses a contract module under the web evidence dir', async () => {
+      withWebSuite();
+      await lockRules();
+      const bad = { ...entry(), module: 'test/web/lemmata/cover-cap/helpers/w.ts', export: 'w', signature: 'number' };
+      put('.lemmata/drafts/cover-cap.contract.yaml', stringify({ specId: 'cover-cap', entries: [bad] }));
+      const r = await acceptDrafts(evRoot, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('is under the evidence dir test/web/lemmata');
+    }, T);
+  });
+});

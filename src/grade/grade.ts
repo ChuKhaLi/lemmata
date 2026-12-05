@@ -1,0 +1,155 @@
+import type { Config } from '../config.js';
+import type { Cheat } from '../evidence/cheats.js';
+import type { LockViolation } from '../lock/lock.js';
+import type { RunResult, TestOutcome } from '../adapters/types.js';
+import type { MutationScore } from '../evidence/mutation.js';
+import type { Level, Rule } from '../rules/schema.js';
+
+export type BrokenFile = {
+  file: string;
+  reason: 'type-error' | 'evidence-load-failed';
+  /** file:line */
+  detail: string;
+  ruleIds: string[];
+};
+
+export type Color = 'red' | 'yellow' | 'green';
+export type RuleStatus = {
+  rule: Rule;
+  /** Evidence level reached. May be L2 while color is red (lock violation / not-locked / cheat color forcing). */
+  achieved: Level;
+  color: Color;
+  reasons: string[];
+  tests: TestOutcome[];
+  property: { numRuns: number; numSkips: number } | null;
+  mutation: MutationScore | null;
+};
+
+export type GradeInput = {
+  rules: Rule[];
+  run: RunResult;
+  /** cheat.file and outcome.file should both be repo-relative posix paths (normalized defensively here). */
+  cheats: Cheat[];
+  lock: LockViolation[] | 'missing';
+  config: Config;
+  /** Evidence files that failed typecheck or load. A file naming no rule taints every rule. */
+  broken: BrokenFile[];
+  /** null = mutation phase not run (L3 is then never reached). */
+  mutation: Map<string, MutationScore> | null;
+};
+
+const norm = (p: string): string => p.replaceAll('\\', '/').replace(/^(\.\/)+/, '');
+
+const LEVEL_ORDER: Level[] = ['L0', 'L1', 'L2', 'L3', 'L4'];
+const EVIDENCE_GAPS = ['no-evidence', 'test-failed', 'test-skipped', 'witness-not-hit'];
+const rank = (l: Level): number => LEVEL_ORDER.indexOf(l);
+
+/**
+ * Pure. Never returns green unless achieved >= target_level, there is no cheat,
+ * and the lock is present and clean. Max achievable level in plan 1 is L2.
+ */
+export function gradeRules(input: GradeInput): RuleStatus[] {
+  const { run, lock, config } = input;
+  const outcomeFiles = new Set(run.outcomes.map((o) => norm(o.file)));
+  const cheats = input.cheats.map((c) => ({ ...c, file: norm(c.file) }));
+  // A cheat naming no rule and sitting in no known test file cannot be attributed: it taints every rule.
+  const orphan = (c: Cheat): boolean => c.ruleIds.length === 0 && !outcomeFiles.has(c.file);
+  return input.rules.map((rule): RuleStatus => {
+    const tests = run.outcomes.filter((o) => o.ruleIds.includes(rule.id));
+    const testFiles = new Set(tests.map((o) => norm(o.file)));
+    const reasons: string[] = [];
+
+    let achieved: Level = 'L0';
+    if (tests.length === 0) {
+      reasons.push('no-evidence');
+    } else {
+      if (tests.some((o) => o.status === 'fail')) reasons.push('test-failed');
+      if (tests.some((o) => o.status === 'skip')) reasons.push('test-skipped');
+      if (tests.every((o) => o.status === 'pass')) {
+        // Only a witness called from one of this rule's own test files counts.
+        if ([...(run.witnessed.get(rule.id) ?? [])].some((f) => testFiles.has(norm(f)))) achieved = 'L2';
+        else reasons.push('witness-not-hit');
+      }
+    }
+
+    let forcedRed = false;
+
+    const ruleCheats = cheats.filter((c) => c.ruleIds.includes(rule.id) || testFiles.has(c.file) || orphan(c));
+    if (ruleCheats.length > 0) {
+      achieved = 'L0';
+      forcedRed = true;
+      reasons.push(...[...new Set(ruleCheats.map((c) => `cheat:${c.code}${c.detail === undefined ? '' : `(${c.detail})`}`))].sort());
+    }
+
+    if (lock === 'missing') {
+      forcedRed = true;
+      reasons.push('not-locked');
+    } else if (lock.length > 0) {
+      // Every violation turns every rule red: own set file / own tests / other protected
+      // files all invalidate the evidence base. Fail closed.
+      forcedRed = true;
+      reasons.push(...[...new Set(lock.map((v) => `lock:${v.change}:${v.path}`))].sort());
+    }
+
+    if (run.runErrors.length > 0) {
+      // An unhandled error anywhere in the run invalidates every outcome. Fail closed.
+      forcedRed = true;
+      reasons.push('run-error');
+    }
+
+    const ruleBroken = input.broken.filter((b) => b.ruleIds.length === 0 || b.ruleIds.includes(rule.id));
+    if (ruleBroken.length > 0) {
+      achieved = 'L0';
+      forcedRed = true;
+      reasons.push(...[...new Set(ruleBroken.map((b) => `${b.reason}:${b.detail}`))].sort());
+    }
+
+    // Likewise only property runs recorded from this rule's own test files.
+    const own = [...(run.properties.get(rule.id) ?? [])].filter(([file]) => testFiles.has(norm(file)));
+    const property =
+      own.length === 0
+        ? null
+        : own.reduce((a, [, p]) => ({ numRuns: a.numRuns + p.numRuns, numSkips: a.numSkips + p.numSkips }), {
+            numRuns: 0,
+            numSkips: 0,
+          });
+    const mutation = input.mutation?.get(rule.id) ?? null;
+    if (achieved === 'L2') {
+      const total = property ? property.numRuns + property.numSkips : 0;
+      const propertyOk =
+        property !== null && property.numRuns >= 1 && property.numSkips / total <= config.maxPropertySkipRatio;
+      const mutationOk =
+        mutation !== null && !mutation.unavailable && !mutation.staleScope?.length && mutation.covered >= 1 &&
+        mutation.covered >= config.verify.mutationMinMutants &&
+        mutation.score >= config.mutationThreshold;
+      if (propertyOk && mutationOk) {
+        achieved = 'L3';
+      } else if (rank(rule.target_level) >= rank('L3')) {
+        if (property === null) reasons.push('no-property');
+        else if (!propertyOk) reasons.push('property-filtered');
+        if (input.mutation !== null && input.mutation.has(rule.id)) {
+          if (mutation?.unavailable) reasons.push(`mutation-unavailable:${mutation.unavailable}`);
+          else if (mutation?.staleScope?.length) reasons.push(`mutation-scope-stale:${mutation.staleScope.join(',')}`);
+          else if (mutation === null || mutation.covered < 1) reasons.push('mutation-no-covered-mutants');
+          else if (mutation.covered < config.verify.mutationMinMutants)
+            reasons.push(`mutation-too-few-mutants:${mutation.covered}`);
+          else if (mutation.score < config.mutationThreshold)
+            // Round down so a score just under the threshold never prints as the threshold itself.
+            reasons.push(`mutation-below-threshold:${(Math.floor(mutation.score * 100) / 100).toFixed(2)}`);
+        }
+      }
+    }
+
+    let color: Color;
+    if (forcedRed) color = 'red';
+    else if (
+      !reasons.some((r) => EVIDENCE_GAPS.includes(r)) &&
+      rank(achieved) >= Math.max(rank(rule.target_level), rank('L2'))
+    )
+      color = 'green';
+    else if (config.blockOn.includes(rule.criticality)) color = 'red';
+    else color = 'yellow';
+
+    return { rule, achieved, color, reasons: [...new Set(reasons)], tests, property, mutation };
+  });
+}

@@ -1,0 +1,23 @@
+spec: spec.md
+specId: demo
+rules:
+  - id: R-demo-001
+    statement: A render never uses more than 36 clips
+    source:
+      file: spec.md
+      line: 3
+    kind: limit
+    criticality: money
+    pinned:
+      max: 36
+      unit: clips
+    witness: null
+  - id: R-demo-002
+    statement: Clip order is preserved
+    source:
+      file: spec.md
+      line: 5
+    kind: behavior
+    criticality: normal
+    pinned: {}
+    witness: null

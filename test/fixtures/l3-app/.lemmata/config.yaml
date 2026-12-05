@@ -1,0 +1,3 @@
+# The fixture's source is three lines: far fewer than the default minimum of covered mutants.
+verify:
+  mutationMinMutants: 0

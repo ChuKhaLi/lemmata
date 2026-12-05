@@ -1,0 +1,45 @@
+{
+  "name": "lemmata",
+  "version": "0.0.1",
+  "description": "Check AI-written code against locked spec rules: each rule needs its own evidence test, graded L1-L4",
+  "license": "MIT",
+  "repository": "github:ChuKhaLi/lemmata",
+  "keywords": [
+    "spec",
+    "rules",
+    "evidence",
+    "testing",
+    "vitest",
+    "mutation-testing",
+    "ai",
+    "llm",
+    "verification"
+  ],
+  "type": "module",
+  "bin": { "lemmata": "dist/cli.js" },
+  "exports": {
+    "./witness": "./dist/runtime/witness.js",
+    "./guard": "./dist/runtime/guard.js"
+  },
+  "engines": {
+    "node": ">=20.16"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepare": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@google/genai": "^3.3.0",
+    "commander": "^12.1.0",
+    "tinyglobby": "^0.2.10",
+    "typescript": "^5.6.0",
+    "yaml": "^2.6.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "vitest": "^2.1.0"
+  }
+}

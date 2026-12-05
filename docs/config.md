@@ -1,0 +1,483 @@
+# lemmata configuration (`.lemmata/config.yaml`)
+
+## LLM backend
+
+The commands that draft (`lock`, `evidence`, `init`, `seed`, `check-plan`) call a model. Top-level keys in `.lemmata/config.yaml`:
+
+| key | default | meaning |
+|---|---|---|
+| `llmBackend` | `auto` | `api`: the Anthropic Messages API. `claude-code`: the local Claude Code CLI (a Claude subscription login, no API key). `auto`: `api` when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_PROFILE` is set, otherwise `claude-code`. A profile from `ant auth login` alone is not detected: set `llmBackend: api`. |
+| `model` | `claude-opus-5-5` | Model id. With the `api` backend a model without a known price is refused before any call. |
+| `effort` | `high` | `low`, `medium`, `high`, `xhigh` or `max`. |
+| `costCeilingUsd` | `5` | Spending limit for one run, tracked in `.lemmata/costs.jsonl`. |
+
+Environment variables: `ANTHROPIC_API_KEY` for the `api` backend; `LEMMATA_CLAUDE_BIN` is the Claude Code executable (default `claude`, looked up on PATH); `GEMINI_API_KEY` is optional and turns on a second, cross-vendor review of drafted rules (without it that review is skipped and the run says so).
+
+## `verify` keys
+
+The `verify` section of `.lemmata/config.yaml` tells lemmata how to run evidence tests when the
+repo's vitest setup is not the default (for example the Cloudflare Workers pool).
+
+| key | default | meaning |
+|---|---|---|
+| `verify.vitestConfig` | `null` | Repo-relative vitest config. `null` keeps the search for `vitest.config.*` / `vite.config.*`. |
+| `verify.tsconfig` | `null` | Repo-relative tsconfig that `typecheck` extends. `null` means `tsconfig.json`. |
+| `verify.prepare` | `null` | Shell command run before tests (for example a build). `null` runs nothing. |
+| `verify.witness` | `'file'` | `'file'` (Node pool: fast-check identity checked, mutation runs) or `'meta'` (Workers pool: no fast-check identity check, no mutation). Both record through the same setup-file sink, which checks the caller on the stack. Explicit, never auto-detected. |
+| `verify.buildOutputs` | `[]` | Repo-relative globs of files that `prepare` generates (for example `dist/**`). Modules that tests reach and that match are skipped by the scan: no `unscanned-evidence-file` cheat, no reached-module scan. |
+| `verify.mutationTimeoutMinutes` | `15` | Positive integer. Time limit for each rule's Stryker run (one run per L3 candidate: its own direct targets, its own tests); past it that rule is `mutation-unavailable:timeout` and stays at L2, the others are still scored. A run where Stryker exits non-zero (e.g. its initial test run fails) gives that rule `mutation-unavailable:stryker-failed`, also without stopping the others. Any other unavailable reason (e.g. `typescript-7`) applies to the whole repo, so the remaining rules take it without running. A Timeout mutant counts as killed only when every test covering it is tagged with the rule, and only after a re-check: the lines holding such Timeouts are run again in a second Stryker run (one worker, per-mutant limit 3x the initial run instead of 1.5x, the same time limit of its own); a Timeout that holds counts, one that now survives or is killed counts as that, one not reported again counts as survived. Parallel workers slow heavy tests enough for Stryker to report survivors as Timeouts (one real repo: 123 of 199). A re-check that runs out of time makes the rule `mutation-unavailable:timeout`. A rule with more than 50 such Timeouts is `mutation-unavailable:too-many-timeouts` without a re-check (one worker could not get through them in time; one real rule had 461). The re-check runs every mutant lying wholly inside the re-checked lines, so a Timeout on a long block brings back all mutants nested in it; a re-check that then runs out of time makes the rule `timeout`; it is cached like a timeout, served from the second in a row. |
+| `verify.mutationTotalMinutes` | none | Positive integer, optional. Cap on the whole mutation phase: once reached, rules not yet started get `mutation-unavailable:budget`; a run already started is not cut. Unset means no cap (a large repo's first run may take long; `verify` prints one progress line per rule on stderr). |
+| `verify.mutationConcurrency` | none | Positive integer, optional. Number of Stryker workers for the first run of each rule (none = Stryker's own, CPU cores minus one). Lower it when evidence tests are heavy (databases, ffmpeg, subprocesses): with many workers they run slow enough for survivors to be reported as Timeouts, which then need the one-worker re-check (one real repo: 15 workers gave 199 Timeouts, 2 workers none). Part of the cache key. The re-check always uses one worker. |
+| `verify.mutationMinMutants` | `10` | Integer >= 0. Minimum covered mutants a rule needs for L3; fewer gives `mutation-too-few-mutants:<n>` even at a perfect score (the minimum is inclusive). `0` disables the check. |
+
+`buildOutputs` entries are trusted because `prepare` regenerates those files from repo source before every run, so evidence cannot author them. In an Angular SSR app on the Workers pool, `src/worker.ts` imports `../dist/app/server/server.mjs` (the Angular SSR bundle built by `npm run build`), and `dist/**` keeps that `.mjs` from tainting every rule. Entries use the same path checks as the other verify paths (no absolute path, no `..`). A pattern that could match the evidence dir is rejected at config load, and files under the evidence dir are never skipped.
+
+The `vitestConfig` and `tsconfig` paths go through the same normalisation and safety checks as `evidence.guides` (no
+absolute path, no `..`, no secret-looking names) and are added to the protected paths, so
+seeds and evidence cannot edit them.
+
+`prepare` runs with the repo root as cwd, under `invert.timeoutMs`, with the scrubbed test
+environment. It runs once at the start of `verify` and of each `evidence` command that
+trials, and in each `invert` worktree after node_modules are set up and again after the
+source diff is reverse-applied. It never runs inside `verifyRun()`. A non-zero exit is a hard
+error ("prepare failed: ...").
+
+## Example (Angular SSR app on the Workers pool)
+
+```yaml
+verify:
+  vitestConfig: vitest.api.config.mts
+  tsconfig: test/tsconfig.json
+  prepare: npm run build
+  witness: meta
+  buildOutputs:
+    - dist/**
+```
+
+## Package suites (`runner: vitest`)
+
+The `verify` keys above describe the `main` suite, which runs at the repo root. A repo with more vitest setups, each
+in its own package (its own `package.json`, `node_modules`, vitest and typescript), adds one suite per package under
+`suites:` with `runner: vitest`. Its evidence then runs in that package, with that package's vitest, typescript and
+config. Rules pick the suite with `suite: <name>`; `evidence --suite <name>` drafts for it.
+
+```yaml
+suites:
+  worker:
+    runner: vitest
+    root: shop/worker                            # package root: must contain package.json
+    evidenceDir: shop/worker/tests/lemmata       # inside root
+    vitestConfig: shop/worker/vitest.config.ts   # optional, inside root; default: vitest.config.* / vite.config.* in root
+    tsconfig: shop/worker/tsconfig.json          # optional, inside root; default <root>/tsconfig.json
+    prepare: pnpm run cf-typegen                 # optional; runs with cwd = root
+    witness: meta                                # optional; only meta is accepted
+    description: booking backend (Workers pool)
+```
+
+| key | meaning |
+|---|---|
+| `runner` | `vitest` (an Angular suite is `runner: angular`, with its own keys). |
+| `root` | Repo-relative package directory holding a `package.json`. `.` (the repo root) is refused: that is `main`. Several suites may share a `root`. |
+| `evidenceDir` | Repo-relative, inside `root`. Suites may not share an evidence dir. |
+| `vitestConfig` | Repo-relative, inside `root`. Unset: the usual search for `vitest.config.*` / `vite.config.*`, in `root`. |
+| `tsconfig` | Repo-relative, inside `root`, extended by the type check (run with the package's typescript). Unset: `<root>/tsconfig.json`. |
+| `prepare` | Shell command run with cwd = `<root>`, like `verify.prepare`: once at the start of `verify` (right after `verify.prepare`), and in each `invert` worktree wherever `verify.prepare` runs. Never inside `verifyRun()`. A non-zero exit fails like `verify.prepare`, naming the suite. |
+| `witness` | `meta` only. `file` is refused ("package-root suites run in meta mode only"). |
+
+All paths are repo-relative, like every other path in the config, and go through the same checks (no absolute path,
+no `..`). lemmata converts them to package-relative paths for the run and converts the results back, so reports,
+reasons and type errors name repo-relative paths (`shop/worker/tests/lemmata/...`).
+
+What such a suite does:
+
+- Runs guarded, in meta mode. The import guard allows what `main`'s allows (the repo root, its realpath and its
+  trusted `node_modules` dirs) plus the package and its own `node_modules`, so tests may import shared code from the
+  repo and hoisted workspace packages. The summary and report carry `<suite> suite: witness meta` (no "no runtime
+  import guard" note), and hand edits to its evidence are gated like `main`'s.
+- Protects the files that shape its run like `verify.vitestConfig` / `verify.tsconfig` for `main`: its vitest config
+  (given or found), its tsconfig, `<root>/package.json` and the config files matching these globs in `root`:
+  `<root>/vitest.config.*`, `<root>/vite.config.*`, `<root>/vitest.workspace.*`, `<root>/vitest.projects.*` and
+  `<root>/wrangler.*`.
+- Locks the package's `name` from `<root>/package.json` (`lock.suites.<name>.packageName`): a module under `root`
+  may keep an app store on `globalThis` under `Symbol.for('<package name>.…')`, like the repo's own name for `main`.
+  A renamed package needs `lock --accept --allow-changes`.
+
+What it cannot do:
+
+- **L3.** No mutation testing: its rules grade at most L2 (as for Angular suites and a Workers-pool `main`).
+- **`witness: file`.** Meta mode only.
+- **The evidence trial.** `evidence --suite <name>` drafts without the trial at HEAD (the `suite` reason). `--survivors`
+  stays main-only.
+
+Example: a Workers package next to a root app. The root stays `main`; the Workers package generates its
+`worker-configuration.d.ts` before its tests run:
+
+```yaml
+suites:
+  worker:
+    runner: vitest
+    root: shop/worker
+    evidenceDir: shop/worker/tests/lemmata
+    prepare: pnpm run cf-typegen
+```
+
+`test/fixtures/pkg-suite-app` is a minimal repo with one such suite (`packages/api`); `test/verify.pkgsuite.e2e.test.ts`
+runs it end to end. On a fresh clone the fixture needs `pnpm install` in `test/fixtures/pkg-suite-app/packages/api`
+first; the test throws a message saying so otherwise.
+
+`invert` and package installs: without `invert.linkNodeModules`, invert installs at the worktree root and, for each
+vitest suite whose root has its own lockfile, also in `<worktree>/<root>` (with the install command that root's lockfile
+implies, not `invert.install`; same timeout and error wording, naming the suite), so a package with its own lockfile and no workspace gets a `node_modules`. With
+`invert.linkNodeModules: true` nothing is installed and the main checkout's `node_modules` are linked in.
+
+## Node builtins in reached modules (`evidence.allowBuiltins`)
+
+Modules that tests reach and evidence helpers may load only these Node builtins (static
+import, `export … from`, `import x = require()`, `require()`, literal `import()`; `node:` or
+bare form): assert, assert/strict, async_hooks, buffer, child_process, console, crypto, dgram,
+diagnostics_channel, dns, dns/promises, events, fs, fs/promises, http, http2, https, net, os,
+path, path/posix, path/win32, perf_hooks, process, querystring, readline, readline/promises,
+stream, stream/consumers, stream/promises, stream/web, string_decoder, timers, timers/promises,
+tls, tty, url, util, util/types, zlib. Any other builtin (v8, repl, wasi,
+trace_events, sqlite, test, cluster, … and any builtin a later Node adds) is a
+`helper-imports-test-runtime` cheat whose detail names it.
+
+| key | default | meaning |
+|---|---|---|
+| `evidence.allowBuiltins` | `[]` | Extra builtin names to allow (`node:` is stripped; subpaths such as `fs/promises` are kept). `module`, `vm`, `inspector` (and `inspector/promises`) and `worker_threads` stay refused even when listed: the first three load code under any file name, and a worker is a fresh realm without lemmata's guard, from which `inspector.Session.connectToMainThread()` evaluates code in the main thread under any URL. |
+
+Only list a builtin that cannot reach the witness sink or compile code under another file's
+name. The list is recorded in `.lemmata/lock.json` (only when non-empty); a different list is
+a lock violation, and `lock --accept` refuses it without `--allow-changes`.
+
+```yaml
+evidence:
+  allowBuiltins: [v8]
+```
+
+One rule covers the global `process` (also `globalThis.process`, `globalThis['process']`, and
+`g.process` for an alias `g` of the global object) and every value of the `process` /
+`node:process` module (default, namespace, `require`, `await import()`). Allowed: reading or
+writing a plain member (`p.env.X`, `p.argv`, `p.cwd()`, `p.on('exit', f)`,
+`p.stdout.write(s)`, `p.exitCode = 1`, `p.title = 'x'`), `typeof p`, and non-exported
+destructuring of plain members (`const { argv, env } = process`); naming the module
+(`const p = require('process')`) is the only alias allowed. Refused: the loader members
+(`binding`, `_linkedBinding`, `dlopen`, `_debugProcess`, `_debugEnd`, `getBuiltinModule`,
+`createRequire`, `mainModule`), `default`, `constructor`, `__proto__`, and every other use:
+aliasing (`const q = process`), passing it as an argument, returning or exporting it, computed
+or `Reflect` / `Object.*` access, spread, `for…in`. `import type` / `export type`
+from a builtin load nothing and are not refused (except `vm`, `inspector`, `module`, `worker_threads`).
+
+The static rule is a second layer. At run time, in every host where these members exist as
+functions (file mode, meta mode, `ng test`), lemmata's setup file disables `process.binding`, `process._linkedBinding`,
+`process._debugProcess` and `process._debugEnd` (they throw `lemmata: process.<name> is
+disabled during evidence runs`) and wraps `process.getBuiltinModule`: it hands out the builtins
+above (the default list plus `evidence.allowBuiltins`, never `module`, `vm`, `inspector`, `worker_threads`) to any
+caller and nothing else (lemmata's fast-check identity check runs in the setup file with builtins
+it captured before the guard). A library that calls `process.getBuiltinModule('<id>')` for a
+builtin off the list during a run throws `lemmata: process.getBuiltinModule('<id>') is disabled
+during evidence runs`; add the id to `evidence.allowBuiltins` (not possible for `module`, `vm`,
+`inspector`, `worker_threads`). `process.mainModule` (its `require` loads anything) becomes a getter that
+returns `undefined` (not one that throws: Node's own `createRequire` reads it on every call). `process.dlopen` is left alone
+by this guard (native addons need it); under the permission model (below) Node refuses it unless
+`evidence.permissions.allowAddons` is set. A
+member that cannot be replaced fails the run at load rather than running without the guard.
+
+## Permission model (`evidence.permissions`)
+
+File-mode evidence runs (`verify`, the trial) and `ng test` run their test processes under
+Node's permission model when the running Node has it (`--permission`, else
+`--experimental-permission`, read from `process.allowedNodeEnvironmentFlags`, together with
+`--allow-fs-read` / `--allow-fs-write`). lemmata forces vitest's
+`pool: 'forks'` (a repo's `threads` pool runs as forks) and appends to the forks' execArgv, for
+the top-level test config and every inline project config. Of the repo's own execArgv, and of
+`NODE_OPTIONS` in the env lemmata starts vitest / `ng` with and in the config's `test.env`
+(per project too), only these flags are kept: `--max-old-space-size=<n>`, `--max-semi-space-size=<n>`, `--stack-size=<n>`, `--no-warnings`, `--no-deprecation`, `--trace-warnings`, `--trace-uncaught`, `--enable-source-maps`, `--expose-gc`, `--conditions=<name>` / `-C <name>`, `--disable-sigusr1`, `--unhandled-rejections=<mode>`. Everything else is dropped (a
+`NODE_OPTIONS` value with `"` or a backslash is dropped whole). In the test processes:
+read anywhere, write only under a
+scratch directory of the run, which the test processes get as `os.tmpdir()` (TMPDIR / TEMP /
+TMP). The run's report and guard log live elsewhere, out of the tests' reach. A project config
+lemmata cannot rewrite (a glob, path or function in `test.projects` / `test.workspace`, a
+`vitest.workspace.*` file) fails the run before any test runs (`the permission model cannot be
+applied to: <which>; inline each project config ...`): inline those project configs.
+A test that writes into the repo, spawns a process, starts a worker thread, loads a native
+addon, uses WASI or opens the inspector in-process gets `ERR_ACCESS_DENIED` (`dlopen`:
+`ERR_DLOPEN_DISABLED`). Under `ng test` this goes through a generated `--runner-config` that
+loads the test target's own `runnerConfig` (if any) and adds the same settings.
+
+| key | default | meaning |
+|---|---|---|
+| `evidence.permissions.allowWrite` | `[]` | Repo-relative directories tests may write under (`--allow-fs-write=<abs>/*`). |
+| `evidence.permissions.allowChildProcess` | `false` | Tests may spawn processes. |
+| `evidence.permissions.allowAddons` | `false` | Tests may load native addons. |
+| `evidence.permissions.allowWorker` | `false` | Tests may start worker threads. |
+| `evidence.permissions.allowWasi` | `false` | Tests may use WASI. |
+| `evidence.permissions.allowNet` | `false` | Tests may use the network. Only on a Node that knows `--allow-net` (25+), which restricts network under the permission model; network-using tests need it there. Older Nodes do not restrict network at all. |
+
+The setting is recorded in `.lemmata/lock.json` when it differs from the defaults; any change
+is a lock violation and `lock --accept` refuses it without `--allow-changes`. Widen with care:
+`allowChildProcess` reopens the write route (a child process runs without the flags), and
+`allowWrite` on a directory the runner later loads code from (`node_modules`, build outputs,
+source) lets a reached module write code that then runs unscanned.
+
+```yaml
+evidence:
+  permissions:
+    allowWrite: [.test-tmp]
+    allowChildProcess: true
+```
+
+What else the evidence run forces: `poolMatchGlobs` is emptied (it could route a file to the
+`threads` / `vmThreads` pools, which run in the unrestricted main process), coverage is off, and
+snapshots are never updated. The scratch dir and every `allowWrite` dir are granted both as
+resolved and as their real path (macOS `/var` -> `/private/var`, a Windows 8.3 TEMP path). An
+unreadable vitest version fails the run (lemmata cannot tell which execArgv shape is safe).
+
+Knobs that reach outside the model on their own: `allowAddons` lets native code run, and native
+code ignores the permission model; `node:sqlite` (listed in `evidence.allowBuiltins`) opens and
+writes database files itself, outside the model's file checks; on Node < 25 network is not
+restricted, so a test can reach any local service.
+
+The lemmata CLI re-runs itself with `--disable-sigusr1` when the Node has it: otherwise a
+sandboxed fork could send the CLI process SIGUSR1 (POSIX), open its inspector and run code in it.
+On POSIX with `process.execve` (Node >= 22.15 / 23.11) the process is replaced, so no launcher
+without the flag stays alive. On a POSIX Node without `process.execve` the CLI is spawned again
+and the original process waits as its parent, still without the flag: `verify` then prints
+`inspector signal of the lemmata launcher not disabled (Node <version> has no process.execve)`.
+On Windows (no SIGUSR1; `process._debugProcess` is disabled in the test processes by the run-time
+guard) the spawn is used. On POSIX only an exact-case `NODE_OPTIONS` counts when checking whether
+the flag is already in effect.
+On a Node without `--disable-sigusr1` (verify then prints `inspector signal not disabled`), and
+with network unrestricted (Node < 25), the sandbox can be escaped through the inspector of any
+same-user Node process a test can signal (POSIX); on Node 25+ without `allowNet` the inspector
+connection itself is refused.
+
+Not covered: meta mode (the Workers pool runs tests in workerd, which has no file system, child
+processes or addons; its host process is not restricted, and meta mode in a Node pool runs
+without the flags), the main vitest / `ng` process (config plugins, reporters), and Stryker. On a Node without the
+permission model the run goes ahead unrestricted and `verify` prints `permission model not
+available (Node <version>)`; the run-time process guard above stays in every host. Without the
+permission model (or with `allowWrite` / `allowChildProcess`), a reached module may write files,
+and any file Node's own loader loads later in the run then runs unscanned; only fast-check and
+its dependencies, which lemmata itself loads, are pinned and hashed.
+
+Evidence runs on Node 22.14+ / 23.7+ / 24+ get `--disable-sigusr1` appended to `NODE_OPTIONS`.
+Child processes the tests spawn inherit it; a test that starts an older `node` binary (before
+22.14 / 23.7) may see that node refuse to start (`bad option`): clear `NODE_OPTIONS` in that
+child's env.
+
+## Import guard
+
+Every evidence run loads its modules through a guard (a Vite plugin, public as `lemmata/guard`).
+It refuses a module that evidence could use to read the host. It has no config switch and runs in
+both witness modes. A refusal has one of six reasons:
+
+- `query`: the import has a query or fragment (`?raw`, `?url`, `#x`), whatever it is.
+- `outside`: the file is outside the repo root, its `node_modules`, and the lemmata `dist`.
+- `extension`: the file is not a module (`.js .mjs .cjs .ts .mts .cts .jsx .tsx .json .wasm`), even inside the repo.
+- `secret-name`: a `.env` name with a module extension (`.env.js`, `.env.local.ts`, any case; not
+  `.env.example`, `.env.sample` or `.env.template`). It covers `.env*` names only: `.env` and `.env.local`
+  themselves, and key files (`.pem`, `.key`…), are refused by `extension`.
+- `scheme`: the id has a scheme such as `data:`, `http:` or `https:`.
+- `build-output`: an evidence file imports a file that matches `verify.buildOutputs`. Repo source may.
+  The rule needs the importer, and Vite resolves a `/`-prefixed specifier (a POSIX absolute path, `/@fs/…`,
+  a root-relative path) with no importer, so such an import of a build output is judged by the other
+  rules only.
+
+Each run checks that the guard really ran. The guard writes a start line with a fresh run key to its
+log the first time it handles an import. A run whose log has no such line fails with "the import guard
+did not load in this run", so "no refusals" is never read from a run the guard did not see (for
+example a vitest workspace whose projects do not inherit the root plugins). The guard's hooks are
+`order: 'pre'` and it is the first plugin, so it runs before every other plugin, the Workers pool's included.
+
+Mutation runs unguarded. The mutation runner starts its own vitest without the guard, so it does not
+refuse anything. It only runs after the evidence has passed a guarded run.
+
+The guard covers what Vite resolves. It does not cover a module that Node or workerd loads by
+itself. A dependency under `node_modules` that imports an arbitrary absolute path at runtime is
+outside the guard. Evidence cannot write such a dependency, so this is a gap in the dependencies you
+trust, not in the evidence. Probes on the Workers pool covered three cases of
+the module fallback (absolute `.js` and `.mjs` imports and a `require` of an absolute path).
+
+A refusal shows in a `verify` report as the cheat `cheat:runtime-refused-import(<why>)`, never as a
+path, because reports are committed. The cheat names the rules whose tests reach the importing file
+(the test itself, a helper it imports, or repo source it reaches). If the importer is unknown, or no
+rule can be named for it (a file no rule's tests reach, a test file with no rule id), it taints every
+rule of the run. In the trial, a draft with a refusal is dropped at once, without a repair round. A
+refusal with no draft to blame drops every trialled draft of the batch (and the batch helpers only
+those rules use), each listed as refused with the reason; the batch is also listed as "could not run".
+The paths are printed in the terminal output of the run.
+
+## Meta-mode trade-offs
+
+- Attribution is by stack caller in every host (file mode, Workers pool, `ng test`). The setup
+  file's sink accepts a record only when the stack shows, above the sink, lemmata's runtime
+  file (`dist/runtime/witness.js`) and then the file of the test that is running. Any other
+  caller (a helper, a reached module, another evidence file) is refused: the test fails, even
+  if the throw is caught, and the refusal is a cheat `cheat:runtime-refused-witness(<why>)` on
+  the rules whose tests reach the caller (`caller`, `tampered`, `outside-test`,
+  `sink-replaced`). The static scan stays as a second layer: it rejects
+  `witness`/`checkProperty` calls and test-runtime imports in helpers and reached modules,
+  task-meta access in evidence files, and in reached modules and helpers every Node builtin off
+  the allowlist (see "Node builtins in reached modules" below; `vm`, `inspector` and `module`
+  are never allowed), loader members (`process.binding`, `process._debugProcess`…) and
+  source-map comments.
+- The scan is not complete against computed access to the test context (for example
+  `Object.values(ctx)` reaching the task). lemmata also locks the records at runtime; what
+  that lock checks:
+  - Before any test body in the file runs, lemmata's setup file walks the runner's task tree.
+    Every test's `context` must be an own data property whose value's `task` is that test, with
+    one context per test. If any test fails that (for example, code run at collection replaced
+    the runner's `Object.defineProperty`), nothing in the file is sealed and every test in it
+    fails. Otherwise both links (`task.context` and the context's `task`) become non-writable
+    and non-configurable, so no test can point its own or a sibling's context at a decoy task
+    or redirect another test's hooks.
+  - Its beforeEach (from a setup file, so before the test file's own hooks) refuses a context
+    whose links differ from the sealed ones and captures the task. Its afterEach stores a frozen
+    copy of the test's records on that captured task and makes its `task.meta` a frozen object
+    behind a non-configurable getter, so `onTestFinished` callbacks and later code cannot push
+    into, replace or redefine them.
+  - Tampering fails the test: a replaced context or task link, a `meta` accessor lemmata did
+    not install on that task (for example a getter copied from another task), or a replaced
+    watched built-in (`Object.freeze`, `Array.prototype.map`…; the copy uses built-ins captured
+    before any test file loads). A failed test counts zero records; only passed tests' records
+    count. Property counts are clamped to non-negative integers.
+  - Not a sandbox: evidence code runs in the same JavaScript realm as the lock, so the lock
+    raises the bar but cannot prove that no record was forged. Known limits: code that runs
+    before the setup file (an earlier setup file, a config plugin); in Node hosts, code compiled
+    under the evidence file's name (`vm`, `inspector`, also an inspector opened from outside;
+    evidence runs get `--disable-sigusr1` on Node 22.14+ / 23.7+ / 24+, and older Node prints
+    `inspector signal not disabled (Node <version>; needs >= 22.14)`) shows that name on the stack; evidence that hands `witness` to a reached
+    module as a callback. The static scan and the human review of locked evidence remain the
+    controls.
+- Records are kept per test: a call lands on the test whose async context it runs in (an
+  `AsyncLocalStorage` token per test attempt), so `test.concurrent` siblings keep their own
+  records, also when a repo setup file registers its own beforeEach. On vitest 4.1+ / 5 (Node
+  pools, the Workers pool, `ng test`) lemmata's `aroundEach` runs each test's hooks and body
+  inside the token's context; on vitest 2/3 each test's function is wrapped (via
+  `vitest/suite`), so only the body carries it; otherwise the setup file's beforeEach enters
+  it (`enterWith`, broken by a repo beforeEach). A call outside any running test's async
+  context (on vitest 2/3: from a repo beforeEach or afterEach) lands on the most recently
+  started test of the file whose afterEach has not run: with `test.concurrent` such a call may
+  land on a sibling (a refusal may fail the sibling instead).
+- No fast-check identity check: `checkProperty` cannot use `createRequire` in workerd, so the
+  scan is the only guard that `fc` is the real fast-check module.
+- No mutation: the Workers pool is not supported by the mutation runner. Summaries carry
+  exactly these lines:
+
+  ```
+  witness: meta (attributed by stack caller; fast-check identity not checked)
+  mutation: not available in the Workers pool (verify.witness: meta)
+  ```
+
+Rules grade at most to the level below L3 in meta mode. Web and e2e rules are out of scope
+for the Workers API suite.
+
+In meta mode the generated vitest config sets `test.disableConsoleIntercept: true`: the Workers pool's console
+interception can race worker teardown (`EnvironmentTeardownError: Closing rpc while "onUserConsoleLog" was pending`)
+and make vitest exit 1 with every test green when the app logs on many requests. Also in meta mode, if a run fails with
+no failing test and stderr says `Failed to start cloudflare-pool worker` (miniflare occasionally picks a port Node's
+fetch refuses), the run is repeated once with fresh temp files and run key; a second such failure is reported as an
+error that says it was retried. No other failure is retried, and file mode is unchanged.
+
+## Mutation score cache
+
+`verify --cache` caches each L3 rule's mutation score (covered and killed mutants) so an unchanged rule is not
+re-mutated. The cache lives outside the repo, in `%LOCALAPPDATA%\lemmata\mutation\<hash of the repo root>.json`
+on Windows and `$XDG_CACHE_HOME/lemmata/mutation/...` (default `~/.cache`) elsewhere. A rule's entry is reused only
+while its key is unchanged. The key hashes: the rule's test files and every repo file they reach (TypeScript
+sources, in-repo JSON imports, and the JS siblings and other non-TS modules that cannot be scanned); the rule's
+direct-target set and `evidenceDir`; the vitest config and every repo file it imports; the `protected` files; the tsconfig evidence resolution uses
+and its `extends` chain; `.lemmata/config.yaml`; `package.json` and the lockfile; the Stryker options and
+`verify.mutationTimeoutMinutes`; the Timeout re-check settings (one worker, factor 3, at most 50 Timeouts); the installed `@stryker-mutator/core` and `@stryker-mutator/vitest-runner` versions;
+lemmata's own version; and the Node version. A rule whose tests reach any module outside the repo root cannot be hashed, so it is
+never read from or written to the cache. A rule whose run timed out is cached as `mutation-unavailable:timeout` the same way (and `mutation-unavailable:too-many-timeouts` likewise), but served from the cache only after **two of the same reason in a row** (one may be a busy machine; the next run tries again, and a score in between replaces the entry). Since the key carries `verify.mutationTimeoutMinutes`, raising the limit runs it again. If a rule that used to score shows `timeout (cached)`, run `verify` once without `--cache`. `stryker-failed` and `budget` are never cached. The report marks a cached result with `(cached)`. A cache that cannot be
+saved adds the line `mutation cache not saved: <reason>` to the summary and does not change the result.
+
+Known gap: files the vitest config names as strings in `setupFiles` or `globalSetup` are not imports, so they are
+hashed only when they match `protected` or are reached from a test. Edits to any other such file do not invalidate
+the cache; list those files under `protected` (or run without `--cache`).
+
+The cache is opt-in: only `verify --cache` reads and writes it. It stays off whenever `CI` is set (even with
+`--cache`) and for `invert` (which never uses one). Without `--cache` every L3 score comes from a fresh Stryker run.
+
+Trust limit: a mutation run executes the repo's code unsandboxed, so it could already forge a Stryker report; the
+cache adds no new way to do that. A cache file on the machine is trusted the same way, which is why CI never reads it.
+
+## Rule scopes
+
+By default a rule's mutation score counts every mutant in its direct targets that its tests cover. A rule that is
+about one function of a large file can be scored on that function only, with a scope in the spec's locked contract
+(`.lemmata/contracts/<spec>.contract.yaml`):
+
+```yaml
+specId: cover-cap
+entries: []
+scopes:
+  R-cover-cap-001:
+    - src/covers.ts#pickCovers
+    - src/cart.ts#Cart.total
+```
+
+Each entry is `file#name`: `file` is a repo-relative posix path, `name` is a scope name as the survivor list writes
+it: `fn`, `Class.method`, `Class.constructor`, `Class` or `(module)`. The entry splits at the first `#`, so a private
+member (`src/a.ts#C.#p`) works.
+
+Matching: a mutant is in scope when its file is the entry's file (case-folded on Windows) and the entry's name is any
+of its enclosing scopes, outermost to innermost, with the class as its own level. So `src/cart.ts#Cart` takes every
+member of `Cart`, `src/cart.ts#Cart.total` takes that method and the functions nested in it, and `(module)` takes only
+mutants outside every function and class. `covered`, `killed`, the score, `mutationThreshold` and `mutationMinMutants`
+then use the mutants in scope. The Stryker run, the Timeout re-check and its limit ignore the scope, and the scope is
+not part of the cache key: changing it re-scores from the cached per-function counts without a run. The report shows
+a scoped score with the whole-file one beside it (`scoped · whole <killed>/<covered> (<score>)`) and how many survivors
+fell outside the scope. A rule without a scope is scored exactly as before.
+
+Staleness: an entry that selects no counted mutant and names a function that no longer exists in the file (renamed or
+removed), or a file that is not one of the rule's targets, is stale. The rule then gets the reason
+`mutation-scope-stale:<entries>` and does not count as mutation-backed until the scope is fixed.
+
+Approval: scopes change through a draft contract. `lock --accept` lists a first scope, added, removed or changed
+entries as `contract: scope <ruleId> <was> -> <is>` and needs `--allow-changes` for them; removing a rule's whole
+scope is listed only (the rule goes back to whole files). A hand edit to a locked `.lemmata/rules/` or `.lemmata/contracts/` file (modified or added) is listed as `<path> (modified)` / `<path> (added)` and also needs `--allow-changes`, so a scope or `target_level` cannot change unseen; files promoted from drafts are not listed again. Evidence runs copy the locked scopes into every draft
+contract they write, so drafting tests never drops a scope.
+
+`evidence --rule <id> --survivors` works within a rule's scope: only survivors in scope are sent, and the threshold
+check uses the scoped score. For a rule without a scope it proposes one when the writer judged some survivors not
+about the rule: every `file#<outermost function or method>` with covered mutants, minus those where every survivor
+was judged not about the rule and nothing was killed. The proposal goes into the draft contract, and the review file
+lists it under `## Proposed scope` with each function left out, its survivor count and one of the writer's reasons.
+Class-body code outside any member is never proposed as `file#Class` (that entry would take every member back in):
+it is left out and listed, to add by hand if wanted. A left-out function that a kept entry still selects (a function
+of the same name elsewhere in the file) is listed as re-included. No proposal is made for a rule that already has a
+scope (edit it by hand) or whose batches did not all run. A locked scope with stale entries is named in the summary.
+
+The per-function counts arrived with cache version 4. A version 3 cache file keeps its `timeout` and
+`too-many-timeouts` entries (they need no counts) and drops its scored entries; version 1 and 2 files are read as
+empty. So the first `verify --cache` after upgrading re-mutates every scored rule once (plan the machine time on a
+large repo), and `evidence --survivors` reports `no current survivor list` until it has run.
+
+## Evidence aimed at surviving mutants (`evidence --rule <ids> --survivors`)
+
+`verify --cache` also stores each scored L3 rule's surviving mutants in its cache entry. When a rule scores below
+`mutationThreshold`, draft extra tests aimed at those survivors:
+
+1. `npx lemmata verify --cache`, so the rules have current survivor lists.
+2. `npx lemmata evidence --rule <id...> --survivors`.
+3. Review `.lemmata/drafts/evidence/<spec>/` and `.lemmata/drafts/<spec>.evidence-review.md`.
+4. `npx lemmata lock --accept`, then `npx lemmata verify --cache` to see the new scores.
+
+`--survivors` needs `--rule` and works on main-suite rules only. For each named rule it reads the cache entry under
+the rule's current key (its tagged test files in the evidence dir, their direct targets, config). A rule whose code,
+tests or config changed since the last `verify --cache`, or that was never scored, gets
+`no current survivor list for <id>: run lemmata verify --cache first (...)` and is left out; the other rules still
+run, and the command exits 1. A rule at or above the threshold, or with no survivors, is reported and skipped (exit 0).
+None of these checks spends a model call.
+
+The list is sorted by file, then line, numbered `S1…Sn`, and sent in calls of at most 40 survivors. Each call sees the
+rule's existing evidence files and the files earlier calls of the same run drafted, read-only, and writes one new file:
+the first free name of `<ruleId>.mutants.test.ts`, `<ruleId>.mutants-2.test.ts`, … in the spec's evidence dir.
+Existing files are never rewritten, so `lock --accept` only adds files. In this mode the writer writes no helpers
+(existing ones may be imported) and proposes no new interfaces. All calls of one run for a spec share one draft folder
+and one review file. The review adds `## Survivors` (per rule: survivors, score, batches, files) and
+`## Not about the rule` (`- S<n> file:line — reason`, per rule) for survivors the writer judged equivalent or outside
+the rule; those are sent again on a later run if they still survive.

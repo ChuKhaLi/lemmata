@@ -1,0 +1,12 @@
+{
+  "name": "@pkg-suite-app/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "lemmata": "link:../../../../..",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
