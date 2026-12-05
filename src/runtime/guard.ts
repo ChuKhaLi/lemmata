@@ -1,8 +1,7 @@
 /**
  * Runtime import guard: a Vite plugin the generated vitest config loads, so evidence tests cannot pull
  * host files through Vite's module loader. It runs inside the user's vitest config process, so it imports
- * only Node builtins, never other lemmata modules (the secret-name rule is duplicated from
- * src/evidence/secrets.ts on purpose).
+ * only Node builtins, never other lemmata modules (the secret-name rule is kept here, not imported).
  */
 import { appendFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';

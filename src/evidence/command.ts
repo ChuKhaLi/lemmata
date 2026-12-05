@@ -20,7 +20,6 @@ import { exportedDeclarations } from './declarations.js';
 import { ruleIdsInSource } from './ruleIds.js';
 import { removeStaleTrialFiles, trialDidRun, trialSections, trialSummary, type TrialRunner } from './trial.js';
 import { proposeScope, scopedCounts, staleScopeEntries, survivorInScope, type FunctionCounts, type ScopeProposalResult } from './scope.js';
-import { findSecretFiles } from './secrets.js';
 import { currentSurvivors, ruleTestFiles } from './survivorList.js';
 import type { SurvivorRecord } from './survivors.js';
 import { findWiring, type WiringFile } from './wiring.js';
@@ -47,16 +46,14 @@ async function taggedRuleIds(root: string, evidenceDir: string): Promise<Set<str
 }
 
 /**
- * Why the trial did not run: the `--no-trial` flag, `evidence.trial: false` in config, secret files in the repo,
+ * Why the trial did not run: the `--no-trial` flag, `evidence.trial: false` in config, nothing turning it on (the default),
  * or a suite without a trial: its runner has no runtime import guard, or it runs in a package root (its drafts are never
  * run before review).
  */
 type TrialOff =
-  | { reason: 'flag' | 'config' | 'secret-files'; paths: string[] }
+  | { reason: 'flag' | 'config' | 'default' }
   /** packageRoot: a guarded `runner: vitest` suite's package (the trial is not available there); null = no guard */
   | { reason: 'suite'; suite: string; packageRoot: string | null };
-
-const SECRET_HINT = 'pass --trial or set evidence: { trial: true } to run it anyway';
 
 /** Why a suite has no trial, for the summary and the review title. */
 function suiteTrialOff(off: { suite: string; packageRoot: string | null }): string {
@@ -70,7 +67,7 @@ function trialOffSummary(off: TrialOff): string {
   if (off.reason === 'suite') return `trial at HEAD: off (${suiteTrialOff(off)})`;
   if (off.reason === 'flag') return 'trial at HEAD: off (--no-trial)';
   if (off.reason === 'config') return 'trial at HEAD: off (evidence.trial is false)';
-  return `trial at HEAD: off (secret files found: ${off.paths.join(', ')}; ${SECRET_HINT})`;
+  return 'trial at HEAD: off (default; turn on with evidence.trial: true or --trial)';
 }
 
 /** The review file's `## Trial at HEAD: off` text. */
@@ -85,7 +82,7 @@ function trialOffDetail(off: TrialOff): string {
   if (off.reason === 'config') {
     return 'Turned off in .lemmata/config.yaml (evidence: { trial: false }). The drafted tests were not run against the current code.';
   }
-  return trialOffSummary(off);
+  return 'Off by default: the drafted tests are unreviewed LLM-written code and were not run against the current code. Turn the trial on with evidence: { trial: true } in .lemmata/config.yaml or --trial.';
 }
 
 /** survivors mode: one rule's current survivor list, numbered S1…Sn by file then line, in writer-call batches */
@@ -410,7 +407,7 @@ export async function runEvidence(
   root: string,
   deps: { adapter: SpecAdapter; llm: LlmClient | (() => LlmClient); meter?: CostMeter; runner?: TrialRunner },
   /**
-   * trial: undefined = use config.evidence.trial; neither set = on unless the repo has secret files; a suite with
+   * trial: undefined = use config.evidence.trial; neither set = off; a suite with
    * `trial: false` never runs it. suite: the one suite written by this run (default main). survivors: draft
    * `<ruleId>.mutants[-N].test.ts` aimed at each named rule's current survivor list (needs `rules`; main suite only).
    */
@@ -569,18 +566,17 @@ export async function runEvidence(
 
     // Built only now, so a missing key or price cannot hide the problems above.
     const llm = typeof deps.llm === 'function' ? deps.llm() : deps.llm;
-    // The trial runs unreviewed LLM-written tests here: explicit setting wins, else only when no secret files exist.
+    // The trial runs unreviewed LLM-written tests here: off unless turned on (opts.trial or config).
     // A suite without the runtime import guard never runs them, whatever is asked.
     const explicit = suite.trial ? (opts.trial ?? config.evidence.trial) : false;
-    const secrets = explicit === null ? await findSecretFiles(root) : [];
-    const enabled = explicit ?? secrets.length === 0;
+    const enabled = explicit === true;
     const trialOff: TrialOff | null = enabled
       ? null
       : !suite.trial
         ? { reason: 'suite', suite: suite.name, packageRoot: suite.root }
         : explicit === false
-          ? { reason: opts.trial === false ? 'flag' : 'config', paths: [] }
-          : { reason: 'secret-files', paths: secrets };
+          ? { reason: opts.trial === false ? 'flag' : 'config' }
+          : { reason: 'default' };
     const testSetup =
       suite.runner === 'angular' && suite.angular ? readTestTarget(root, suite.angular.project, suite.angular.target).setupFiles : undefined;
     // The trial runs the tests against the built code: build once, before any model call is spent.

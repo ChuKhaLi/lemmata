@@ -6,9 +6,9 @@ import type { Command } from 'commander';
  */
 export function addTrialFlags(cmd: Command): Command {
   return cmd
-    .option('--trial', 'run the drafted tests at HEAD even when the repo has secret files such as .env (otherwise the trial runs by default when there are none; evidence.trial in config sets it too)')
+    .option('--trial', 'run the drafted tests at HEAD (off by default; evidence.trial: true in config turns it on too)')
     .option(
       '--no-trial',
-      'do not run the drafted tests at HEAD; by default they run with only basic system environment variables (this is not isolation: the tests can read any file your account can read)',
+      'do not run the drafted tests at HEAD (the default); with --trial or evidence.trial: true they run with only basic system environment variables (this is not isolation: the tests can read any file your account can read)',
     );
 }

@@ -55,7 +55,7 @@ Specs are read from `docs/superpowers/specs/*-design.md` (the rule set id is the
 | command | what it does |
 |---|---|
 | `lemmata lock [--accept] [--allow-changes] [--spec <pathOrSpecId>]` | draft rules from specs; with `--accept`, lock reviewed drafts |
-| `lemmata evidence [--spec <specId>] [--rule <id...>] [--suite <name>] [--survivors] [--trial]` | draft evidence tests from locked rules; `--survivors` aims new tests at the surviving mutants of the last `verify --cache` |
+| `lemmata evidence [--spec <specId>] [--rule <id...>] [--suite <name>] [--survivors] [--trial]` | draft evidence tests from locked rules; `--trial` also runs the drafts against the current code before review (off by default; `evidence.trial: true` in config sets it too); `--survivors` aims new tests at the surviving mutants of the last `verify --cache` |
 | `lemmata verify [--cache]` | run the evidence and grade each rule; `--cache` keeps per-rule mutation scores outside the repo (ignored when `CI` is set) |
 | `lemmata check-plan [--plan <path>] [--spec <specId>]` | compare locked rules with an implementation plan and report the rules it does not cover |
 | `lemmata init [--spec <path\|specId>] [--expect <file>]` | audit existing code against spec rules (sends code to the model) |

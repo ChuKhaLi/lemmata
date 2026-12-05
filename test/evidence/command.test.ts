@@ -313,20 +313,37 @@ describe('runEvidence trial run at HEAD', () => {
   const exec = (llm: ReturnType<typeof fakeLlm>, runner: ReturnType<typeof fakeRunner>, opts: { trial?: boolean } = {}) =>
     runEvidence(root, { adapter: superpowersAdapter, llm, runner }, opts);
 
-  it('default trial is off when the repo has a .env, and says why', async () => {
+  it('trial unset: off by default, says why, runs no trial', async () => {
     await lockRules();
-    writeFileSync(join(root, '.env'), 'SECRET=1\n');
     const runner = fakeRunner();
     const r = await exec(fakeLlm({ [LABEL]: good }), runner);
     expect(r.exitCode).toBe(0);
     expect(runner.envs).toEqual([]);
-    expect(r.summary).toContain(
-      'trial at HEAD: off (secret files found: .env; pass --trial or set evidence: { trial: true } to run it anyway)',
-    );
-    expect(review()).toContain('trial at HEAD: off (secret files found: .env;');
-    expect(review()).toContain('## Trial at HEAD: off');
+    expect(r.summary).toContain('trial at HEAD: off (default; turn on with evidence.trial: true or --trial)');
+    expect(review()).toMatch(/## Trial at HEAD: off\s+Off by default:/);
     expect(review()).not.toContain('## Possible code bugs');
     expect(r.summary).not.toContain('ran against the current code');
+  }, T);
+
+  it('trial unset with a .env in the repo: off with the default reason, not a secret-files reason', async () => {
+    await lockRules();
+    writeFileSync(join(root, '.env'), 'SECRET=1\n');
+    const runner = fakeRunner();
+    const r = await exec(fakeLlm({ [LABEL]: good }), runner);
+    expect(runner.envs).toEqual([]);
+    expect(r.summary).toContain('trial at HEAD: off (default; turn on with evidence.trial: true or --trial)');
+    expect(r.summary).not.toContain('secret files');
+    expect(review()).not.toContain('secret files');
+  }, T);
+
+  it('evidence.trial: true in config runs the trial', async () => {
+    await lockRules();
+    writeFileSync(join(root, '.lemmata/config.yaml'), 'evidence:\n  trial: true\n');
+    expect((await lockAccept(root, { allowChanges: true })).exitCode).toBe(0);
+    const runner = fakeRunner();
+    const r = await exec(fakeLlm({ [LABEL]: good }), runner);
+    expect(runner.envs.length).toBeGreaterThan(0);
+    expect(r.summary).toContain('trial at HEAD: 1/1 rules green');
   }, T);
 
   it('--trial runs even with a .env', async () => {
@@ -339,13 +356,13 @@ describe('runEvidence trial run at HEAD', () => {
     expect(r.summary).not.toContain('secret files');
   }, T);
 
-  it('trial runs by default with the allowlist env', async () => {
+  it('trial turned on runs with the allowlist env', async () => {
     await lockRules();
     const runner = fakeRunner();
     const before = process.env.CLAUDE_CODE_OAUTH_TOKEN;
     process.env.CLAUDE_CODE_OAUTH_TOKEN = 'x';
     try {
-      const r = await exec(fakeLlm({ [LABEL]: good }), runner);
+      const r = await exec(fakeLlm({ [LABEL]: good }), runner, { trial: true });
       expect(r.summary).toContain('trial at HEAD: 1/1 rules green');
       expect(runner.envs.length).toBeGreaterThan(0);
       for (const e of runner.envs) expect(e).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
@@ -367,7 +384,7 @@ describe('runEvidence trial run at HEAD', () => {
     await lockRules();
     const runner = fakeRunner();
     const llm = fakeLlm({ [LABEL]: good });
-    const r = await exec(llm, runner);
+    const r = await exec(llm, runner, { trial: true });
     expect(r.exitCode).toBe(1);
     expect(r.summary).toMatch(/^lemmata: prepare failed: exit 2: /);
     expect(r.summary).toContain('no build');
@@ -402,7 +419,7 @@ describe('runEvidence trial run at HEAD', () => {
 
   it('the footer says what the trial env is, never that secrets were stripped, and only when a batch ran', async () => {
     await lockRules();
-    const r = await exec(fakeLlm({ [LABEL]: good }), fakeRunner());
+    const r = await exec(fakeLlm({ [LABEL]: good }), fakeRunner(), { trial: true });
     expect(r.summary).toContain(
       'The drafted tests ran against the current code with only basic system environment variables. This is not isolation: the tests can read any file your account can read.',
     );
@@ -413,7 +430,7 @@ describe('runEvidence trial run at HEAD', () => {
         throw new AdapterError('vitest not found');
       },
     };
-    const r2 = await runEvidence(root, { adapter: superpowersAdapter, llm: fakeLlm({ [LABEL]: good }), runner: broken }, {});
+    const r2 = await runEvidence(root, { adapter: superpowersAdapter, llm: fakeLlm({ [LABEL]: good }), runner: broken }, { trial: true });
     expect(r2.summary).toContain('could not run');
     expect(r2.summary).not.toContain('ran against the current code');
   }, T);
@@ -470,7 +487,7 @@ describe('runEvidence trial run at HEAD', () => {
 
   it('summary says how to turn the trial off, and no longer how to turn it on', async () => {
     await lockRules();
-    const r = await exec(fakeLlm({ [LABEL]: good }), fakeRunner());
+    const r = await exec(fakeLlm({ [LABEL]: good }), fakeRunner(), { trial: true });
     expect(r.summary).toContain('--no-trial');
     expect(r.summary).not.toContain('Pass --trial');
   }, T);
@@ -552,7 +569,7 @@ describe('runEvidence trial run at HEAD', () => {
       skipped: [],
       codeBreaksRule: [{ ruleId: a, reason: 'pickCovers returns all 40 clips; the rule says at most 36' }],
     };
-    const r = await exec(fakeLlm({ [LABEL]: first, [REPAIR]: repair }), fakeRunner());
+    const r = await exec(fakeLlm({ [LABEL]: first, [REPAIR]: repair }), fakeRunner(), { trial: true });
     expect(r.exitCode).toBe(0);
     expect(r.summary).toMatch(/trial at HEAD: 1\/3 rules green, 1 kept as possible code bugs, 1 dropped as red/);
     const md = review();
@@ -1021,13 +1038,13 @@ describe('runEvidence --survivors', () => {
     };
   };
 
-  it('trial on (the default): each batch is trialled as <id>.test.ts, then renamed; the trial counts are per batch', async () => {
+  it('trial on: each batch is trialled as <id>.test.ts, then renamed; the trial counts are per batch', async () => {
     await setup();
     await store(ID, Array.from({ length: 45 }, (_, i) => rec(i + 1)));
     const second = MUTANTS_TEST.replace('keeps the first 36 clips', 'drops clip 37');
     const llm = seqLlm([answer(), answer({ files: [{ path: `${ID}.test.ts`, content: second }] })]);
     const runner = passRunner();
-    const r = await runEvidence(root, { adapter: superpowersAdapter, llm, runner }, { rules: [ID], survivors: true });
+    const r = await runEvidence(root, { adapter: superpowersAdapter, llm, runner }, { rules: [ID], survivors: true, trial: true });
     expect(r.exitCode).toBe(0);
     expect(llm.calls.map((c) => c.label)).toEqual([LABEL, LABEL]);
     // the trial ran each batch's file under the rule's usual name
@@ -1057,7 +1074,7 @@ describe('runEvidence --survivors', () => {
         return { outcomes, witnessed: new Map(), runErrors: [] as string[], loadFailures: [], properties: new Map() };
       },
     };
-    const r = await runEvidence(root, { adapter: superpowersAdapter, llm, runner }, { rules: [ID], survivors: true });
+    const r = await runEvidence(root, { adapter: superpowersAdapter, llm, runner }, { rules: [ID], survivors: true, trial: true });
     expect(r.exitCode).toBe(0);
     expect(readdirSync(draft('evidence/cover-cap'))).toEqual([`${ID}.mutants.test.ts`]);
     expect(r.summary).toContain('trial at HEAD: 1/2 batches green, 0 kept as possible code bugs, 1 dropped as red');

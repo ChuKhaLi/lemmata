@@ -130,6 +130,21 @@ vitest suite whose root has its own lockfile, also in `<worktree>/<root>` (with 
 implies, not `invert.install`; same timeout and error wording, naming the suite), so a package with its own lockfile and no workspace gets a `node_modules`. With
 `invert.linkNodeModules: true` nothing is installed and the main checkout's `node_modules` are linked in.
 
+## Trial at HEAD (`evidence.trial`)
+
+`evidence` can run the drafted tests against the current code before you review them. That runs unreviewed,
+LLM-written code, so it is **off by default**. Turn it on with `--trial` for one run, or for every run:
+
+```yaml
+evidence:
+  trial: true
+```
+
+`--no-trial` and `trial: false` keep it off explicitly. When it runs, the tests get only basic system
+environment variables; that is not isolation, since the tests can read any file your account can read. The
+summary and the review file say `trial at HEAD: off (default; ...)` when nothing turned it on. Package-root
+suites and suites without the import guard never run it.
+
 ## Node builtins in reached modules (`evidence.allowBuiltins`)
 
 Modules that tests reach and evidence helpers may load only these Node builtins (static

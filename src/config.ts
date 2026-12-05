@@ -55,7 +55,7 @@ export type Config = {
   init: { maxBytes: number; extraFiles: number; sourceExtensions: string[] };
   /** linkNodeModules: junction the main checkout's node_modules into each worktree instead of installing. */
   invert: { install: string | null; timeoutMs: number; linkNodeModules: boolean };
-  /** trial: run drafted evidence at HEAD (null = not set: on unless the repo has secret files). wiring: repo-relative composition-root files to show the drafter (null = detect). */
+  /** trial: run drafted evidence at HEAD (null = not set: off; the trial runs only with true here or --trial). wiring: repo-relative composition-root files to show the drafter (null = detect). */
   /** guides: repo-relative files written by the maintainers on how to test the repo (sent to the drafter in full). */
   /** allowBuiltins: Node builtins (bare names, `node:` stripped) that reached modules and evidence helpers may load on top of the default allowlist; module, vm and inspector stay refused. Locked. */
   /** permissions: what the processes running evidence tests may do under Node's permission model (allowWrite: repo-relative dirs). Locked. */
