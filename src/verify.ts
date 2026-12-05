@@ -401,6 +401,22 @@ export function unguardedSuiteOf(root: string, config: Config): (path: string) =
   };
 }
 
+type RefusalKind = 'suite' | 'builtins' | 'package' | 'hand';
+const REFUSAL_TEXT: Record<RefusalKind, string> = {
+  suite: 'changed evidence or test setup of a suite without a runtime import guard',
+  builtins: 'a changed evidence.allowBuiltins or evidence.permissions',
+  package: 'a changed package name',
+  hand: 'locked rules or contracts edited by hand',
+};
+
+/** The refusal header lists only the kinds of change actually present. */
+function refusalReasons(kinds: ReadonlySet<RefusalKind>): string {
+  const parts = (Object.keys(REFUSAL_TEXT) as RefusalKind[]).filter((k) => kinds.has(k)).map((k) => REFUSAL_TEXT[k]);
+  if (parts.length <= 1) return parts.join('');
+  if (parts.length === 2) return `${parts[0]} or ${parts[1]}`;
+  return `${parts.slice(0, -1).join(', ')}, or ${parts[parts.length - 1]}`;
+}
+
 export async function lockAccept(root: string, opts: { allowChanges?: boolean; approved?: ReadonlySet<string> } = {}): Promise<CliResult> {
   try {
     const config = await loadConfig(root);
@@ -409,6 +425,7 @@ export async function lockAccept(root: string, opts: { allowChanges?: boolean; a
     const old = prior?.files ?? {};
     const unguarded: string[] = [];
     const hit = new Set<string>();
+    const kinds = new Set<RefusalKind>();
     const suiteOf = unguardedSuiteOf(root, config);
     for (const [path, hash] of Object.entries(lock.files)) {
       if (opts.approved?.has(path)) continue;
@@ -416,22 +433,26 @@ export async function lockAccept(root: string, opts: { allowChanges?: boolean; a
       const suite = change ? suiteOf(path) : null;
       if (change && suite) {
         unguarded.push(`${path} (${change})`);
+        kinds.add('suite');
         hit.add(suite);
       } else if (change && prior && (path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
         // A hand edit to a locked rules or contract file can narrow a scope or lower a target_level unseen.
         unguarded.push(`${path} (${change})`);
+        kinds.add('hand');
       }
     }
     // Deleting a locked rules or contract file by hand silently drops its rules or scopes.
     for (const path of Object.keys(old)) {
       if (!Object.hasOwn(lock.files, path) && !opts.approved?.has(path) && (path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
         unguarded.push(`${path} (removed)`);
+        kinds.add('hand');
       }
     }
     // A changed test target record re-points what ng test loads; a first lock has no record to compare.
     if (prior && !opts.approved?.has('angular.json')) {
       for (const { suite, violation } of testTargetViolations(prior, lock)) {
         unguarded.push(`${violation.path} (${violation.change})`);
+        kinds.add('suite');
         hit.add(suite);
       }
     }
@@ -441,6 +462,7 @@ export async function lockAccept(root: string, opts: { allowChanges?: boolean; a
       for (const v of packageNameViolations(prior, lock, config)) {
         if (opts.approved?.has(v.path)) continue;
         unguarded.push(`${v.path} (${v.change})`);
+        kinds.add('package');
         if (v.path === 'package.json') {
           for (const s of listSuites(config)) if (config.suites?.[s.name]?.runner === 'angular') hit.add(s.name);
         } else {
@@ -453,10 +475,16 @@ export async function lockAccept(root: string, opts: { allowChanges?: boolean; a
     // A changed evidence.allowBuiltins changes which Node builtins reached modules may load: approved the same way.
     if (prior && !opts.approved?.has('.lemmata/config.yaml')) {
       const widened = allowBuiltinsViolation(prior, lock);
-      if (widened) unguarded.push(`${widened.path} (${widened.change})`);
+      if (widened) {
+        unguarded.push(`${widened.path} (${widened.change})`);
+        kinds.add('builtins');
+      }
       // A changed evidence.permissions changes what the processes running evidence may do: approved the same way.
       const perms = permissionsViolation(prior, lock);
-      if (perms) unguarded.push(`${perms.path} (${perms.change})`);
+      if (perms) {
+        unguarded.push(`${perms.path} (${perms.change})`);
+        kinds.add('builtins');
+      }
     }
     const reminders = listSuites(config)
       .filter((s) => hit.has(s.name))
@@ -464,7 +492,7 @@ export async function lockAccept(root: string, opts: { allowChanges?: boolean; a
     if (unguarded.length > 0 && !opts.allowChanges) {
       return fail(
         [
-          'lemmata: refusing to lock changed evidence or test setup of a suite without a runtime import guard, a changed evidence.allowBuiltins or evidence.permissions, or locked rules or contracts edited by hand; read each, then re-run with --allow-changes:',
+          `lemmata: refusing to lock ${refusalReasons(kinds)}; read each, then re-run with --allow-changes:`,
           ...unguarded.map((u) => `  ${u}`),
           ...reminders,
         ].join('\n'),

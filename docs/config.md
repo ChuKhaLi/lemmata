@@ -34,7 +34,9 @@ repo's vitest setup is not the default (for example the Cloudflare Workers pool)
 
 The `vitestConfig` and `tsconfig` paths go through the same normalisation and safety checks as `evidence.guides` (no
 absolute path, no `..`, no secret-looking names) and are added to the protected paths, so
-seeds and evidence cannot edit them.
+seeds and evidence cannot edit them. When `vitestConfig` is `null`, vitest picks a config by name from the repo root,
+so the root globs `vitest.config.*`, `vite.config.*`, `vitest.workspace.*` and `vitest.projects.*` are protected
+too (a higher-priority file added later is locked as well).
 
 `prepare` runs with the repo root as cwd, under `invert.timeoutMs`, with the scrubbed test
 environment. It runs once at the start of `verify` and of each `evidence` command that

@@ -32,6 +32,7 @@ describe('loadConfig', () => {
         'vitest.config.*',
         'vite.config.*',
         'vitest.workspace.*',
+        'vitest.projects.*',
         'vitest.setup.*',
         'test/helpers/**',
         'test/fixtures/**',
@@ -50,6 +51,29 @@ describe('loadConfig', () => {
       evidence: { trial: null, wiring: null, guides: [], allowBuiltins: [], permissions: PERMS },
       verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null },
       suites: {},
+    });
+  });
+
+  describe('main suite vitest config protection', () => {
+    const GLOBS = ['vitest.config.*', 'vite.config.*', 'vitest.workspace.*', 'vitest.projects.*'];
+    it('protects the root config globs when verify.vitestConfig is unset', async () => {
+      await writeCfg('model: foo' + NL);
+      const c = await loadConfig(root);
+      for (const g of GLOBS) expect(c.protected).toContain(g);
+      expect(new Set(c.protected).size).toBe(c.protected.length);
+      await writeFile(join(root, 'vite.config.mts'), '');
+      expect(await listCovered(root, c)).toContain('vite.config.mts');
+    });
+    it('does not add vitest.projects.* when verify.vitestConfig is set', async () => {
+      await writeFile(join(root, 'custom.config.ts'), '');
+      await writeCfg('protected: []' + NL + 'verify:' + NL + '  vitestConfig: custom.config.ts' + NL);
+      const c = await loadConfig(root);
+      expect(c.protected).toEqual(['custom.config.ts']);
+    });
+    it('does not duplicate globs the user already protects', async () => {
+      await writeCfg('protected:' + NL + '  - vitest.projects.*' + NL);
+      const c = await loadConfig(root);
+      expect(c.protected.filter((p) => p === 'vitest.projects.*')).toHaveLength(1);
     });
   });
 

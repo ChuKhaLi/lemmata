@@ -1265,6 +1265,9 @@ describe('verifyRun across suites', () => {
     expect(acc.summary).toContain('shop/worker/package.json (name changed: booking-worker → renamed-worker)');
     // a vitest suite runs under the runtime import guard: no reminder, refused or approved
     expect(acc.summary).not.toContain('no runtime import guard');
+    // the refusal header names only what is listed: a package rename, no unguarded suite
+    expect(acc.summary).not.toContain('without a runtime import guard');
+    expect(acc.summary).toContain('lemmata: refusing to lock a changed package name; read each');
     const approved = await lockAccept(dir, { allowChanges: true });
     expect(approved.exitCode).toBe(0);
     expect(approved.summary).toContain('shop/worker/package.json (name changed: booking-worker → renamed-worker)');

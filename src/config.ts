@@ -73,6 +73,7 @@ const DEFAULTS: Config = {
     'vitest.config.*',
     'vite.config.*',
     'vitest.workspace.*',
+    'vitest.projects.*',
     'vitest.setup.*',
     'test/helpers/**',
     'test/fixtures/**',
@@ -370,7 +371,9 @@ export async function loadConfig(root: string): Promise<Config> {
         throw new Error(`verify.buildOutputs pattern "${p}" would match the evidence dir (evidenceDir "${config.evidenceDir}"); build outputs must not include evidence files`);
       }
     }
-    for (const p of [config.verify.vitestConfig, config.verify.tsconfig]) {
+    // Unset: vitest picks a config by name from the root, so a higher-priority file added later must be locked too.
+    const detected = config.verify.vitestConfig ? [] : ['vitest.config.*', 'vite.config.*', 'vitest.workspace.*', 'vitest.projects.*'];
+    for (const p of [...detected, config.verify.vitestConfig, config.verify.tsconfig]) {
       if (p && !config.protected.includes(p)) config.protected.push(p);
     }
     for (const [name, raw] of Object.entries(rawSuites ?? {})) {
