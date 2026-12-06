@@ -135,7 +135,8 @@ implies, not `invert.install`; same timeout and error wording, naming the suite)
 ## What the evidence writer sees
 
 The writer gets declarations without function bodies: of the files the spec's plans name, of the locked contract's
-modules and of the repo's test harnesses. It also gets the declarations of in-repo modules those files import, one
+modules and of the repo's test harnesses. A harness `.d.ts` (e.g. a Workers test env declaring its bindings) is sent
+as written, under the same comment and string rules below. It also gets the declarations of in-repo modules those files import, one
 level deep and at most 30 per spec, so it can build the types their functions take; the review file lists them
 (and any left out by the limit). Imports whose real path leaves the repo (through a symlink or junction) are not
 followed.

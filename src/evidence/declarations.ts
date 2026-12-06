@@ -171,13 +171,14 @@ export function exportedDeclarations(
       continue;
     }
     if (!existsSync(a)) continue;
-    if (!/\.tsx?$/.test(f) || f.endsWith('.d.ts')) {
+    if (!/\.tsx?$/.test(f)) {
       failures.push({ file: f, reason: 'not a .ts/.tsx source file' });
       continue;
     }
     abs.set(f, a);
   }
   if (abs.size === 0) return { declarations, failures };
+  const transformers = opts.allComments ? [redactStrings] : [redactStrings, keepTypeDocs];
   const program = ts.createProgram({ rootNames: [...abs.values()], options });
   for (const [rel, a] of abs) {
     const sf = program.getSourceFile(a);
@@ -190,6 +191,16 @@ export function exportedDeclarations(
       failures.push({ file: rel, reason: msg(syn[0]!) });
       continue;
     }
+    // A .d.ts (e.g. a test env's binding types) emits nothing: it already is declarations. The same transforms apply,
+    // so its string values and non-type comments never reach the writer either.
+    if (sf.isDeclarationFile) {
+      // Re-parsed with parent pointers: the comment transform walks from a node to its source file.
+      const parsed = ts.createSourceFile(sf.fileName, sf.text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      const out = ts.transform(parsed, transformers as ts.TransformerFactory<ts.SourceFile>[]);
+      declarations.set(rel, ts.createPrinter({ removeComments: false }).printFile(out.transformed[0]!));
+      out.dispose();
+      continue;
+    }
     let text: string | undefined;
     const res = program.emit(
       sf,
@@ -198,7 +209,7 @@ export function exportedDeclarations(
       },
       undefined,
       true,
-      { afterDeclarations: opts.allComments ? [redactStrings] : [redactStrings, keepTypeDocs] },
+      { afterDeclarations: transformers },
     );
     if (text === undefined) {
       failures.push({ file: rel, reason: res.diagnostics[0] ? msg(res.diagnostics[0]) : 'no declaration output' });

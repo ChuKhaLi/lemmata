@@ -25,6 +25,37 @@ describe('exportedDeclarations', () => {
     expect(text).not.toContain('slice');
   });
 
+  it('a .d.ts input (e.g. a test env typing) is sent as is, with the same string redaction and comment rules', () => {
+    const root = repo({
+      'test/env.d.ts': [
+        '// harness note about the code',
+        'declare namespace Cloudflare {',
+        '  /** Test bindings. */',
+        '  interface Env {',
+        '    DB: D1Database;',
+        '    /** every migration */',
+        '    TEST_MIGRATIONS: unknown[];',
+        '  }',
+        '}',
+        'declare const API_KEY = "sk-secret";',
+        '/** what f does */',
+        'declare function f(): void;',
+        '',
+      ].join('\n'),
+      'test/bad.d.ts': 'declare const = ;',
+    });
+    const { declarations, failures } = exportedDeclarations(root, ['test/env.d.ts', 'test/bad.d.ts']);
+    const text = declarations.get('test/env.d.ts')!;
+    expect(text).toContain('TEST_MIGRATIONS: unknown[];');
+    expect(text).toContain('/** every migration */');
+    expect(text).toContain('/** Test bindings. */');
+    expect(text).not.toContain('sk-secret');
+    expect(text).toContain('declare const API_KEY: string;');
+    expect(text).not.toContain('what f does');
+    expect(text).not.toContain('harness note');
+    expect(failures.map((f) => f.file)).toEqual(['test/bad.d.ts']);
+  });
+
   it('works without a tsconfig and writes nothing to disk', () => {
     const root = repo({ 'src/a.ts': 'export const secret = 42;\nexport function f(x: number) { return x + 1; }\n' });
     const out = exportedDeclarations(root, ['src/a.ts']).declarations;
