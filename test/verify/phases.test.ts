@@ -67,6 +67,25 @@ describe('mutationPhase', () => {
     expect(scores?.get('R-money-001')).toEqual({ covered: 0, killed: 0, score: 0, unavailable: 'stryker-failed' });
     expect(scores?.get('R-money-002')?.unavailable).toBeUndefined();
   });
+  it('runs the candidates in sorted rule id order, whatever order the statuses come in', async () => {
+    let calls = 0;
+    const two = { ...run, outcomes: [...run.outcomes, { file: 'tests/lemmata/money/R-money-001.test.ts', name: 'n [R-money-002]', status: 'pass' as const, ruleIds: ['R-money-002'] }] };
+    const st2 = { ...status, rule: { id: 'R-money-002', target_level: 'L3', criticality: 'money' } } as RuleStatus;
+    const scores = await mutationPhase(
+      root,
+      adapter(async () => {
+        calls++;
+        if (calls === 1) throw new StrykerRunError('stryker failed (exit 1): first run');
+        return [];
+      }),
+      two,
+      [st2, status],
+      config,
+    );
+    // The first run is R-money-001's, although its status came second.
+    expect(scores?.get('R-money-001')?.unavailable).toBe('stryker-failed');
+    expect(scores?.get('R-money-002')?.unavailable).toBeUndefined();
+  });
   it('any other adapter failure still propagates', async () => {
     await expect(
       mutationPhase(

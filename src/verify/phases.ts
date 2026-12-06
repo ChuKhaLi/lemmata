@@ -61,7 +61,7 @@ export function brokenFromLoadFailures(failures: RunResult['loadFailures'], text
   });
 }
 
-/** Rules that need a mutation score: target L3+, achieved L2, with a usable property. */
+/** Rules that need a mutation score: target L3+, achieved L2, with a usable property. Sorted by rule id (run order). */
 export function mutationCandidates(statuses: RuleStatus[]): string[] {
   return (
     statuses
@@ -69,6 +69,7 @@ export function mutationCandidates(statuses: RuleStatus[]): string[] {
       // A rule whose property is missing or filtered cannot reach L3; do not spend a mutation run on it.
       .filter((s) => !s.reasons.some((r) => r === 'no-property' || r === 'property-filtered'))
       .map((s) => s.rule.id)
+      .sort()
   );
 }
 

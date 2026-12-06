@@ -404,7 +404,8 @@ async function specDeclarations(
   const names = (await readdir(helperDir).catch(() => [] as string[])).filter((n) => n.endsWith('.ts')).sort();
   if (names.length > 0) {
     const rel = (n: string) => `${suite.evidenceDir}/${specId}/helpers/${n}`;
-    const res = exportedDeclarations(root, names.map(rel), tsconfig);
+    // Helpers are test code the writer wrote: all their comments (how to call them) go back to it.
+    const res = exportedDeclarations(root, names.map(rel), tsconfig, { allComments: true });
     failures.push(...res.failures);
     for (const n of names) {
       const text = res.declarations.get(rel(n));

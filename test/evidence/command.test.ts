@@ -502,6 +502,23 @@ describe('runEvidence trial run at HEAD', () => {
     expect(review()).toMatch(/## Imported modules not sent \(limit of 30\)\s+- src\/m30\.ts/);
   }, T);
 
+  it("the spec's evidence helpers reach the writer with their comments; product function comments do not", async () => {
+    await lockRules();
+    mkdirSync(join(root, 'tests/lemmata/cover-cap/helpers'), { recursive: true });
+    writeFileSync(
+      join(root, 'tests/lemmata/cover-cap/helpers/clips.ts'),
+      '/** Takes bare clip names, not paths. */\nexport function clips(n: number): string[] { return []; }\n',
+    );
+    writeFileSync(
+      join(root, 'src/covers.ts'),
+      '/** Claims to keep input order. */\n' + readFileSync(join(root, 'src/covers.ts'), 'utf8'),
+    );
+    const llm = fakeLlm({ [LABEL]: good });
+    await exec(llm, fakeRunner(), { trial: false });
+    expect(llm.calls[0]!.user).toContain('Takes bare clip names, not paths.');
+    expect(llm.calls[0]!.user).not.toContain('Claims to keep input order.');
+  }, T);
+
   it('a secret-looking file listed as a guide is refused, listed under Problems, and never reaches the model', async () => {
     await lockRules();
     writeFileSync(join(root, '.env'), 'API_KEY=do-not-send\n');

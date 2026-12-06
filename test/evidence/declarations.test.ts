@@ -59,6 +59,61 @@ describe('exportedDeclarations', () => {
     expect(() => exportedDeclarations(root, ['src/ok.ts'])).toThrow(/tsconfig\.json/);
   });
 
+  it('keeps doc comments of types and their members, strips those of functions, methods and @example', () => {
+    const root = repo({
+      // Member comments sit on their own lines: TypeScript emits a comment written after a member on the same line as
+      // that member's trailing comment, whatever the filter does.
+      'src/t.ts': [
+        '/** File header of a type module. */',
+        '/** Rule id -> caller file -> runs. */',
+        'export interface Run {',
+        '  /** keyed by caller file */',
+        '  properties: Map<string, number>;',
+        '  /** does work */',
+        '  run(): void;',
+        '}',
+        '/** A shape. */',
+        'export type Shape = {',
+        '  /** circle radius */',
+        '  r: number;',
+        '};',
+        '/** Colors. */',
+        'export enum Color {',
+        '  /** red one */',
+        '  Red = 1,',
+        '}',
+        '/** Example type.',
+        ' * @example const s: Ex = 1 */',
+        'export type Ex = number;',
+      ].join('\n'),
+      'src/f.ts': [
+        '/** Header of a function module. */',
+        '/** Returns in input order. */',
+        'export function f(x: number): number { return x; }',
+        'export class K {',
+        '  /** behavior */',
+        '  m(): number { return 1; }',
+        '}',
+      ].join('\n'),
+    });
+    const { declarations } = exportedDeclarations(root, ['src/t.ts', 'src/f.ts']);
+    const t = declarations.get('src/t.ts')!;
+    const f = declarations.get('src/f.ts')!;
+    for (const kept of ['Rule id -> caller file -> runs.', 'keyed by caller file', 'A shape.', 'circle radius', 'Colors.', 'red one', 'File header of a type module.'])
+      expect(t).toContain(kept);
+    expect(t).not.toContain('does work');
+    expect(t).not.toContain('@example');
+    expect(t).not.toContain('Example type.');
+    for (const gone of ['Header of a function module.', 'Returns in input order.', 'behavior']) expect(f).not.toContain(gone);
+  });
+
+  it('keeps the doc comment of an index signature (a "keyed by" convention)', () => {
+    const root = repo({
+      'src/r.ts': ['export interface Runs {', '  /** keyed by caller file */', '  [file: string]: number;', '}'].join('\n'),
+    });
+    expect(exportedDeclarations(root, ['src/r.ts']).declarations.get('src/r.ts')).toContain('keyed by caller file');
+  });
+
   it('strips comments, keeps public literal constants, drops bodies', () => {
     const root = repo({
       'src/a.ts':

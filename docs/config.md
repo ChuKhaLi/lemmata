@@ -140,6 +140,12 @@ level deep and at most 30 per spec, so it can build the types their functions ta
 (and any left out by the limit). Imports whose real path leaves the repo (through a symlink or junction) are not
 followed.
 
+Comments: the writer gets the doc comments of interfaces, type aliases, enums and their fields and members (what the
+data means: write conventions such as "keyed by caller file" there), not those of functions, classes, methods or
+variables (a test built on what the code says about itself would check the code instead of the spec). A comment
+holding `@example` is dropped. The spec's own evidence helpers (`<evidenceDir>/<specId>/helpers/`) keep all their
+comments. Comments are not redacted: keep secrets out of them.
+
 String values of constants and class fields are declared as `string`, including `as const` objects and arrays, so a
 key hardcoded in a constant is not sent; number and boolean values are kept. String literals in type aliases and
 interfaces (`kind: "circle"`), string enum values and literal function return types are still sent: keep secrets out

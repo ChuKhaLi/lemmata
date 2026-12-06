@@ -31,7 +31,7 @@ function compilerOptions(root: string, tsconfig: string): ts.CompilerOptions {
     noEmit: false,
     declaration: true,
     emitDeclarationOnly: true,
-    removeComments: true,
+    removeComments: false,
     composite: false,
     incremental: false,
     tsBuildInfoFile: undefined,
@@ -72,7 +72,32 @@ const redactStrings: ts.TransformerFactory<ts.SourceFile | ts.Bundle> = (ctx) =>
   return (root) => ts.visitNode(root, visit) as typeof root;
 };
 
-const TEST_FILE = /\.(?:test|spec)\.[cm]?tsx?$/;
+/** Nodes whose doc comments describe data (what a type or field means): the writer needs them to build inputs. */
+const keepsDocs = (n: ts.Node): boolean =>
+  ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isPropertySignature(n) || ts.isIndexSignatureDeclaration(n) ||
+  ts.isEnumDeclaration(n) || ts.isEnumMember(n);
+
+/** Whether the source comments in front of `n` hold an `@example` (code that would reach the writer). */
+function hasExample(n: ts.Node): boolean {
+  const original = ts.getOriginalNode(n);
+  const text = original.getSourceFile?.()?.text;
+  if (text === undefined || original.pos < 0) return false;
+  return (ts.getLeadingCommentRanges(text, original.pos) ?? []).some((r) => text.slice(r.pos, r.end).includes('@example'));
+}
+
+/**
+ * Comments on functions, classes, methods and variables describe the code's own behavior: a test built on them would
+ * check what the code claims instead of what the spec demands, so only type docs are kept (an `@example` drops them).
+ */
+const keepTypeDocs: ts.TransformerFactory<ts.SourceFile | ts.Bundle> = (ctx) => {
+  const visit = (node: ts.Node): ts.Node => {
+    if (!keepsDocs(node) || hasExample(node)) ts.setCommentRange(node, { pos: -1, end: -1 });
+    return ts.visitEachChild(node, visit, ctx);
+  };
+  return (root) => (ts.isSourceFile(root) ? ts.visitEachChild(root, visit, ctx) : root) as typeof root;
+};
+
+const TEST_FILE =/\.(?:test|spec)\.[cm]?tsx?$/;
 
 /**
  * In-repo `.ts`/`.tsx` sources that `files` import (import, `export ... from`, `import()`), resolved with the same
@@ -126,7 +151,13 @@ export function importedModules(root: string, files: string[], tsconfig?: string
  * to disk. Missing files are omitted; unusable files are reported in `failures`; a bad tsconfig throws. `tsconfig` is
  * repo-relative (a package-root suite's own); absent or null = `tsconfig.json`.
  */
-export function exportedDeclarations(root: string, files: string[], tsconfig?: string | null): DeclarationResult {
+export function exportedDeclarations(
+  root: string,
+  files: string[],
+  tsconfig?: string | null,
+  /** allComments: keep every comment (the spec's own evidence helpers); otherwise only type docs survive. */
+  opts: { allComments?: boolean } = {},
+): DeclarationResult {
   const declarations = new Map<string, string>();
   const failures: DeclarationFailure[] = [];
   const options = compilerOptions(root, tsconfig ?? 'tsconfig.json');
@@ -167,7 +198,7 @@ export function exportedDeclarations(root: string, files: string[], tsconfig?: s
       },
       undefined,
       true,
-      { afterDeclarations: [redactStrings] },
+      { afterDeclarations: opts.allComments ? [redactStrings] : [redactStrings, keepTypeDocs] },
     );
     if (text === undefined) {
       failures.push({ file: rel, reason: res.diagnostics[0] ? msg(res.diagnostics[0]) : 'no declaration output' });
