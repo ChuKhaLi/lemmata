@@ -65,8 +65,10 @@ const propertyCell = (s: RuleStatus): string => (s.property ? `${s.property.numR
 const mutationCell = (s: RuleStatus): string =>
   s.mutation
     ? `${s.mutation.killed}/${s.mutation.covered} (${s.mutation.score.toFixed(2)})` +
-      (s.mutation.scope && s.mutation.whole
-        ? ` scoped · whole ${s.mutation.whole.killed}/${s.mutation.whole.covered} (${s.mutation.whole.score.toFixed(2)})`
+      (s.mutation.scope
+        ? s.mutation.whole
+          ? ` scoped · whole ${s.mutation.whole.killed}/${s.mutation.whole.covered} (${s.mutation.whole.score.toFixed(2)})`
+          : ' scoped'
         : '') +
       (s.mutation.targets === undefined ? '' : ` · ${s.mutation.targets} file${s.mutation.targets === 1 ? '' : 's'}`) +
       (s.mutation.cached ? ' (cached)' : '')

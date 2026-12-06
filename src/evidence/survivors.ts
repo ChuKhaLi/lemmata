@@ -78,7 +78,7 @@ const nameText = (n: ts.Node | undefined): string | null =>
   n && (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isPrivateIdentifier(n) || ts.isNumericLiteral(n)) ? n.text : null;
 
 /** Name of a function-like or member node that names its own scope, else null. */
-function scopeName(node: ts.Node): string | null {
+export function scopeName(node: ts.Node): string | null {
   if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) return node.name?.text ?? null;
   if (ts.isMethodDeclaration(node) || ts.isGetAccessor(node) || ts.isSetAccessor(node) || ts.isPropertyDeclaration(node)) {
     const member = nameText(node.name);

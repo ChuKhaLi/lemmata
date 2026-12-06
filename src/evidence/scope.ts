@@ -1,6 +1,6 @@
 import { parseScopeEntry } from './contract.js';
 import { verdictFor } from './mutation.js';
-import { MODULE, chainOf, enclosingChain, loadSource, type Source, type SurvivorRecord } from './survivors.js';
+import { MODULE, chainOf, enclosingChain, loadSource, scopeName, type Source, type SurvivorRecord } from './survivors.js';
 import type { Mutant } from '../adapters/types.js';
 import ts from 'typescript';
 
@@ -91,6 +91,56 @@ export function staleScopeEntries(root: string, counts: FunctionCounts, scope: s
     const known = names.get(p.file);
     return !known || !known.has(p.name);
   });
+}
+
+/**
+ * Stryker `mutate` entries for a scoped rule: each entry's scope as a `file:start-end` line range (every node that opens a
+ * scope of that name, the same naming as the survivor list), merged per file. `(module)` or an unreadable file
+ * mutates the whole file. An entry naming no scope in the file, or a file that is not a target, adds nothing (it is
+ * stale). Ranges may hold a little more than the scope (a shared line); scoring still filters by chain.
+ */
+export function scopeMutateRanges(root: string, scope: string[], targets: ReadonlySet<string>): string[] {
+  const byFold = new Map([...targets].map((t) => [foldPath(t), t] as const));
+  const whole = new Set<string>();
+  const spans = new Map<string, [number, number][]>();
+  const sources = new Map<string, Source>();
+  for (const e of scope) {
+    const p = parseScopeEntry(e);
+    const file = p === null ? undefined : byFold.get(foldPath(p.file));
+    if (p === null || file === undefined) continue;
+    if (!sources.has(file)) sources.set(file, loadSource(root, file));
+    const src = sources.get(file)!;
+    if (p.name === MODULE || src === null) {
+      whole.add(file);
+      continue;
+    }
+    const { sf } = src;
+    const lineOf = (pos: number) => sf.getLineAndCharacterOfPosition(pos).line + 1;
+    const visit = (node: ts.Node, chain: string[]): void => {
+      const name = scopeName(node);
+      const next = name !== null && chain[chain.length - 1] !== name ? [...chain, name] : chain;
+      if (next.includes(p.name) && !chain.includes(p.name)) {
+        const list = spans.get(file) ?? [];
+        list.push([lineOf(node.getStart(sf)), lineOf(node.end)]);
+        spans.set(file, list);
+        return;
+      }
+      ts.forEachChild(node, (c) => visit(c, next));
+    };
+    ts.forEachChild(sf, (c) => visit(c, []));
+  }
+  const out: { file: string; text: string; start: number }[] = [...whole].map((file) => ({ file, text: file, start: 0 }));
+  for (const [file, list] of spans) {
+    if (whole.has(file)) continue;
+    const merged: [number, number][] = [];
+    for (const [s, e] of list.sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+      const last = merged[merged.length - 1];
+      if (last && s <= last[1] + 1) last[1] = Math.max(last[1], e);
+      else merged.push([s, e]);
+    }
+    for (const [s, e] of merged) out.push({ file, text: `${file}:${s}-${e}`, start: s });
+  }
+  return out.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.start - b.start)).map((o) => o.text);
 }
 
 export function survivorInScope(r: SurvivorRecord, scope: string[]): boolean {

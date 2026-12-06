@@ -3,7 +3,7 @@ import type { Config } from '../config.js';
 import { ruleIdsInSource } from '../evidence/ruleIds.js';
 import type { BrokenFile, RuleStatus } from '../grade/grade.js';
 import { directTargets } from '../evidence/imports.js';
-import { functionCountsFor } from '../evidence/scope.js';
+import { functionCountsFor, scopeMutateRanges } from '../evidence/scope.js';
 import { survivorsFor } from '../evidence/survivors.js';
 import { ruleCacheKey, type MutationCache } from '../evidence/mutationCache.js';
 import {
@@ -77,6 +77,9 @@ export function mutationCandidates(statuses: RuleStatus[]): string[] {
  * Candidates: target L3+ and achieved L2, with a usable property. Returns null when there are none,
  * otherwise a score for every candidate (zeros without running Stryker when nothing is mutable).
  */
+/** Cache key of a run narrowed to `mutate` (a scoped rule's line ranges): the whole-target key plus what it mutates. */
+export const scopedCacheKey = (wholeKey: string, mutate: string[]): string => `${wholeKey}|mutate:${JSON.stringify(mutate)}`;
+
 export async function mutationPhase(
   root: string,
   adapter: LanguageAdapter,
@@ -107,9 +110,21 @@ export async function mutationPhase(
   }
   const keys = new Map<string, string | null>();
   // Null: the rule reaches something the key cannot cover (outside the repo), so it is never cached.
-  const keyOf = (id: string): string | null => {
+  const wholeKeyOf = (id: string): string | null => {
     if (!keys.has(id)) keys.set(id, cache ? ruleCacheKey(root, suiteFiles.get(id)!, config, targetsOf.get(id)!) : null);
     return keys.get(id)!;
+  };
+  // A scoped rule's run mutates only its scope's line ranges (null: no scope, the whole targets).
+  const mutateOf = new Map<string, string[] | null>();
+  for (const id of candidates) {
+    const scope = opts.scopes?.get(id);
+    mutateOf.set(id, scope ? scopeMutateRanges(root, scope, targetsOf.get(id)!) : null);
+  }
+  // What the run mutates is part of its key: a scoped run is cached apart from a whole-target run.
+  const keyOf = (id: string): string | null => {
+    const whole = wholeKeyOf(id);
+    const mutate = mutateOf.get(id);
+    return whole === null || !mutate ? whole : scopedCacheKey(whole, mutate);
   };
   const scores = new Map<string, MutationScore>();
   // A rule whose key (its tests, what they reach, config, versions) is unchanged keeps its cached score.
@@ -118,7 +133,13 @@ export async function mutationPhase(
   const priorStrikes = new Map<string, { reason: string; strikes: number }>();
   for (const id of candidates) {
     const key = keyOf(id);
-    const hit = cache && key !== null ? cache.get(id, key) : null;
+    let hit = cache && key !== null ? cache.get(id, key) : null;
+    // A scored whole-target run still serves a scoped rule: its per-function counts hold the scope (no new run).
+    if (!hit && mutateOf.get(id)) {
+      const whole = wholeKeyOf(id);
+      const prior = cache && whole !== null ? cache.get(id, whole) : null;
+      if (prior?.survivors) hit = prior;
+    }
     if (hit?.unavailable && (hit.strikes ?? 1) >= 2) {
       scores.set(id, { covered: 0, killed: 0, score: 0, unavailable: hit.unavailable, cached: true });
     } else if (hit?.unavailable) {
@@ -126,7 +147,7 @@ export async function mutationPhase(
       priorStrikes.set(id, { reason: hit.unavailable, strikes: hit.strikes ?? 1 });
       live.push(id);
     } else if (hit?.survivors) {
-      // The scope is not part of the key: a changed scope is applied to the cached counts without a run.
+      // Counts of a scoped run, or of a whole-target run (which hold any scope).
       const targets = targetsOf.get(id)!;
       const base = { covered: hit.covered, killed: hit.killed, counts: hit.counts ?? {}, survivors: hit.survivors };
       scores.set(id, { ...applyScope(root, base, opts.scopes?.get(id), targets), targets: targets.size, cached: true });
@@ -147,8 +168,9 @@ export async function mutationPhase(
       scores.set(id, { covered: 0, killed: 0, score: 0, unavailable: repoWide });
       continue;
     }
-    if (targets.size === 0) {
-      // A scope on a rule that reaches no file: every entry is stale (its file is not a target).
+    if (targets.size === 0 || mutateOf.get(id)?.length === 0) {
+      // A scope on a rule that reaches no file, or whose entries all name nothing in its targets: every entry is stale,
+      // nothing to run.
       const scope = opts.scopes?.get(id);
       const base = { covered: 0, killed: 0, counts: {}, survivors: [] };
       scores.set(id, scope ? { ...applyScope(root, base, scope, targets), targets: 0 } : { covered: 0, killed: 0, score: 0, targets: 0 });
@@ -170,7 +192,8 @@ export async function mutationPhase(
         timeoutMs: config.verify.mutationTimeoutMinutes * 60_000,
       };
       const workers = config.verify.mutationConcurrency;
-      mutants = await adapter.runMutation(root, { mutate: [...targets].sort(), ...base, ...(workers === null ? {} : { concurrency: workers }) });
+      const mutate = mutateOf.get(id) ?? [...targets].sort();
+      mutants = await adapter.runMutation(root, { mutate, ...base, ...(workers === null ? {} : { concurrency: workers }) });
       // Timeouts the rule would be credited with run again alone (one worker, longer per-mutant limit): only those that
       // time out again count. The re-check has its own time limit; running out of it makes the rule `timeout`.
       const suspects = countedTimeouts(id, mutants, targets);
@@ -217,10 +240,13 @@ export async function mutationPhase(
     const survivors = survivorsFor(root, id, mutants, targets);
     const whole = mutationScoreFor(id, mutants, targets);
     const counts = functionCountsFor(root, id, mutants, targets);
-    const score = { ...applyScope(root, { covered: whole.covered, killed: whole.killed, counts, survivors }, opts.scopes?.get(id), targets), targets: targets.size };
+    const scoped = applyScope(root, { covered: whole.covered, killed: whole.killed, counts, survivors }, opts.scopes?.get(id), targets);
+    // A run narrowed to the scope has no whole-target numbers to show.
+    if (mutateOf.get(id)) delete scoped.whole;
+    const score = { ...scoped, targets: targets.size };
     scores.set(id, score);
     const recheckNote = rechecked ? ` (${rechecked.count} Timeouts re-checked, ${rechecked.held} held)` : '';
-    const scopeNote = score.whole ? ` scoped, whole ${score.whole.killed}/${score.whole.covered}` : '';
+    const scopeNote = score.whole ? ` scoped, whole ${score.whole.killed}/${score.whole.covered}` : score.scope ? ' scoped' : '';
     opts.onProgress?.(`${tag}: ${score.killed}/${score.covered} (${score.score.toFixed(2)})${scopeNote} in ${secs()}s${recheckNote}`);
     const key = keyOf(id);
     if (cache && key !== null) {

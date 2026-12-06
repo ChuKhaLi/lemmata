@@ -7,7 +7,7 @@ import type { Config } from '../../src/config.js';
 import type { RuleStatus } from '../../src/grade/grade.js';
 import type { Rule } from '../../src/rules/schema.js';
 import { openMutationCache, ruleCacheKey } from '../../src/evidence/mutationCache.js';
-import { MAX_RECHECK_TIMEOUTS, mutationPhase } from '../../src/verify/phases.js';
+import { MAX_RECHECK_TIMEOUTS, mutationPhase, scopedCacheKey } from '../../src/verify/phases.js';
 
 const root = path.resolve(__dirname, '../fixtures/l3-app');
 const config: Config = {
@@ -408,54 +408,99 @@ describe('mutationPhase', () => {
       const cacheFile = () => path.join(mkdtempSync(path.join(os.tmpdir(), 'phases-scope-')), 'c.json');
       const key = () => ruleCacheKey(tmp, ['tests/lemmata/R-4.test.ts'], config, ['src/s.ts'])!;
 
-      it("a scoped rule's score counts only its functions", async () => {
+      it("a scoped rule's run mutates only its scope's lines, and its score counts only its functions", async () => {
         const lines: string[] = [];
-        const scores = await mutationPhase(tmp, adapter(async () => mutants()), runOf('R-4'), [st('R-4')], config, null, {
-          scopes: new Map([['R-4', ['src/s.ts#f']]]),
-          onProgress: (l) => lines.push(l),
-          now: () => 0,
-        });
+        const seen: string[][] = [];
+        const scores = await mutationPhase(
+          tmp,
+          adapter(async (_r, o) => {
+            seen.push(o.mutate);
+            return mutants();
+          }),
+          runOf('R-4'),
+          [st('R-4')],
+          config,
+          null,
+          { scopes: new Map([['R-4', ['src/s.ts#f']]]), onProgress: (l) => lines.push(l), now: () => 0 },
+        );
+        expect(seen).toEqual([['src/s.ts:1-3']]);
         const s = scores?.get('R-4');
-        expect(s).toMatchObject({
-          covered: 2,
-          killed: 1,
-          score: 0.5,
-          whole: { covered: 6, killed: 4, score: 4 / 6 },
-          scope: ['src/s.ts#f'],
-          staleScope: [],
-          outOfScope: 1,
-          targets: 1,
-        });
+        expect(s).toMatchObject({ covered: 2, killed: 1, score: 0.5, scope: ['src/s.ts#f'], staleScope: [], targets: 1 });
+        // A narrowed run has no whole-target numbers.
+        expect(s).not.toHaveProperty('whole');
         expect(s?.survivors?.map((r) => r.function)).toEqual(['f']);
         expect(s).not.toHaveProperty('counts');
-        expect(lines).toEqual(['mutation 1/1 R-4: 1/2 (0.50) scoped, whole 4/6 in 0s']);
+        expect(lines).toEqual(['mutation 1/1 R-4: 1/2 (0.50) scoped in 0s']);
       });
-      it('scope change uses the cache', async () => {
+      it('a scope whose entries all name nothing in the targets runs nothing: every entry is stale', async () => {
+        let calls = 0;
+        const scores = await mutationPhase(
+          tmp,
+          adapter(async () => {
+            calls++;
+            return mutants();
+          }),
+          runOf('R-4'),
+          [st('R-4')],
+          config,
+          null,
+          { scopes: new Map([['R-4', ['src/s.ts#gone']]]) },
+        );
+        expect(calls).toBe(0);
+        expect(scores?.get('R-4')).toMatchObject({ covered: 0, killed: 0, score: 0, staleScope: ['src/s.ts#gone'] });
+      });
+      it('a scoped run is cached under its own key: a changed scope runs again, an unchanged one does not', async () => {
+        const cache = openMutationCache(tmp, cacheFile());
+        const seen: string[][] = [];
+        const a = adapter(async (_r, o) => {
+          seen.push(o.mutate);
+          return mutants();
+        });
+        await mutationPhase(tmp, a, runOf('R-4'), [st('R-4')], config, cache, { scopes: new Map([['R-4', ['src/s.ts#f']]]) });
+        const again = await mutationPhase(tmp, a, runOf('R-4'), [st('R-4')], config, cache, { scopes: new Map([['R-4', ['src/s.ts#f']]]) });
+        expect(again?.get('R-4')).toMatchObject({ covered: 2, killed: 1, cached: true });
+        await mutationPhase(tmp, a, runOf('R-4'), [st('R-4')], config, cache, { scopes: new Map([['R-4', ['src/s.ts#g']]]) });
+        expect(seen).toEqual([['src/s.ts:1-3'], ['src/s.ts:4-6']]);
+        // One entry per rule: the latest run's, under its scoped key.
+        expect(cache.get('R-4', scopedCacheKey(key(), ['src/s.ts:4-6']))).toMatchObject({ counts: { 'src/s.ts#g': { covered: 4, killed: 3 } } });
+        expect(cache.get('R-4', scopedCacheKey(key(), ['src/s.ts:1-3']))).toBeNull();
+        expect(cache.get('R-4', key())).toBeNull();
+      });
+      it('a scored whole-target run in the cache serves a scoped rule without a run (its counts hold the scope)', async () => {
         const cache = openMutationCache(tmp, cacheFile());
         let calls = 0;
         const a = adapter(async () => {
           calls++;
           return mutants();
         });
-        await mutationPhase(tmp, a, runOf('R-4'), [st('R-4')], config, cache, { scopes: new Map([['R-4', ['src/s.ts#f']]]) });
-        const second = await mutationPhase(tmp, a, runOf('R-4'), [st('R-4')], config, cache, { scopes: new Map([['R-4', ['src/s.ts#g']]]) });
-        expect(calls).toBe(1);
-        expect(second?.get('R-4')).toMatchObject({ covered: 4, killed: 3, score: 0.75, whole: { covered: 6, killed: 4 }, scope: ['src/s.ts#g'], outOfScope: 1, cached: true });
-        expect(second?.get('R-4')).not.toHaveProperty('counts');
-        // The scope removed: whole-file numbers, today's shape.
-        const third = await mutationPhase(tmp, a, runOf('R-4'), [st('R-4')], config, cache);
-        expect(calls).toBe(1);
-        expect(third?.get('R-4')).toEqual({ covered: 6, killed: 4, score: 4 / 6, targets: 1, cached: true, survivors: expect.any(Array) });
-        expect(third?.get('R-4')?.survivors).toHaveLength(2);
-      });
-      it('cache stores counts', async () => {
-        const cache = openMutationCache(tmp, cacheFile());
-        await mutationPhase(tmp, adapter(async () => mutants()), runOf('R-4'), [st('R-4')], config, cache, { scopes: new Map([['R-4', ['src/s.ts#f']]]) });
+        await mutationPhase(tmp, a, runOf('R-4'), [st('R-4')], config, cache);
         expect(cache.get('R-4', key())).toMatchObject({
           covered: 6,
           killed: 4,
           counts: { 'src/s.ts#f': { covered: 2, killed: 1 }, 'src/s.ts#g': { covered: 4, killed: 3 } },
         });
+        const scoped = await mutationPhase(tmp, a, runOf('R-4'), [st('R-4')], config, cache, { scopes: new Map([['R-4', ['src/s.ts#g']]]) });
+        expect(calls).toBe(1);
+        expect(scoped?.get('R-4')).toMatchObject({ covered: 4, killed: 3, score: 0.75, whole: { covered: 6, killed: 4 }, scope: ['src/s.ts#g'], cached: true });
+      });
+      it('a whole-target timeout in the cache does not stop a scoped rule from running narrowed', async () => {
+        const cache = openMutationCache(tmp, cacheFile());
+        cache.set('R-4', key(), { covered: 0, killed: 0, unavailable: 'timeout', strikes: 2 });
+        let calls = 0;
+        const scores = await mutationPhase(
+          tmp,
+          adapter(async () => {
+            calls++;
+            return mutants();
+          }),
+          runOf('R-4'),
+          [st('R-4')],
+          config,
+          cache,
+          { scopes: new Map([['R-4', ['src/s.ts#f']]]) },
+        );
+        expect(calls).toBe(1);
+        expect(scores?.get('R-4')).toMatchObject({ covered: 2, killed: 1 });
       });
       it('a scoped rule reaching no target: every entry is stale; unscoped keeps today\'s zero-target score', async () => {
         const scope = ['src/s.ts#f', 'src/a.ts#a'];

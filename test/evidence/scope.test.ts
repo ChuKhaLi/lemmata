@@ -10,6 +10,7 @@ import {
   functionCountsFor,
   keyMatches,
   proposeScope,
+  scopeMutateRanges,
   scopedCounts,
   staleScopeEntries,
   survivorInScope,
@@ -280,5 +281,36 @@ describe('proposeScope', () => {
   it('null when everything excluded', () => {
     const c = { 'src/a.ts#Cart/Cart.total': { covered: 2, killed: 0 }, 'src/a.ts#Cart/Cart.total/inner': { covered: 1, killed: 0 } };
     expect(proposeScope(c, survivors.slice(1), new Set([0, 1, 2]))).toBeNull();
+  });
+});
+
+describe('scopeMutateRanges', () => {
+  it('a method entry is its line range; the class entry spans the class; a nested arrow is inside its method', () => {
+    expect(scopeMutateRanges(root, ['src/a.ts#Cart.total'], targets)).toEqual(['src/a.ts:2-5']);
+    expect(scopeMutateRanges(root, ['src/a.ts#Cart'], targets)).toEqual(['src/a.ts:1-6']);
+    expect(scopeMutateRanges(root, ['src/a.ts#top'], targets)).toEqual(['src/a.ts:7-7']);
+  });
+
+  it('several entries in one file: sorted, merged when they touch or overlap', () => {
+    expect(scopeMutateRanges(root, ['src/a.ts#top', 'src/a.ts#Cart.total'], targets)).toEqual(['src/a.ts:2-5', 'src/a.ts:7-7']);
+    expect(scopeMutateRanges(root, ['src/a.ts#Cart', 'src/a.ts#Cart.total'], targets)).toEqual(['src/a.ts:1-6']);
+  });
+
+  it('(module) or an unreadable file mutates the whole file, which drops its ranges', () => {
+    expect(scopeMutateRanges(root, ['src/a.ts#(module)', 'src/a.ts#top'], targets)).toEqual(['src/a.ts']);
+    const t = new Set(['src/a.ts', 'src/gone.ts']);
+    expect(scopeMutateRanges(root, ['src/gone.ts#f', 'src/a.ts#top'], t)).toEqual(['src/a.ts:7-7', 'src/gone.ts']);
+  });
+
+  it('an entry naming no scope in the file, or a file that is not a target, adds nothing (it is stale)', () => {
+    expect(scopeMutateRanges(root, ['src/a.ts#nope'], targets)).toEqual([]);
+    expect(scopeMutateRanges(root, ['src/other.ts#top'], targets)).toEqual([]);
+    expect(scopeMutateRanges(root, ['not-an-entry'], targets)).toEqual([]);
+  });
+
+  it('private members and arrow-valued class fields resolve like the survivor list names them', () => {
+    const t = new Set(['src/p.ts', 'src/c.ts']);
+    expect(scopeMutateRanges(root, ['src/p.ts#C.#p'], t)).toEqual(['src/p.ts:2-4']);
+    expect(scopeMutateRanges(root, ['src/c.ts#C.handler'], t)).toEqual(['src/c.ts:2-4']);
   });
 });

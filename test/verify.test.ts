@@ -761,7 +761,8 @@ describe('verifyRun locked scopes', () => {
     contract(dir, 'money', lines('  R-money-001:', '    - src/refund.ts#clampRefund'));
     await lockAccept(dir);
     const { statuses } = await verifyRun(dir, spy);
-    expect(rowOf(dir, 'money', 'R-money-001')).toContain('2/2 (1.00) scoped · whole 2/4 (0.50) · 1 file');
+    // The run is narrowed to the scope: no whole-file numbers, and the scope's line range is what Stryker mutates.
+    expect(rowOf(dir, 'money', 'R-money-001')).toContain('2/2 (1.00) scoped · 1 file');
     expect(statuses?.get('R-money-001')).toMatchObject({ achieved: 'L3', color: 'green' });
   });
 

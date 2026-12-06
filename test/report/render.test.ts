@@ -255,6 +255,14 @@ describe('renderMarkdown property and mutation columns', () => {
     );
     expect(md).toContain('46/52 (0.88) scoped · whole 46/124 (0.37) · 3 files');
   });
+  it('a score from a run narrowed to the scope says scoped, with no whole score', () => {
+    const md = renderMarkdown(
+      set([rule('R-a-001')]),
+      [st('R-a-001', 'green', { mutation: { covered: 52, killed: 46, score: 46 / 52, targets: 3, scope: ['src/a.ts#f'] } })],
+    );
+    expect(md).toContain('46/52 (0.88) scoped · 3 files');
+    expect(md).not.toContain('whole');
+  });
   it('scoped cell keeps the (cached) suffix at the end', () => {
     const md = renderMarkdown(
       set([rule('R-a-001')]),

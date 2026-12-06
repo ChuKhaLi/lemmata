@@ -497,10 +497,17 @@ Matching: a mutant is in scope when its file is the entry's file (case-folded on
 of its enclosing scopes, outermost to innermost, with the class as its own level. So `src/cart.ts#Cart` takes every
 member of `Cart`, `src/cart.ts#Cart.total` takes that method and the functions nested in it, and `(module)` takes only
 mutants outside every function and class. `covered`, `killed`, the score, `mutationThreshold` and `mutationMinMutants`
-then use the mutants in scope. The Stryker run, the Timeout re-check and its limit ignore the scope, and the scope is
-not part of the cache key: changing it re-scores from the cached per-function counts without a run. The report shows
-a scoped score with the whole-file one beside it (`scoped · whole <killed>/<covered> (<score>)`) and how many survivors
-fell outside the scope. A rule without a scope is scored exactly as before.
+then use the mutants in scope.
+
+The Stryker run mutates only the scope: each entry becomes the line range of the functions it names (`file:start-end`,
+ranges of one file merged); a `(module)` entry, or a file lemmata cannot parse, mutates that whole file. On a large
+repo this is what keeps a rule's run within `mutationTimeoutMinutes`: one real rule reached 38 files and needed about
+1.5 h unscoped. A range may hold a little more than the scope (code sharing a line), which scoring still filters out.
+The Timeout re-check runs inside the same ranges. What the run mutates is part of the cache key, so a changed scope
+runs again; a cached whole-file score (from before the scope, with per-function counts) still serves the scoped rule
+without a run. The report shows the scoped score and how many survivors fell outside the scope; a score taken from a
+whole-file run also shows the whole-file one beside it (`scoped · whole <killed>/<covered> (<score>)`). A rule without
+a scope is run and scored exactly as before.
 
 Staleness: an entry that selects no counted mutant and names a function that no longer exists in the file (renamed or
 removed), or a file that is not one of the rule's targets, is stale. The rule then gets the reason
