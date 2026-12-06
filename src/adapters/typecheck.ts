@@ -80,6 +80,14 @@ export async function typecheck(
   try {
     const compilerOptions: Record<string, unknown> = { noEmit: true };
     if (opts.overlayRoot) compilerOptions.rootDirs = [root, opts.overlayRoot];
+    // The repo's rootDir (often `src` in a library) is about emit; evidence lives outside it and nothing is emitted.
+    // null clears the inherited value rather than forcing one, so sources reached outside the repo (a monorepo
+    // sibling) stay allowed as they are without a rootDir.
+    compilerOptions.rootDir = null;
+    // An inherited outDir without a rootDir makes TypeScript 5.x refuse a package's import of itself through its
+    // exports map (TS2209: it maps the output path back to an input and cannot find the root). Nothing is emitted.
+    compilerOptions.outDir = null;
+    compilerOptions.declarationDir = null;
     writeFileSync(
       cfg,
       JSON.stringify({

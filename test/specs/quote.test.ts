@@ -43,4 +43,31 @@ describe('locateQuote', () => {
   it('ignores markdown emphasis and case', () => {
     expect(locateQuote(lines, 14, '36 covers')).toBe(14);
   });
+
+  // Hard-wrapped specs (~120 columns) split a sentence over lines; the dogfood trial lost a rule to this.
+  const wrapped = [
+    '- After each Stryker run (and Timeout re-check), the mutation phase computes the rule\'s **per-function counts**: for',
+    '  every mutant the rule\'s tests cover (the same membership test as today), attribute it to the key `file#chain`',
+    '  (chain joined with `/`, e.g. `src/render/postfx.ts#PostFx/PostFx.renderFrame/step`) with `covered` and `killed`',
+    'an unrelated line',
+  ];
+  const across = 'for every mutant the rule\'s tests cover (the same membership test as today), attribute it to the key `file#chain`';
+  it('finds a quote that wraps onto the next line and returns the line it starts on', () => {
+    expect(locateQuote(wrapped, 2, across)).toBe(1);
+    expect(locateQuote(wrapped, 3, across)).toBe(1);
+  });
+  it('finds a quote spanning three wrapped lines', () => {
+    const three = 'per-function counts: for every mutant the rule\'s tests cover (the same membership test as today), attribute it to the key file#chain (chain joined with /';
+    expect(locateQuote(wrapped, 2, three)).toBe(1);
+  });
+  it('does not join two list items or a heading into one quote', () => {
+    expect(locateQuote(['* the endpoint creates', '* at most 36 covers'], 1, 'creates at most 36 covers')).toBeNull();
+    expect(locateQuote(['- the endpoint creates', '1. at most 36 covers'], 1, 'creates at most 36 covers')).toBeNull();
+    expect(locateQuote(['## The endpoint creates', 'at most 36 covers'], 1, 'creates at most 36 covers')).toBeNull();
+    // a list item's own continuation line still joins
+    expect(locateQuote(['- the endpoint creates', '  at most 36 covers'], 1, 'creates at most 36 covers')).toBe(1);
+  });
+  it('does not join lines across a blank line', () => {
+    expect(locateQuote(['the endpoint creates', '', 'at most 36 covers'], 1, 'creates at most 36 covers')).toBeNull();
+  });
 });

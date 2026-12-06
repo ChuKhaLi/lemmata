@@ -33,11 +33,12 @@ program
   .option('--cache', 'read and write the per-rule mutation score cache (outside the repo; ignored when CI is set)')
   .action(async (o: { root: string; cache?: boolean }) => finish(await verify(resolve(o.root), undefined, { cache: o.cache === true })));
 
-async function lock(o: { accept?: boolean; allowChanges?: boolean; spec?: string; root: string }): Promise<CliResult> {
+async function lock(o: { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; spec?: string; root: string }): Promise<CliResult> {
   const root = resolve(o.root);
   if (o.allowChanges && !o.accept) return { exitCode: 2, summary: 'lemmata: --allow-changes only applies with --accept\n' };
+  if (o.keepDrafts && !o.accept) return { exitCode: 2, summary: 'lemmata: --keep-drafts only applies with --accept\n' };
   try {
-    if (o.accept) return await acceptDrafts(root, { allowChanges: o.allowChanges === true, spec: o.spec });
+    if (o.accept) return await acceptDrafts(root, { allowChanges: o.allowChanges === true, keepDrafts: o.keepDrafts === true, spec: o.spec });
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
     // API backend: throws before any call when the model has no price.
@@ -54,9 +55,10 @@ program
   .description('draft rules from specs with the LLM; with --accept, promote reviewed drafts to locked rules')
   .option('--accept', 'promote drafts to locked rules and hash them (no LLM calls)')
   .option('--allow-changes', 'with --accept: approve changes to or removal of already-locked rules, and changed evidence, setup files or test target of a suite without a runtime import guard (web)')
+  .option('--keep-drafts', 'with --accept: promote no drafts, only re-lock already-locked files (e.g. an edited config) and leave every draft pending')
   .option('--spec <pathOrSpecId>', 'draft only this spec (repo-relative path); with --accept, promote only this spec\'s drafts (a specId, e.g. cover-cap)')
   .option('--root <dir>', 'repository root', '.')
-  .action(async (o: { accept?: boolean; allowChanges?: boolean; spec?: string; root: string }) => finish(await lock(o)));
+  .action(async (o: { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; spec?: string; root: string }) => finish(await lock(o)));
 
 async function checkPlanCmd(o: { plan?: string; spec?: string; root: string }): Promise<CliResult> {
   const root = resolve(o.root);

@@ -159,6 +159,72 @@ describe('reachableImports', () => {
     }
   });
 
+  it('lemmata/witness resolving into the repo is neither reached nor unscannable', () => {
+    const dir = project({
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          module: 'ESNext',
+          moduleResolution: 'Bundler',
+          baseUrl: '.',
+          paths: { 'lemmata/witness': ['dist/runtime/witness.d.ts'] },
+        },
+      }),
+      'dist/runtime/witness.d.ts': 'export declare const witness: unknown;\n',
+      'dist/runtime/witness.js': 'export const witness = 1;\n',
+      'tests/lemmata/a.test.ts': "import { witness } from 'lemmata/witness';\n",
+    });
+    try {
+      const r = reachableImports(dir, ['tests/lemmata/a.test.ts']);
+      expect([...r.reached.get('tests/lemmata/a.test.ts')!]).toEqual([]);
+      expect([...r.unscannable.get('tests/lemmata/a.test.ts')!]).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a suite whose runner does not pin lemmata/witness (angular) follows it like any import', () => {
+    const dir = project({
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler', baseUrl: '.', paths: { 'lemmata/witness': ['src/fake-witness.ts'] } },
+      }),
+      'src/fake-witness.ts': 'export const witness = (id: string): void => void id;\n',
+      'tests/lemmata/a.test.ts': "import { witness } from 'lemmata/witness';\n",
+    });
+    try {
+      const pinned = reachableImports(dir, ['tests/lemmata/a.test.ts']);
+      expect([...pinned.reached.get('tests/lemmata/a.test.ts')!]).toEqual([]);
+      const unpinned = reachableImports(dir, ['tests/lemmata/a.test.ts'], null, { witnessPinned: false });
+      expect([...unpinned.reached.get('tests/lemmata/a.test.ts')!]).toEqual(['src/fake-witness.ts']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['lemmata/witness/x', 'lemmata/witness/*', 'dist/runtime/x'],
+    ['Lemmata/Witness', 'Lemmata/Witness', 'dist/runtime/witness'],
+  ])('%s is not the pinned specifier, so it is still resolved and scanned', (spec, key, target) => {
+    const dir = project({
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          module: 'ESNext',
+          moduleResolution: 'Bundler',
+          baseUrl: '.',
+          paths: { [key]: [key.endsWith('*') ? `${target}.d.ts`.replace('x.d.ts', '*.d.ts') : `${target}.d.ts`] },
+        },
+      }),
+      [`${target}.d.ts`]: 'export declare const witness: unknown;\n',
+      [`${target}.js`]: 'export const witness = 1;\n',
+      'tests/lemmata/a.test.ts': `import { witness } from '${spec}';\n`,
+    });
+    try {
+      const r = reachableImports(dir, ['tests/lemmata/a.test.ts']);
+      expect([...r.unscannable.get('tests/lemmata/a.test.ts')!]).toEqual([`${target}.js`]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['ts', 'js'],
     ['ts', 'mjs'],

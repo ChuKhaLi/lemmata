@@ -53,6 +53,64 @@ describe('typecheck', () => {
     }
   }, 120_000);
 
+  it("a repo tsconfig with rootDir: src still typechecks evidence outside src (library layout)", async () => {
+    const dir = fixtureCopy();
+    try {
+      writeFileSync(
+        path.join(dir, 'tsconfig.json'),
+        JSON.stringify({ extends: path.join(fixture, 'tsconfig.json').split(path.sep).join('/'), compilerOptions: { rootDir: 'src', outDir: 'dist' }, include: ['src'] }),
+      );
+      expect(await typecheck(dir, ['tests/lemmata/cap.test.ts'])).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('evidence importing its own package by name through an exports map typechecks with outDir set (no TS2209)', async () => {
+    // lemmata's own layout, on lemmata's own TypeScript (5.x reports TS2209 here when an outDir is inherited).
+    const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-tc-self-'));
+    try {
+      mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
+      symlinkSync(path.resolve(__dirname, '../../node_modules/typescript'), path.join(dir, 'node_modules/typescript'), 'junction');
+      writeFileSync(
+        path.join(dir, 'tsconfig.json'),
+        JSON.stringify({
+          compilerOptions: { strict: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', skipLibCheck: true, types: [], rootDir: 'src', outDir: 'dist' },
+          include: ['src'],
+        }),
+      );
+      writeFileSync(
+        path.join(dir, 'package.json'),
+        JSON.stringify({ name: 'self-pkg', version: '0.0.0', private: true, type: 'module', exports: { './w': './dist/w.js' } }),
+      );
+      mkdirSync(path.join(dir, 'src'), { recursive: true });
+      mkdirSync(path.join(dir, 'tests/lemmata'), { recursive: true });
+      writeFileSync(path.join(dir, 'src/w.ts'), 'export const w = (n: number): number => n;\n');
+      mkdirSync(path.join(dir, 'dist'), { recursive: true });
+      writeFileSync(path.join(dir, 'dist/w.d.ts'), 'export declare const w: (n: number) => number;\n');
+      writeFileSync(path.join(dir, 'dist/w.js'), 'export const w = (n) => n;\n');
+      writeFileSync(path.join(dir, 'tests/lemmata/self.test.ts'), "import { w } from 'self-pkg/w';\nexport const v: number = w(1);\n");
+      expect(await typecheck(dir, ['tests/lemmata/self.test.ts'])).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('evidence reaching a .ts source outside the repo root (monorepo sibling) still typechecks', async () => {
+    const dir = fixtureCopy();
+    const shared = `${dir}-shared`;
+    try {
+      mkdirSync(shared, { recursive: true });
+      writeFileSync(path.join(shared, 'index.ts'), 'export const shared = 1;\n');
+      const rel = `../../${path.basename(shared)}/index.js`;
+      writeFileSync(path.join(dir, 'tests/sibling.test.ts'), `import { shared } from '${rel}';\nexport const n: number = shared;\n`);
+      expect(await typecheck(dir, ['tests/sibling.test.ts'])).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(shared, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("keeps the configured tsconfig's ambient .d.ts files (worker-configuration.d.ts)", async () => {
     const dir = fixtureCopy();
     try {

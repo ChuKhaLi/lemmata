@@ -122,6 +122,7 @@ export const ContractSchema = z
     scopes: z.record(z.string().regex(RULE_ID_PATTERN, `rule id must match ${RULE_ID_PATTERN.source}`), z.array(ScopeEntry).min(1)).optional(),
   })
   .superRefine((c, ctx) => {
+    // Whether a key is a rule of this spec needs the rule sets: verify (lockedScopes) checks that.
     for (const [rule, list] of Object.entries(c.scopes ?? {})) {
       if (new Set(list).size !== list.length) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['scopes', rule], message: `duplicate scope entry for ${rule}` });

@@ -134,6 +134,16 @@ describe('gradeRules', () => {
     const cheats: Cheat[] = [{ file: 'x.test.ts', line: 1, code: 'skip', ruleIds: ['R-b-001'] }];
     const [s] = grade([rule()], { outcomes: [t('pass')], witnessed: W }, { cheats });
     expect(s.color).toBe('green');
+    expect(s.cheats).toBeUndefined();
+  });
+  it("the cheats that turned a rule red ride on its status, file:line and text kept, other rules' cheats left out", () => {
+    const cheats: Cheat[] = [
+      { file: 'src/reg.ts', line: 4, code: 'helper-registers-test', ruleIds: ['R-a-001'], text: "it('x', () => {});" },
+      { file: 'x.test.ts', line: 1, code: 'skip', ruleIds: ['R-b-001'] },
+    ];
+    const [s] = grade([rule()], { outcomes: [t('pass')], witnessed: W }, { cheats });
+    expect(s.reasons).toEqual(['cheat:helper-registers-test']);
+    expect(s.cheats).toEqual([cheats[0]]);
   });
   it("lock 'missing' -> every rule red not-locked", () => {
     const ss = grade([rule(), rule({ id: 'R-a-002' })], { outcomes: [t('pass')], witnessed: W }, { lock: 'missing' });

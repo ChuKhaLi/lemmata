@@ -1859,7 +1859,7 @@ async function runTestsOnce(
     try {
       // Both modes record through the setup-file sink. Only file mode (a Node pool) has the builtins the runtime needs
       // to check that checkProperty got the real fast-check; workerd has none.
-      writeFileSync(setupPath, setupFileSource(runKey, { sink: setupPath, evidence: abs, runtime: runtimeFiles(root), fcIdentity: !meta, rawFrames: true, allowBuiltins: opts?.allowBuiltins ?? [], host: meta ? 'unknown' : 'node', fcPins: meta ? [] : fastCheckPins([...abs, path.join(root, 'package.json')]) }));
+      writeFileSync(setupPath, setupFileSource(runKey, { sink: setupPath, evidence: abs, runtime: runtimeFiles(), fcIdentity: !meta, rawFrames: true, allowBuiltins: opts?.allowBuiltins ?? [], host: meta ? 'unknown' : 'node', fcPins: meta ? [] : fastCheckPins([...abs, path.join(root, 'package.json')]) }));
       const guard = await guardSettings(root, {
         evidenceDir: opts?.evidenceDir,
         buildOutputs: opts?.buildOutputs,

@@ -11,6 +11,7 @@ const s: GuardSettings = {
   buildFiles: ['F:/repo/dist/app/server.mjs'],
   logFile: null,
   runKey: null,
+  witness: 'F:/judge/dist/runtime/witness.js',
   platform: 'win32',
 };
 
@@ -150,6 +151,7 @@ describe('checkImport', () => {
       buildFiles: ['/repo/dist/a.mjs'],
       logFile: null,
       runKey: null,
+      witness: '/judge/dist/runtime/witness.js',
       platform: 'linux',
     };
     expect(checkImport('/repo/DIST/a.mjs', '/repo/test/lemmata/r.test.ts', p)).toBe('build-output');
@@ -217,6 +219,24 @@ describe('lemmataGuard plugin', () => {
     );
     expect(readFileSync(logFile, 'utf8').trimEnd()).toBe('{"importer":null,"id":"F:/other/x.js","why":"outside"}');
     expect(await plugin.load.handler('F:/repo/src/a.ts')).toBeNull();
+  });
+
+  it('maps lemmata/witness to the judge witness without asking the repo, and loads it', async () => {
+    const plugin = lemmataGuard(s);
+    const c = ctx({ id: 'F:/repo/dist/runtime/witness.js' });
+    expect(await plugin.resolveId.handler.call(c, 'lemmata/witness', importer, {})).toEqual({ id: s.witness });
+    expect(c.calls).toEqual([]);
+    // the judge's file is outside every allowed dir, yet loads; its siblings do not
+    expect(await plugin.load.handler(s.witness)).toBeNull();
+    expect(await plugin.load.handler('f:\\judge\\dist\\runtime\\witness.js')).toBeNull();
+    await expect(async () => plugin.load.handler('F:/judge/dist/runtime/guard.js')).rejects.toThrow(/\(outside\)/);
+  });
+
+  it('does not alias lemmata/witness subpaths: they resolve (and are checked) as before', async () => {
+    const plugin = lemmataGuard(s);
+    const c = ctx({ id: 'F:/other/witness/x.js' });
+    await expect(async () => plugin.resolveId.handler.call(c, 'lemmata/witness/x', importer, {})).rejects.toThrow(/\(outside\)/);
+    expect(c.calls).toHaveLength(1);
   });
 
   it('declares resolveId and load as order: pre object hooks, and stays enforce: pre', () => {

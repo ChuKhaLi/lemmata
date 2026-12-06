@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { witnessModulePath } from '../../src/adapters/guardSettings.js';
 import { JUDGE_SOURCE, NORM_SOURCE, runtimeFiles } from '../../src/adapters/witnessSink.js';
 
 const h = {
@@ -101,18 +102,19 @@ describe('norm', () => {
 });
 
 describe('runtimeFiles', () => {
-  it('lists the repo dist witness once in real form', () => {
-    const repo = path.resolve(__dirname, '..', '..');
-    const want = realpathSync.native(path.join(repo, 'dist', 'runtime', 'witness.js'));
-    const got = runtimeFiles(path.join(repo, 'test', 'fixtures', 'l3-app'));
-    const fold = (p: string): string => p.toLowerCase();
-    expect(got.filter((p) => fold(p) === fold(want))).toHaveLength(1);
+  it('runtimeFiles() lists only the running copy', () => {
+    // A stale caller that still passes a repo root (the old signature) gets no repo-resolved copy either.
+    const fixture = path.resolve(__dirname, '..', 'fixtures', 'l3-app');
+    const got = (runtimeFiles as (root?: string) => string[])(fixture);
+    expect(got.length).toBeGreaterThan(0);
+    for (const p of got) {
+      expect(p.split(path.sep).join('/')).toMatch(/runtime\/witness\.(ts|js)$/);
+      expect(p.split(path.sep)).not.toContain('node_modules');
+    }
   });
-  it('also lists the spelled node_modules/lemmata path (createRequire resolves the symlink)', () => {
-    const repo = path.resolve(__dirname, '..', '..');
-    const root = path.join(repo, 'test', 'fixtures', 'l3-app');
-    const spelled = path.join(root, 'node_modules', 'lemmata', 'dist', 'runtime', 'witness.js');
+  it('lists the running copy once in real form', () => {
+    const want = realpathSync.native(witnessModulePath());
     const fold = (p: string): string => p.toLowerCase();
-    expect(runtimeFiles(root).filter((p) => fold(p) === fold(spelled))).toHaveLength(1);
+    expect(runtimeFiles().filter((p) => fold(p) === fold(want))).toHaveLength(1);
   });
 });

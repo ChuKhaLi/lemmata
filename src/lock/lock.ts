@@ -4,6 +4,7 @@ import { glob } from 'tinyglobby';
 import { BUILD_SETTING_KEYS, readTestTarget } from '../adapters/angularWorkspace.js';
 import { permissionsNonDefault, type EvidencePermissions } from '../adapters/permissions.js';
 import type { Config } from '../config.js';
+import { APPROVABLE, type ApprovedFinding } from '../evidence/findings.js';
 import { hashFile } from './hash.js';
 
 /**
@@ -37,6 +38,11 @@ export type Lock = {
    * approval like allowBuiltins. Absent reads as the defaults.
    */
   permissions?: EvidencePermissions;
+  /**
+   * Reached-module findings a human approved (`lock --accept`, `--allow-changes` after the first lock), sorted;
+   * recorded only when non-empty. Absent reads as []. Not compared by checkLock: verify matches findings against it.
+   */
+  approvedFindings?: ApprovedFinding[];
 };
 /** `change` is modified/added/removed for a file; for an angular suite's test target it says what changed. */
 export type LockViolation = { path: string; change: 'modified' | 'added' | 'removed' | (string & {}) };
@@ -133,10 +139,11 @@ export async function writeLock(root: string, lock: Lock): Promise<void> {
   const pkg = lock.packageName !== undefined ? { packageName: lock.packageName } : {};
   const allow = lock.allowBuiltins !== undefined && lock.allowBuiltins.length > 0 ? { allowBuiltins: lock.allowBuiltins } : {};
   const perms = permissionsNonDefault(lock.permissions) ? { permissions: canonicalPermissions(lock.permissions!) } : {};
+  const findings = lock.approvedFindings !== undefined && lock.approvedFindings.length > 0 ? { approvedFindings: lock.approvedFindings } : {};
   await mkdir(join(root, '.lemmata'), { recursive: true });
   await writeFile(
     join(root, LOCK_REL),
-    JSON.stringify({ version: 1, files: sorted, ...suites, ...pkg, ...allow, ...perms }, null, 2) + '\n',
+    JSON.stringify({ version: 1, files: sorted, ...suites, ...pkg, ...allow, ...perms, ...findings }, null, 2) + '\n',
   );
 }
 
@@ -155,7 +162,7 @@ export async function readLock(root: string): Promise<Lock | null> {
   } catch (e) {
     throw bad((e as Error).message);
   }
-  const r = raw as { version?: unknown; files?: unknown; suites?: unknown; packageName?: unknown; allowBuiltins?: unknown; permissions?: unknown } | null;
+  const r = raw as { version?: unknown; files?: unknown; suites?: unknown; packageName?: unknown; allowBuiltins?: unknown; permissions?: unknown; approvedFindings?: unknown } | null;
   if (typeof r !== 'object' || r === null || r.version !== 1) throw bad('version must be 1');
   const f = r.files;
   if (
@@ -172,10 +179,14 @@ export async function readLock(root: string): Promise<Lock | null> {
   if (r.permissions !== undefined && !isPermissions(r.permissions)) {
     throw bad('permissions must be { allowWrite: string[], allowChildProcess, allowAddons, allowWorker, allowWasi: boolean }');
   }
+  if (r.approvedFindings !== undefined && !(Array.isArray(r.approvedFindings) && r.approvedFindings.every(isApprovedFinding))) {
+    throw bad('approvedFindings must be an array of { file, code, hash, text: string, count: positive integer } with an approvable code');
+  }
   const pkg = {
     ...(r.packageName !== undefined ? { packageName: r.packageName as string | null } : {}),
     ...(r.allowBuiltins !== undefined ? { allowBuiltins: r.allowBuiltins as string[] } : {}),
     ...(r.permissions !== undefined ? { permissions: r.permissions as EvidencePermissions } : {}),
+    ...(r.approvedFindings !== undefined ? { approvedFindings: r.approvedFindings as ApprovedFinding[] } : {}),
   };
   if (r.suites === undefined) return { version: 1, files: f as Record<string, string>, ...pkg };
   const sv = r.suites;
@@ -299,6 +310,22 @@ export function allowBuiltinsViolation(locked: Lock, current: Lock): LockViolati
   if (canonical(was) === canonical(now)) return null;
   const show = (l: string[]): string => (l.length === 0 ? '(none)' : l.join(', '));
   return { path: '.lemmata/config.yaml', change: `evidence.allowBuiltins changed: ${show(was)} → ${show(now)}` };
+}
+
+const FINDING_KEYS = ['code', 'count', 'file', 'hash', 'text'];
+
+function isApprovedFinding(v: unknown): v is ApprovedFinding {
+  if (!isRecord(v)) return false;
+  if (Object.keys(v).sort().join() !== FINDING_KEYS.join()) return false;
+  return (
+    typeof v.file === 'string' &&
+    typeof v.hash === 'string' &&
+    typeof v.text === 'string' &&
+    typeof v.code === 'string' &&
+    APPROVABLE.has(v.code as ApprovedFinding['code']) &&
+    Number.isInteger(v.count) &&
+    (v.count as number) > 0
+  );
 }
 
 const PERMISSION_FLAGS = ['allowChildProcess', 'allowAddons', 'allowWorker', 'allowWasi', 'allowNet'] as const;

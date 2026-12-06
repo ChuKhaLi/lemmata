@@ -132,6 +132,19 @@ vitest suite whose root has its own lockfile, also in `<worktree>/<root>` (with 
 implies, not `invert.install`; same timeout and error wording, naming the suite), so a package with its own lockfile and no workspace gets a `node_modules`. With
 `invert.linkNodeModules: true` nothing is installed and the main checkout's `node_modules` are linked in.
 
+## What the evidence writer sees
+
+The writer gets declarations without function bodies: of the files the spec's plans name, of the locked contract's
+modules and of the repo's test harnesses. It also gets the declarations of in-repo modules those files import, one
+level deep and at most 30 per spec, so it can build the types their functions take; the review file lists them
+(and any left out by the limit). Imports whose real path leaves the repo (through a symlink or junction) are not
+followed.
+
+String values of constants and class fields are declared as `string`, including `as const` objects and arrays, so a
+key hardcoded in a constant is not sent; number and boolean values are kept. String literals in type aliases and
+interfaces (`kind: "circle"`), string enum values and literal function return types are still sent: keep secrets out
+of those, or out of the source. `evidence.wiring` and `evidence.guides` add files sent in full.
+
 ## Trial at HEAD (`evidence.trial`)
 
 `evidence` can run the drafted tests against the current code before you review them. That runs unreviewed,
@@ -199,6 +212,39 @@ returns `undefined` (not one that throws: Node's own `createRequire` reads it on
 by this guard (native addons need it); under the permission model (below) Node refuses it unless
 `evidence.permissions.allowAddons` is set. A
 member that cannot be replaced fails the run at load rather than running without the guard.
+
+## Approved findings in reached modules
+
+A module that tests reach from outside every suite's evidence dir (your source, shared test utilities) is scanned for
+`helper-registers-test`, `helper-imports-test-runtime` (a test-runtime import or a builtin off the allowlist above) and
+`source-map-comment`. Some of these are legitimate in code you own: a tool that registers tests on purpose, a module
+that keeps a store on `globalThis`. `lock --accept` records the ones you have read in `.lemmata/lock.json` under
+`approvedFindings`, one entry per `(file, code, fingerprint)` with a count; `verify` does not treat a finding that
+matches an entry as a cheat. The fingerprint covers the whole flagged construct: every line from where it starts to
+where it ends (a multi-line `it(` call with its name and body, a multi-line import), whitespace collapsed. The entry's
+`text` shows the first line, followed by ` …` when the construct spans more lines.
+
+- **First lock** (no `lock.json` yet): every current finding is recorded as approved without `--allow-changes` and
+  listed after `recorded as approved at first lock — read each:` as `finding: <file>:<line> <code> — <text>`. Read that
+  list: a cheat already in the code at first lock is approved if you do not.
+- **Later locks**: a finding with no matching entry (new code, or a changed line) is listed the same way under
+  `refusing to lock new or changed findings in reached modules`, and `lock --accept` refuses until you re-run it with
+  `--allow-changes`, which records it. Entries whose finding is gone are dropped without asking. A match is by file,
+  code and the fingerprint of the whole flagged construct, not by line number, so moving code keeps its approval while
+  changing any of its lines makes it a new finding; identical constructs in one file are counted, so a copy of an
+  approved one is a new finding.
+- **Never approvable**: findings in evidence files and helpers under an evidence dir, `unscanned-evidence-file`, the
+  run-time refusals (`runtime-refused-import`, `runtime-refused-witness`) and any finding without a source line. These
+  stay cheats whatever `lock.json` holds.
+
+`verify` prints `N approved finding(s) in reached modules` (e.g. `1 approved finding in reached modules`) when any
+matched, and lists every remaining cheat as `cheat <code> at <file>:<line>`, followed by ` — <line text>` when it is
+known; the report repeats those lines under each red rule. `approvedFindings` is part of the locked state: edit it only
+through `lock --accept`.
+
+Findings that depend on the package name are re-scoped by a rename: a `Symbol.for('<package name>.…')` store that was
+allowed becomes a `helper-registers-test` finding under the new name (see "Package suites" above). A renamed package
+already needs `lock --accept --allow-changes`; read the findings it lists and approve them again.
 
 ## Permission model (`evidence.permissions`)
 

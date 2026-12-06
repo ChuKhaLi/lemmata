@@ -2372,7 +2372,7 @@ describe('workers-pool flakes (meta mode)', () => {
 
 describe('import guard in evidence runs', () => {
   it('wrapperConfig loads the guard first when settings are given, in both modes', () => {
-    const guard = { allowDirs: ['/r'], evidenceDirs: [], buildFiles: [], logFile: null, runKey: null };
+    const guard = { allowDirs: ['/r'], evidenceDirs: [], buildFiles: [], logFile: null, runKey: null, witness: '/j/runtime/witness.js' };
     for (const setupFile of [undefined, '.s.mjs']) {
       const text = wrapperConfig('/r', ['a.test.ts'], { guard, ...(setupFile ? { setupFile } : {}) });
       expect(text).toContain(`import { lemmataGuard } from ${JSON.stringify(guardModuleUrl())}`);

@@ -32,11 +32,34 @@ function trustedDist(target: string | null): string | null {
   return existsSync(path.join(target, 'runtime', 'guard.js')) || existsSync(path.join(target, 'runtime', 'guard.ts')) ? target : null;
 }
 
-/** File URL of the guard module next to the running one: `.js` when running from dist, `.ts` from src. */
-export function guardModuleUrl(): string {
+/** Absolute path of the runtime module `name` next to the running one: `.js` when running from dist, `.ts` from src. */
+function runtimeModulePath(name: string): string {
   const here = fileURLToPath(import.meta.url);
   const ext = path.extname(here) === '.ts' ? '.ts' : '.js';
-  return pathToFileURL(path.resolve(path.dirname(here), '..', 'runtime', `guard${ext}`)).href;
+  return path.resolve(path.dirname(here), '..', 'runtime', `${name}${ext}`);
+}
+
+/** File URL of the guard module next to the running one: `.js` when running from dist, `.ts` from src. */
+export function guardModuleUrl(): string {
+  return pathToFileURL(runtimeModulePath('guard')).href;
+}
+
+/**
+ * Absolute path of the running CLI's witness runtime (`.js` from dist, `.ts` from src): evidence always loads this
+ * copy for `lemmata/witness`, never the one the checked repo resolves.
+ */
+export function witnessModulePath(): string {
+  return runtimeModulePath('witness');
+}
+
+/**
+ * Whether the judge (`judgePath`, the running witness runtime) lies inside the repo `root` it checks, other than in
+ * an installed package under a node_modules dir: then the judge is the code under test.
+ */
+export function judgeInsideRepo(root: string, judgePath: string): boolean {
+  const rel = path.relative(fold(path.resolve(root)), fold(path.resolve(judgePath)));
+  if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return false;
+  return !rel.split(path.sep).includes('node_modules');
 }
 
 /**
@@ -91,5 +114,6 @@ export async function guardSettings(
     buildFiles: withReal(globbed, real),
     logFile: opts.logFile,
     runKey: opts.runKey ?? null,
+    witness: witnessModulePath(),
   };
 }

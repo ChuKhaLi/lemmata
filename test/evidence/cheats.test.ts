@@ -1738,3 +1738,45 @@ describe('test task access and unsafe imports', () => {
     expect(scanReachedModule('src/x.ts', "import u from './w.wasm?url';\nexport const g = import.meta.glob('./*.ts');")).toEqual([]);
   });
 });
+
+describe('scanReachedModule finding text', () => {
+  it('scanReachedModule sets text to the normalized source line', () => {
+    const cheats = scanReachedModule('test/utils/x.ts', 'const a = 1;\n  it("x",   () => {})  \n');
+    const c = cheats.find((x) => x.code === 'helper-registers-test');
+    expect(c?.text).toBe('it("x", () => {})');
+  });
+
+  it('sets text on a source-map comment', () => {
+    const cheats = scanReachedModule('src/x.ts', 'const a = 1;\n//# sourceMappingURL=a.map\n');
+    const c = cheats.find((x) => x.code === 'source-map-comment');
+    expect(c?.text).toBe('//# sourceMappingURL=a.map');
+  });
+
+  const reg = (src: string) => scanReachedModule('src/x.ts', src).find((x) => x.code === 'helper-registers-test');
+  const probe = (sep: string, name = 'legit') =>
+    `// note${sep}more\nimport { it } from 'vitest';\nconst k = 0;\nit('${name}', () => {});\nexport const a = 1;\n`;
+  it.each([
+    ['U+2028', ' '],
+    ['U+2029', ' '],
+  ])('a %s before a finding keeps the text on the finding line', (_n, sep) => {
+    const c = reg(probe(sep));
+    expect(c?.text).toBe("it('legit', () => {});");
+    const imp = scanReachedModule('src/x.ts', probe(sep)).find((x) => x.code === 'helper-imports-test-runtime');
+    expect(imp?.text).toBe("import { it } from 'vitest';");
+    expect(reg(probe(sep, 'R-001 forged'))?.text).not.toBe(c?.text);
+  });
+
+  it('CRLF and BOM sources give the same text as LF', () => {
+    const lf = 'const a = 1;\nit("x", () => {});\nexport const b = 2;\n';
+    for (const src of [lf.replace(/\n/g, '\r\n'), '﻿' + lf, '﻿' + lf.replace(/\n/g, '\r\n')]) {
+      expect(reg(src)?.text).toBe(reg(lf)?.text);
+      expect(reg(src)?.text).toBe('it("x", () => {});');
+    }
+  });
+
+  it('a U+2028 before a source-map comment keeps the comment text', () => {
+    const cheats = scanReachedModule('src/x.ts', 'const a = 1; // x y\nexport const b = 2;\n//# sourceMappingURL=a.map\n');
+    const c = cheats.find((x) => x.code === 'source-map-comment');
+    expect(c?.text).toBe('//# sourceMappingURL=a.map');
+  });
+});

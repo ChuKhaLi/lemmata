@@ -1,28 +1,29 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, relative, resolve, isAbsolute } from 'node:path';
-import { glob } from 'tinyglobby';
 import { angularAdapter } from './adapters/angular.js';
+import { judgeInsideRepo, witnessModulePath } from './adapters/guardSettings.js';
 import { packageAdapter } from './adapters/packageRoot.js';
 import { launcherLine } from './reexec.js';
 import { permissionFlag, permissionLine, runningNodeFlags, sigusr1Supported, type NodeFlags } from './adapters/permissions.js';
 import { AdapterError, type LanguageAdapter, type RunResult, type TypeErrorEntry } from './adapters/types.js';
 import { sigusr1Line, vitestAdapter } from './adapters/vitest.js';
 import { loadConfig, suiteFiles, type Config } from './config.js';
-import { scanEvidenceFile, scanHelperFile, scanReachedModule, type Cheat, type CheatCode } from './evidence/cheats.js';
+import type { Cheat, CheatCode } from './evidence/cheats.js';
 import { loadContract } from './evidence/contract.js';
-import { reachableImports } from './evidence/imports.js';
+import { matchFindings, normalizeFindingText, toBaseline } from './evidence/findings.js';
 import { ruleIdsInSource } from './evidence/ruleIds.js';
 import type { MutationScore } from './evidence/mutation.js';
 import { openMutationCache } from './evidence/mutationCache.js';
 import { brokenFromLoadFailures, brokenFromTypeErrors, mutationCandidates, mutationPhase, posix } from './verify/phases.js';
 import type { BrokenFile } from './grade/grade.js';
-import { allowBuiltinsViolation, checkLock, permissionsViolation, computeLock, OS_JUNK, packageNameFor, packageNameViolations, readLock, rootPackageName, testTargetViolations, writeLock } from './lock/lock.js';
+import { allowBuiltinsViolation, checkLock, permissionsViolation, computeLock, packageNameViolations, readLock, testTargetViolations, writeLock } from './lock/lock.js';
 import type { Color, RuleStatus } from './grade/grade.js';
 import type { Level, Rule } from './rules/schema.js';
 import { listSuites, MAIN_SUITE, suiteOfPath, suiteOfRule, type Suite } from './suites.js';
 import { emptyRun, gradeSuites } from './verify/suites.js';
+import { fold, scanReach } from './verify/reach.js';
 import { prepareFailed, runAllPrepares } from './verify/prepare.js';
-import { META_WITNESS_LINE, renderMarkdown, renderSummary, suiteWitnessLine } from './report/render.js';
+import { byPlace, cheatLine, META_WITNESS_LINE, renderMarkdown, renderSummary, suiteWitnessLine } from './report/render.js';
 import { loadRuleSets } from './rules/store.js';
 
 export type CliResult = { exitCode: 0 | 1 | 2; summary: string };
@@ -37,6 +38,15 @@ export function timeLine(ms: Record<string, number | null>): string {
 
 const fail = (msg: string): CliResult => ({ exitCode: 2, summary: msg.endsWith('\n') ? msg : msg + '\n' });
 const failRun = (msg: string): VerifyRun => ({ result: fail(msg), statuses: null });
+
+/** `N cheat(s):` and one `  cheat <code> at <file>:<line>[ — <text>]` line each; empty when there are none. */
+function cheatBlock(cheats: readonly Cheat[]): string {
+  const lines = [...new Set([...cheats].sort(byPlace).map(cheatLine))];
+  if (lines.length === 0) return '';
+  let out = `${lines.length} cheat${lines.length === 1 ? '' : 's'}:` + String.fromCharCode(10);
+  for (const l of lines) out += `  ${l}` + String.fromCharCode(10);
+  return out;
+}
 
 /** Report file for a spec; throws if the resolved path would leave .lemmata/reports. */
 export function reportPath(root: string, specId: string): string {
@@ -83,6 +93,8 @@ export async function verifyRun(
    */
   opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; prepareMs?: number; onProgress?: (line: string) => void } = {},
 ): Promise<VerifyRun> {
+  // The static scan's cheats (approved findings left out), kept for the summary when the test runner then fails.
+  let scanned: Cheat[] = [];
   try {
     const config = await loadConfig(root);
     const sets = await loadRuleSets(root);
@@ -101,104 +113,15 @@ export async function verifyRun(
     const suiteNameOf = (f: string): string => suiteOfPath(config, f)?.name ?? MAIN_SUITE;
     const inSuite = (s: Suite) => (f: string): boolean => suiteNameOf(f) === s.name;
     const lock = await checkLock(root, config);
-    const evidenceAll = [
-      ...new Set(
-        (
-          await Promise.all(
-            suites.map((s) =>
-              glob([`${s.evidenceDir}/**/*`], { cwd: root, onlyFiles: true, dot: true, ignore: ['**/node_modules/**'] }),
-            ),
-          )
-        )
-          .flat()
-          .map(posix),
-      ),
-    ].sort();
-    // .ts/.tsx files are typechecked and scanned; anything else under the evidence dir cannot be, so it is a cheat.
-    // OS junk and .gitkeep are exempt unless a test imports them (then they are reached and still flagged).
-    const inert = (f: string): boolean => [...OS_JUNK, '.gitkeep'].includes(f.slice(f.lastIndexOf('/') + 1));
-    const all = evidenceAll.filter((f) => /\.tsx?$/.test(f));
-    const unscanned = evidenceAll.filter((f) => !/\.tsx?$/.test(f) && !inert(f));
-    const isTest = (f: string): boolean => /\.test\.tsx?$/.test(f);
-    const files = all.filter(isTest);
-    const helpers = all.filter((f) => !isTest(f));
-    const texts = new Map<string, string>();
-    for (const f of all) texts.set(f, await readFile(join(root, f), 'utf8'));
-
-    // Everything a test reaches is attributed to the rules of the tests that (transitively) import it;
-    // an evidence file no test imports gets no rule ids, so a problem in it taints every rule (fail closed).
-    const fold = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
-    // Each suite resolves its tests' imports with its own tsconfig; the maps are keyed by test file, so they merge.
-    const reach = new Map<string, Set<string>>();
-    const opaque = new Map<string, Set<string>>();
-    for (const s of suites) {
-      const own = files.filter(inSuite(s));
-      if (s.name !== MAIN_SUITE && own.length === 0) continue;
-      const r = reachableImports(root, own, s.tsconfig);
-      for (const [t, v] of r.reached) reach.set(t, v);
-      for (const [t, v] of r.unscannable) opaque.set(t, v);
-    }
-    const importers = new Map<string, Set<string>>();
-    const canonical = new Map<string, string>(evidenceAll.map((f) => [fold(f), f]));
-    const reachedKeys = new Set<string>();
-    const opaqueKeys = new Set<string>();
-    for (const [byTest, keys] of [[reach, reachedKeys], [opaque, opaqueKeys]] as const) {
-      for (const [test, reached] of byTest) {
-        for (const r of reached) {
-          const key = fold(r);
-          if (!canonical.has(key)) canonical.set(key, r);
-          keys.add(key);
-          importers.set(key, (importers.get(key) ?? new Set()).add(test));
-        }
-      }
-    }
-    const importerRuleIds = (f: string): string[] =>
-      [...new Set([...(importers.get(fold(f)) ?? [])].flatMap((t) => ruleIdsInSource(texts.get(t)!)))].sort();
+    const scan = await scanReach(root, config);
+    const { files, helpers, texts, all, reach, importers, importerRuleIds } = scan;
+    // Reached-module findings the lock's baseline approved are not cheats; they are only counted in the summary.
+    // Runtime refusals (added below) are never matched against the baseline.
+    const approvedFindings = matchFindings(scan.reachedFindings, (await readLock(root))?.approvedFindings ?? []).approved;
+    const approvedSet = new Set<Cheat>(approvedFindings);
+    const cheats = scan.cheats.filter((c) => !approvedSet.has(c));
+    scanned = [...cheats];
     const isHelper = new Set(helpers);
-    const underEvidence = (f: string): boolean => suites.some((s) => fold(f).startsWith(fold(`${s.evidenceDir}/`)));
-    // Files `prepare` generates from repo source (verify.buildOutputs) are not evidence-controlled: skip
-    // them entirely, but never anything under the evidence dir.
-    const buildKeys = new Set<string>();
-    if (config.verify.buildOutputs.length > 0) {
-      for (const f of await glob(config.verify.buildOutputs, { cwd: root, dot: true, onlyFiles: true })) buildKeys.add(fold(posix(f)));
-    }
-    const isBuildOutput = (f: string): boolean => buildKeys.has(fold(posix(f))) && !underEvidence(f);
-
-    const cheats: Cheat[] = [];
-    for (const f of files) cheats.push(...scanEvidenceFile(f, texts.get(f)!));
-    for (const h of helpers) {
-      const ids = importerRuleIds(h);
-      for (const c of scanHelperFile(h, texts.get(h)!, { allowBuiltins: config.evidence.allowBuiltins })) cheats.push({ ...c, ruleIds: ids });
-    }
-    // Files nothing can scan: non-TS files under the evidence dir, and modules tests reach outside the
-    // repo, behind a .d.ts with a JS sibling, or in a non-TS source.
-    const unscannedKeys = new Set([...unscanned.map(fold), ...opaqueKeys]);
-    for (const key of [...unscannedKeys].sort()) {
-      const u = canonical.get(key)!;
-      if (isBuildOutput(u)) continue;
-      cheats.push({ file: u, line: 1, code: 'unscanned-evidence-file', ruleIds: importerRuleIds(u) });
-    }
-    // Modules outside the evidence dir that tests reach must not register tests or load the test runtime.
-    // Their type errors are not evidence problems and are not checked. With suites configured, the repo's
-    // package name (pinned in lock.json) scopes the Symbol.for keys a reached module may keep an app store
-    // under on globalThis; without suites there is no such exemption.
-    const hasSuites = Object.keys(config.suites ?? {}).length > 0;
-    const rootName = hasSuites ? await rootPackageName(root) : null;
-    const suiteNames = new Map<string, string | null>();
-    for (const [n, s] of Object.entries(config.suites ?? {})) {
-      if (s.runner === 'vitest') suiteNames.set(n, await rootPackageName(join(root, s.root)));
-    }
-    for (const [key, r] of canonical) {
-      if (underEvidence(r) || !reachedKeys.has(key) || isBuildOutput(r)) continue;
-      let text: string;
-      try {
-        text = await readFile(join(root, r), 'utf8');
-      } catch {
-        continue;
-      }
-      const ids = [...new Set([...importerRuleIds(r), ...ruleIdsInSource(text)])].sort();
-      for (const c of scanReachedModule(r, text, { packageName: hasSuites ? packageNameFor(config, r, rootName, suiteNames) : null, allowBuiltins: config.evidence.allowBuiltins })) cheats.push({ ...c, ruleIds: ids });
-    }
 
     // Typecheck each suite's evidence with its own tsconfig; keep only errors in that suite's own files.
     const typeErrors: TypeErrorEntry[] = [];
@@ -337,6 +260,9 @@ export async function verifyRun(
       summary += `witness sink refused ${witnessRefusals.length} call(s):` + String.fromCharCode(10);
       for (const w of witnessRefusals) summary += `  ${w.caller ?? '(unknown)'} (${w.why}) in ${w.file}` + String.fromCharCode(10);
     }
+    const nApproved = approvedFindings.length;
+    if (nApproved > 0) summary += `${nApproved} approved finding${nApproved === 1 ? '' : 's'} in reached modules` + String.fromCharCode(10);
+    summary += cheatBlock(cheats);
     // The evidence children get --disable-sigusr1 when this Node has it; without it SIGUSR1 can open the inspector.
     const nodeVersion = opts.nodeVersion ?? process.version;
     const nodeFlags = opts.nodeFlags ?? runningNodeFlags;
@@ -348,27 +274,40 @@ export async function verifyRun(
     // Workers pool: tests run in workerd); without it they run unrestricted, the run-time process guard only.
     const sandboxed = suites.some((s) => (s.runner === 'angular' || s.witness === 'file') && selected.some(inSuite(s)));
     if (sandboxed && permissionFlag(nodeFlags) === null) summary += permissionLine(nodeVersion) + String.fromCharCode(10);
+    // The judge is the code under test when the CLI runs from inside the repo it checks (lemmata checking itself).
+    const judge = witnessModulePath();
+    if (judgeInsideRepo(root, judge)) summary += `WARNING: the judge runs from inside the repo it checks: ${judge}` + String.fromCharCode(10);
     if (files.length === 0) summary += `WARNING: no evidence files under ${suites.map((s) => s.evidenceDir).join(', ')}` + String.fromCharCode(10);
     const statuses = new Map(graded.flatMap((g) => g.statuses).map((s: RuleStatus) => [s.rule.id, { color: s.color, achieved: s.achieved, reasons: s.reasons }] as const));
     summary += timeLine({ prepare: opts.prepareMs ?? null, typecheck: typecheckMs, tests: testsMs, mutation: mutationMs }) + String.fromCharCode(10);
     return { result: { exitCode: red ? 1 : 0, summary }, statuses };
   } catch (e) {
-    if (e instanceof AdapterError) return failRun(`lemmata: test runner problem: ${e.message}`);
+    if (e instanceof AdapterError) {
+      return failRun(`lemmata: test runner problem: ${e.message}` + String.fromCharCode(10) + cheatBlock(scanned));
+    }
     return failRun(`lemmata: ${(e as Error).message}`);
   }
 }
 
 /**
- * Each rule's scope from its spec's locked contract; a spec without a locked contract has none. A scope keyed on a rule
- * that is not one of the spec's own is ignored, so one spec's contract never scopes another spec's rule. An invalid
- * contract throws.
+ * Each rule's scope from its spec's locked contract; a spec without a locked contract has none. An invalid contract
+ * throws, and that includes a scope keyed on another spec's rule (the schema refuses it). A key of the spec's own
+ * prefix naming a rule the spec no longer has is still skipped, so one spec's contract never scopes another's rule.
  */
 async function lockedScopes(root: string, sets: { specId: string; rules: { id: string }[] }[]): Promise<Map<string, string[]>> {
   const scopes = new Map<string, string[]>();
+  const specOf = new Map(sets.flatMap(({ specId, rules }) => rules.map((r) => [r.id, specId] as const)));
   for (const { specId, rules } of sets) {
     const c = await loadContract(root, specId, 'locked');
     const own = new Set(rules.map((r) => r.id));
-    for (const [rule, entries] of Object.entries(c?.scopes ?? {})) if (own.has(rule)) scopes.set(rule, entries);
+    for (const [rule, entries] of Object.entries(c?.scopes ?? {})) {
+      if (own.has(rule)) scopes.set(rule, entries);
+      // Another spec's rule would be scoped by nobody: say so rather than ignore it. A key naming no rule at all
+      // (a rule since dropped) is skipped.
+      else if (specOf.has(rule)) {
+        throw new Error(`Invalid contract file .lemmata/contracts/${specId}.contract.yaml: scopes.${rule}: ${rule} is not a rule of spec ${specId} (it belongs to ${specOf.get(rule)})`);
+      }
+    }
   }
   return scopes;
 }
@@ -401,13 +340,20 @@ export function unguardedSuiteOf(root: string, config: Config): (path: string) =
   };
 }
 
-type RefusalKind = 'suite' | 'builtins' | 'package' | 'hand';
+type RefusalKind = 'suite' | 'builtins' | 'package' | 'hand' | 'locked' | 'findings';
 const REFUSAL_TEXT: Record<RefusalKind, string> = {
   suite: 'changed evidence or test setup of a suite without a runtime import guard',
   builtins: 'a changed evidence.allowBuiltins or evidence.permissions',
   package: 'a changed package name',
   hand: 'locked rules or contracts edited by hand',
+  locked: 'other locked files (config, evidence or protected setup) changed since the lock',
+  findings: 'new or changed findings in reached modules',
 };
+
+/** How a reached-module finding is listed for review: `finding: <file>:<line> <code> — <text>`. */
+const findingLine = (c: Cheat): string => `finding: ${c.file}:${c.line} ${c.code} — ${normalizeFindingText(c.text ?? '')}`;
+
+const isRulesOrContract = (p: string): boolean => p.startsWith('.lemmata/rules/') || p.startsWith('.lemmata/contracts/');
 
 /** The refusal header lists only the kinds of change actually present. */
 function refusalReasons(kinds: ReadonlySet<RefusalKind>): string {
@@ -417,7 +363,12 @@ function refusalReasons(kinds: ReadonlySet<RefusalKind>): string {
   return `${parts.slice(0, -1).join(', ')}, or ${parts[parts.length - 1]}`;
 }
 
-export async function lockAccept(root: string, opts: { allowChanges?: boolean; approved?: ReadonlySet<string> } = {}): Promise<CliResult> {
+/**
+ * Hash and write lock.json. Without allowChanges it refuses edits since the prior lock that could weaken checking unseen;
+ * strict (a re-lock with nothing promoted) refuses an edit to any locked file, config, evidence and protected setup
+ * included. `approved`: paths the caller already had approved.
+ */
+export async function lockAccept(root: string, opts: { allowChanges?: boolean; approved?: ReadonlySet<string>; strict?: boolean } = {}): Promise<CliResult> {
   try {
     const config = await loadConfig(root);
     const lock = await computeLock(root, config);
@@ -435,17 +386,18 @@ export async function lockAccept(root: string, opts: { allowChanges?: boolean; a
         unguarded.push(`${path} (${change})`);
         kinds.add('suite');
         hit.add(suite);
-      } else if (change && prior && (path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
-        // A hand edit to a locked rules or contract file can narrow a scope or lower a target_level unseen.
+      } else if (change && prior && (opts.strict || path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
+        // A hand edit to a locked rules or contract file can narrow a scope or lower a target_level unseen; with
+        // strict, so can an edit to config (mutationThreshold), evidence or protected setup.
         unguarded.push(`${path} (${change})`);
-        kinds.add('hand');
+        kinds.add(isRulesOrContract(path) ? 'hand' : 'locked');
       }
     }
-    // Deleting a locked rules or contract file by hand silently drops its rules or scopes.
+    // Deleting a locked rules or contract file by hand silently drops its rules or scopes (strict: any locked file).
     for (const path of Object.keys(old)) {
-      if (!Object.hasOwn(lock.files, path) && !opts.approved?.has(path) && (path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
+      if (!Object.hasOwn(lock.files, path) && !opts.approved?.has(path) && (opts.strict || path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
         unguarded.push(`${path} (removed)`);
-        kinds.add('hand');
+        kinds.add(isRulesOrContract(path) ? 'hand' : 'locked');
       }
     }
     // A changed test target record re-points what ng test loads; a first lock has no record to compare.
@@ -486,6 +438,24 @@ export async function lockAccept(root: string, opts: { allowChanges?: boolean; a
         kinds.add('builtins');
       }
     }
+    // Reached-module findings (the evidence as it is now, promoted drafts included) against the approved baseline.
+    // A first lock records them all and lists them; after it, a new or changed one needs approval. `approved` paths
+    // never exempt a finding; baseline entries no longer found drop out of the new baseline.
+    // Only findings a baseline can hold are listed: one without an approvable code or a source line stays a cheat at
+    // verify whatever is approved here (each fingerprintable finding matches the baseline built from all of them).
+    const { reachedFindings } = await scanReach(root, config);
+    const baseline = toBaseline(reachedFindings);
+    const approvable = matchFindings(reachedFindings, baseline).approved;
+    const firstLock: string[] = [];
+    if (prior) {
+      for (const c of matchFindings(approvable, prior.approvedFindings ?? []).fresh.sort(byPlace)) {
+        unguarded.push(findingLine(c));
+        kinds.add('findings');
+      }
+    } else {
+      firstLock.push(...approvable.sort(byPlace).map(findingLine));
+    }
+    lock.approvedFindings = baseline;
     const reminders = listSuites(config)
       .filter((s) => hit.has(s.name))
       .map((s) => unguardedReminder(s.name));
@@ -500,7 +470,8 @@ export async function lockAccept(root: string, opts: { allowChanges?: boolean; a
     }
     await writeLock(root, lock);
     const approved = unguarded.length > 0 ? ['Changes approved:', ...unguarded.map((u) => `  ${u}`), ...reminders].map((l) => l + '\n').join('') : '';
-    return { exitCode: 0, summary: `${approved}Locked ${Object.keys(lock.files).length} files.\n` };
+    const recorded = firstLock.length > 0 ? ['recorded as approved at first lock — read each:', ...firstLock.map((f) => `  ${f}`)].map((l) => l + '\n').join('') : '';
+    return { exitCode: 0, summary: `${approved}${recorded}Locked ${Object.keys(lock.files).length} files.\n` };
   } catch (e) {
     return fail(`lemmata: ${(e as Error).message}`);
   }

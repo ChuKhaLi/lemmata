@@ -473,6 +473,35 @@ describe('runEvidence trial run at HEAD', () => {
     expect(review()).toMatch(/## Testing guides sent to the writer\s+- docs\/testing\.md/);
   }, T);
 
+  it('modules imported by declared files reach the writer as declarations and are listed in the review', async () => {
+    await lockRules();
+    writeFileSync(join(root, 'src/clip.ts'), 'export interface Clip { id: string; lengthMs: number }\n');
+    writeFileSync(
+      join(root, 'src/covers.ts'),
+      readFileSync(join(root, 'src/covers.ts'), 'utf8') +
+        "import type { Clip } from './clip.js';\nexport function longest(clips: Clip[]): Clip | undefined { return clips[0]; }\n",
+    );
+    const llm = fakeLlm({ [LABEL]: good });
+    await exec(llm, fakeRunner(), { trial: false });
+    expect(llm.calls[0]!.user).toContain('lengthMs: number');
+    expect(review()).toMatch(/## Imported modules added to the declarations\s+- src\/clip\.ts/);
+  }, T);
+
+  it('imported modules beyond 30 are listed as not sent', async () => {
+    await lockRules();
+    const names = Array.from({ length: 31 }, (_, i) => `m${String(i).padStart(2, '0')}`);
+    for (const n of names) writeFileSync(join(root, `src/${n}.ts`), `export type ${n.toUpperCase()} = 1;\n`);
+    writeFileSync(
+      join(root, 'src/covers.ts'),
+      readFileSync(join(root, 'src/covers.ts'), 'utf8') + names.map((n) => `import type {} from './${n}.js';`).join('\n') + '\n',
+    );
+    const llm = fakeLlm({ [LABEL]: good });
+    await exec(llm, fakeRunner(), { trial: false });
+    expect(llm.calls[0]!.user).toContain('M29');
+    expect(llm.calls[0]!.user).not.toContain('M30');
+    expect(review()).toMatch(/## Imported modules not sent \(limit of 30\)\s+- src\/m30\.ts/);
+  }, T);
+
   it('a secret-looking file listed as a guide is refused, listed under Problems, and never reaches the model', async () => {
     await lockRules();
     writeFileSync(join(root, '.env'), 'API_KEY=do-not-send\n');

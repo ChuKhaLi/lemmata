@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { isRepoRelativePosixPath } from './contract.js';
@@ -41,6 +41,84 @@ function compilerOptions(root: string, tsconfig: string): ts.CompilerOptions {
     declarationDir: undefined,
     noEmitOnError: false,
   };
+}
+
+/**
+ * `.d.ts` output keeps the string values of constants and class fields: a literal initializer
+ * (`export declare const API_KEY = "sk-...";`) or a literal type (`as const`: `readonly apiKey: "sk-..."`). In those
+ * value positions strings are declared as `string`, so a hardcoded key in a constant never reaches the model. Type
+ * aliases and interfaces keep their string literals (`kind: "circle"`); numbers and booleans stay (rules pin them).
+ * Not covered: string enums and literal function return types (documented in docs/config.md).
+ */
+const redactStrings: ts.TransformerFactory<ts.SourceFile | ts.Bundle> = (ctx) => {
+  const f = ctx.factory;
+  const isStringValue = (e: ts.Expression | undefined): boolean => !!e && (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e));
+  const widen = (node: ts.Node): ts.Node =>
+    ts.isLiteralTypeNode(node) && (ts.isStringLiteral(node.literal) || ts.isNoSubstitutionTemplateLiteral(node.literal))
+      ? f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword)
+      : ts.visitEachChild(node, widen, ctx);
+  const valueType = (type: ts.TypeNode | undefined, init: ts.Expression | undefined): ts.TypeNode | undefined =>
+    isStringValue(init) ? f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword) : type && (ts.visitNode(type, widen) as ts.TypeNode);
+  const keptInit = (init: ts.Expression | undefined) => (isStringValue(init) ? undefined : init);
+  const visit = (node: ts.Node): ts.Node => {
+    if (ts.isVariableDeclaration(node)) {
+      return f.updateVariableDeclaration(node, node.name, node.exclamationToken, valueType(node.type, node.initializer), keptInit(node.initializer));
+    }
+    if (ts.isPropertyDeclaration(node)) {
+      return f.updatePropertyDeclaration(node, node.modifiers, node.name, node.questionToken ?? node.exclamationToken, valueType(node.type, node.initializer), keptInit(node.initializer));
+    }
+    return ts.visitEachChild(node, visit, ctx);
+  };
+  return (root) => ts.visitNode(root, visit) as typeof root;
+};
+
+const TEST_FILE = /\.(?:test|spec)\.[cm]?tsx?$/;
+
+/**
+ * In-repo `.ts`/`.tsx` sources that `files` import (import, `export ... from`, `import()`), resolved with the same
+ * compiler options as `exportedDeclarations` (so tsconfig `paths` and `.js` specifiers work). One hop only. Never
+ * returns an input, a `.d.ts`, a test file, anything under `node_modules`, `.lemmata/` or `skipDirs`, or a file
+ * whose resolved path is outside the repo. Missing and non-TypeScript inputs are ignored. Sorted repo-relative paths.
+ */
+export function importedModules(root: string, files: string[], tsconfig?: string | null, skipDirs: string[] = []): string[] {
+  const options = compilerOptions(root, tsconfig ?? 'tsconfig.json');
+  const rootAbs = path.resolve(root);
+  const inputs = new Set(files);
+  const skip = ['.lemmata', ...skipDirs].map((d) => d.replace(/\/+$/, ''));
+  const out = new Set<string>();
+  const realRoot = realpathSync.native(rootAbs);
+  const insideRealRoot = (file: string): boolean => {
+    let real: string;
+    try {
+      real = realpathSync.native(file);
+    } catch {
+      return false;
+    }
+    const r = path.relative(realRoot, real);
+    return r !== '' && !r.startsWith('..') && !path.isAbsolute(r);
+  };
+  for (const f of files) {
+    if (!isRepoRelativePosixPath(f) || !/\.tsx?$/.test(f) || f.endsWith('.d.ts')) continue;
+    const a = path.resolve(rootAbs, f);
+    const relIn = path.relative(rootAbs, a);
+    if (relIn.startsWith('..') || path.isAbsolute(relIn) || !existsSync(a)) continue;
+    const text = ts.sys.readFile(a);
+    if (text === undefined) continue;
+    for (const imp of ts.preProcessFile(text, true, true).importedFiles) {
+      const resolved = ts.resolveModuleName(imp.fileName, a, options, ts.sys).resolvedModule;
+      if (!resolved) continue;
+      const rel = path.relative(rootAbs, path.resolve(resolved.resolvedFileName)).split(path.sep).join('/');
+      if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      if (rel.split('/').includes('node_modules') || resolved.isExternalLibraryImport) continue;
+      if (!/\.tsx?$/.test(rel) || rel.endsWith('.d.ts') || TEST_FILE.test(rel)) continue;
+      if (skip.some((d) => rel === d || rel.startsWith(`${d}/`))) continue;
+      if (inputs.has(rel) || out.has(rel)) continue;
+      // Relative and `paths` resolutions keep link paths: a junction or symlink inside the repo can point outside it.
+      if (!insideRealRoot(resolved.resolvedFileName)) continue;
+      out.add(rel);
+    }
+  }
+  return [...out].sort();
 }
 
 /**
@@ -89,6 +167,7 @@ export function exportedDeclarations(root: string, files: string[], tsconfig?: s
       },
       undefined,
       true,
+      { afterDeclarations: [redactStrings] },
     );
     if (text === undefined) {
       failures.push({ file: rel, reason: res.diagnostics[0] ? msg(res.diagnostics[0]) : 'no declaration output' });

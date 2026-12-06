@@ -535,8 +535,16 @@ export type Reachable = {
 /**
  * For each test file, every repo-local file it reaches through imports, transitively (in or out of the
  * evidence dir; never node_modules). Keys and values are repo-relative posix.
+ * witnessPinned (default true): the suite's runner pins `lemmata/witness` to the judge's own module at run time
+ * (vitest suites), so that specifier is not followed. An angular suite has no such pin: there it is walked like any import.
  */
-export function reachableImports(root: string, testFiles: string[], tsconfig: string | null = null): Reachable {
+export function reachableImports(
+  root: string,
+  testFiles: string[],
+  tsconfig: string | null = null,
+  opts: { witnessPinned?: boolean } = {},
+): Reachable {
+  const witnessPinned = opts.witnessPinned ?? true;
   const options = loadOptions(root, tsconfig);
   const fold = (f: string): string => (process.platform === 'win32' ? f.toLowerCase() : f);
   type Edges = { scan: string[]; opaque: string[]; data: string[] };
@@ -552,6 +560,8 @@ export function reachableImports(root: string, testFiles: string[], tsconfig: st
       // unreadable: no imports
     }
     for (const imp of ts.preProcessFile(text, true, true).importedFiles) {
+      // Only the exact specifier is pinned to the judge's module at run time; subpaths and case variants still resolve in the repo.
+      if (witnessPinned && imp.fileName === 'lemmata/witness') continue;
       let target = resolveImport(imp.fileName, file, options, root);
       if (!target) continue;
       if (posix(target).split('/').includes('node_modules')) continue;

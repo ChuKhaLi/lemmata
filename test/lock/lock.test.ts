@@ -505,3 +505,33 @@ describe('evidence.permissions is locked', () => {
     }
   });
 });
+
+describe('approvedFindings', () => {
+  const entry = { file: 'src/store.ts', code: 'helper-registers-test', hash: 'a'.repeat(64), count: 1, text: 'globalThis.x = 1;' } as const;
+
+  it('approvedFindings round-trips; a malformed entry is rejected by readLock; absent means empty', async () => {
+    await writeLock(root, { ...(await computeLock(root, config)), approvedFindings: [entry] });
+    expect(JSON.parse(await readFile(join(root, '.lemmata/lock.json'), 'utf8')).approvedFindings).toEqual([entry]);
+    expect((await readLock(root))!.approvedFindings).toEqual([entry]);
+    // checkLock does not compare the baseline
+    expect(await checkLock(root, config)).toEqual([]);
+
+    await writeLock(root, { ...(await computeLock(root, config)), approvedFindings: [] });
+    expect(JSON.parse(await readFile(join(root, '.lemmata/lock.json'), 'utf8'))).not.toHaveProperty('approvedFindings');
+    expect((await readLock(root))!.approvedFindings ?? []).toEqual([]);
+
+    for (const bad of [
+      'x',
+      [{ ...entry, count: 0 }],
+      [{ ...entry, count: 1.5 }],
+      [{ ...entry, hash: 3 }],
+      [{ ...entry, code: 'not-a-code' }],
+      [{ file: entry.file, code: entry.code, hash: entry.hash, count: 1 }],
+      [{ ...entry, extra: true }],
+      [null],
+    ]) {
+      await put('.lemmata/lock.json', JSON.stringify({ version: 1, files: {}, approvedFindings: bad }));
+      await expect(readLock(root)).rejects.toThrow(/approvedFindings/);
+    }
+  });
+});

@@ -1,5 +1,7 @@
 import type { Color, RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
+import type { Cheat } from '../evidence/cheats.js';
+import { normalizeFindingText } from '../evidence/findings.js';
 import type { Level, RuleSet } from '../rules/schema.js';
 import { MAIN_SUITE } from '../suites.js';
 
@@ -35,6 +37,15 @@ export const esc = (s: string): string =>
     .replaceAll('<', '&lt;');
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** A cheat with its place: `cheat <code> at <file>:<line>`, plus ` — <line text>` when the scan kept it. */
+export const cheatLine = (c: Cheat): string => {
+  const text = c.text === undefined ? '' : normalizeFindingText(c.text);
+  return `cheat ${c.code} at ${c.file}:${c.line}${text === '' ? '' : ` — ${text}`}`;
+};
+
+/** Cheats in file then line order. */
+export const byPlace = (a: Cheat, b: Cheat): number => cmp(a.file, b.file) || a.line - b.line || cmp(a.code, b.code);
 
 function count(statuses: RuleStatus[]): Record<Color, number> {
   const c: Record<Color, number> = { red: 0, yellow: 0, green: 0 };
@@ -87,9 +98,11 @@ export function renderMarkdown(set: RuleSet, statuses: RuleStatus[], opts: { wit
     );
   }
   for (const s of sorted) {
-    if (s.color === 'green' || s.tests.length === 0) continue;
+    const cheats = s.cheats ?? [];
+    if (s.color === 'green' || (s.tests.length === 0 && cheats.length === 0)) continue;
     lines.push('', `### ${esc(s.rule.id)} — ${esc(s.rule.statement)}`, '');
     for (const t of s.tests) lines.push(`- ${esc(t.file)} — ${esc(t.name)} — ${t.status}`);
+    for (const l of new Set([...cheats].sort(byPlace).map(cheatLine))) lines.push(`- ${esc(l)}`);
     const survivors = s.mutation?.survivors;
     if (survivors && survivors.length > 0) {
       lines.push('', `Surviving mutants (${survivors.length}):`, '');

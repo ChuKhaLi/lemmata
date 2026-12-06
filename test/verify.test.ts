@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { vitestAdapter } from '../src/adapters/vitest.js';
-import type { LanguageAdapter, RunOpts } from '../src/adapters/types.js';
+import { AdapterError, type LanguageAdapter, type RunOpts } from '../src/adapters/types.js';
 import { mutationCacheFile } from '../src/evidence/mutationCache.js';
 import { lockAccept, reportPath, unguardedSuiteOf, verify, verifyRun } from '../src/verify.js';
 import { loadConfig } from '../src/config.js';
@@ -198,22 +198,13 @@ describe('verify wiring', () => {
 
   it('without suites a Symbol.for globalThis store in a reached module stays a cheat (no lock-pinned package name)', { timeout: 180_000 }, async () => {
     const dir = copyFixture('sample-app');
-    write(dir, 'src/store.ts', [
-      "const STORE = Symbol.for('sample-app.store');",
-      'const s: { n?: number } = ((globalThis as { [STORE]?: { n?: number } })[STORE] ??= {});',
-      'export const bump = (): number => (s.n = (s.n ?? 0) + 1);',
-    ]);
+    // the modules get their real content after the first lock, which would otherwise approve what it finds in them
+    write(dir, 'src/store.ts', ['export const bump = (): number => 1;']);
+    write(dir, 'src/counter.ts', ['export class Counter { bump(): number { return 1; } }']);
     write(dir, 'tests/lemmata/store.test.ts', [
       "import { it, expect } from 'vitest';",
       "import { bump } from '../../src/store';",
       "it('store [R-demo-002]', () => { expect(bump()).toBeGreaterThan(0); });",
-    ]);
-    // the exemption's own checks (writes through .constructor, to a `for` property, Symbol aliasing) do not run without suites
-    write(dir, 'src/counter.ts', [
-      'export class Counter { static count = 0; bump(): number { return ++(this.constructor as typeof Counter).count; } }',
-      'const o: { for?: number } = {};',
-      'o.for = 1;',
-      'export const S = Symbol;',
     ]);
     write(dir, 'tests/lemmata/counter.test.ts', [
       "import { it, expect } from 'vitest';",
@@ -222,6 +213,18 @@ describe('verify wiring', () => {
     ]);
     pinL2(dir);
     await lockAccept(dir);
+    write(dir, 'src/store.ts', [
+      "const STORE = Symbol.for('sample-app.store');",
+      'const s: { n?: number } = ((globalThis as { [STORE]?: { n?: number } })[STORE] ??= {});',
+      'export const bump = (): number => (s.n = (s.n ?? 0) + 1);',
+    ]);
+    // the exemption's own checks (writes through .constructor, to a `for` property, Symbol aliasing) do not run without suites
+    write(dir, 'src/counter.ts', [
+      'export class Counter { static count = 0; bump(): number { return ++(this.constructor as typeof Counter).count; } }',
+      'const o: { for?: number } = {};',
+      'o.for = 1;',
+      'export const S = Symbol;',
+    ]);
     await verify(dir);
     const r2 = rowOf(dir, 'demo', 'R-demo-002');
     expect(r2).toContain('🔴');
@@ -231,7 +234,8 @@ describe('verify wiring', () => {
 
   it('a reached module loading a builtin off the allowlist is a cheat until evidence.allowBuiltins lists it (locked)', { timeout: 180_000 }, async () => {
     const dir = copyFixture('sample-app');
-    write(dir, 'src/heap.ts', ["import { getHeapStatistics } from 'node:v8';", 'export const heap = (): number => getHeapStatistics().total_heap_size;']);
+    // the v8 import comes after the first lock, which would otherwise approve it
+    write(dir, 'src/heap.ts', ['export const heap = (): number => 1;']);
     write(dir, 'tests/lemmata/heap.test.ts', [
       "import { it, expect } from 'vitest';",
       "import { heap } from '../../src/heap';",
@@ -239,6 +243,7 @@ describe('verify wiring', () => {
     ]);
     pinL2(dir);
     await lockAccept(dir);
+    write(dir, 'src/heap.ts', ["import { getHeapStatistics } from 'node:v8';", 'export const heap = (): number => getHeapStatistics().total_heap_size;']);
     await verify(dir);
     expect(rowOf(dir, 'demo', 'R-demo-002')).toContain('cheat:helper-imports-test-runtime(Node builtin "v8"');
     write(dir, '.lemmata/config.yaml', ['evidence:', '  allowBuiltins: ["node:v8"]']);
@@ -416,11 +421,8 @@ describe('verify wiring', () => {
 
   it('a module outside the evidence dir that registers a test -> importing rule red', { timeout: 180_000 }, async () => {
     const dir = copyFixture('sample-app');
-    write(dir, 'test/utils/reg.ts', [
-      "import { it } from 'vitest';",
-      "it('[R-demo-002] fake', () => {});",
-      'export const registered = true;',
-    ]);
+    // the test registration comes after the first lock, which would otherwise approve it
+    write(dir, 'test/utils/reg.ts', ['export const registered = true;']);
     write(dir, 'tests/lemmata/uses-reg.test.ts', [
       "import { it, expect } from 'vitest';",
       "import { registered } from '../../test/utils/reg';",
@@ -428,6 +430,11 @@ describe('verify wiring', () => {
     ]);
     pinL2(dir);
     await lockAccept(dir);
+    write(dir, 'test/utils/reg.ts', [
+      "import { it } from 'vitest';",
+      "it('[R-demo-002] fake', () => {});",
+      'export const registered = true;',
+    ]);
     const r = await verify(dir);
     expect(r.exitCode).toBe(1);
     const r2 = rowOf(dir, 'demo', 'R-demo-002');
@@ -458,6 +465,102 @@ describe('verify wiring', () => {
     const r1 = rowOf(dir, 'demo', 'R-demo-001');
     expect(r1).toContain('L2 / L2');
     expect(r1).toContain('🟢');
+  });
+
+  it('an approved reached finding does not turn the rule red; the summary says "1 approved finding in reached modules"', { timeout: 180_000 }, async () => {
+    const dir = copyFixture('sample-app');
+    write(dir, 'src/store.ts', [
+      "const STORE = Symbol.for('sample-app.store');",
+      'const s: { n?: number } = ((globalThis as { [STORE]?: { n?: number } })[STORE] ??= {});',
+      'export const bump = (): number => (s.n = (s.n ?? 0) + 1);',
+    ]);
+    write(dir, 'tests/lemmata/store.test.ts', [
+      "import { it, expect } from 'vitest';",
+      "import { witness } from 'lemmata/witness';",
+      "import { bump } from '../../src/store';",
+      "it('store [R-demo-002]', () => { witness('R-demo-002'); expect(bump()).toBeGreaterThan(0); });",
+    ]);
+    pinL2(dir);
+    // the first lock records the finding as approved
+    expect((await lockAccept(dir)).summary).toContain('recorded as approved at first lock');
+    const r = await verify(dir);
+    expect(r.summary).toContain(`1 approved finding in reached modules${NL}`);
+    expect(r.summary).not.toMatch(/^ {2}cheat /m);
+    const r2 = rowOf(dir, 'demo', 'R-demo-002');
+    expect(r2).not.toContain('cheat:');
+    expect(r2).toContain('🟢');
+    expect(r.exitCode).toBe(0);
+  });
+
+  it('an it() added next to an approved one turns the rule red again', { timeout: 180_000 }, async () => {
+    const dir = copyFixture('sample-app');
+    const reg = ["import { it } from 'vitest';", "it('[R-demo-002] fake', () => {});", 'export const registered = true;'];
+    write(dir, 'test/utils/reg.ts', reg);
+    write(dir, 'tests/lemmata/uses-reg.test.ts', [
+      "import { it, expect } from 'vitest';",
+      "import { registered } from '../../test/utils/reg';",
+      "it('uses outside module [R-demo-002]', () => { expect(registered).toBe(true); });",
+    ]);
+    pinL2(dir);
+    await lockAccept(dir);
+    const before = await verify(dir);
+    expect(before.summary).toContain(`2 approved findings in reached modules${NL}`);
+    expect(rowOf(dir, 'demo', 'R-demo-002')).not.toContain('cheat:');
+    write(dir, 'test/utils/reg.ts', [...reg.slice(0, 2), "it('[R-demo-002] another', () => {});", reg[2]!]);
+    const after = await verify(dir);
+    expect(after.exitCode).toBe(1);
+    const r2 = rowOf(dir, 'demo', 'R-demo-002');
+    expect(r2).toContain('🔴');
+    expect(r2).toContain('cheat:helper-registers-test');
+    expect(after.summary).toContain(`2 approved findings in reached modules${NL}`);
+    expect(after.summary).toContain(`cheat helper-registers-test at test/utils/reg.ts:3 — it('[R-demo-002] another', () => {});${NL}`);
+    expect(after.summary).not.toContain("— it('[R-demo-002] fake'");
+  });
+
+  it('every cheat is listed in the summary as "cheat <code> at <file>:<line>" (plus " — <text>" when known)', { timeout: 180_000 }, async () => {
+    const dir = copyFixture('sample-app');
+    pinL2(dir);
+    // locked before the cheats exist: nothing is approved (the unlocked new files are lock violations too)
+    await lockAccept(dir);
+    write(dir, 'test/utils/reg.ts', ["import { it } from 'vitest';", "it('[R-demo-002] fake', () => {});", 'export const registered = true;']);
+    write(dir, 'tests/lemmata/helpers/cast.ts', ['export const asNum = (x: unknown): number => x as unknown as number;']);
+    write(dir, 'tests/lemmata/uses-reg.test.ts', [
+      "import { it, expect } from 'vitest';",
+      "import { registered } from '../../test/utils/reg';",
+      "import { asNum } from './helpers/cast';",
+      "it('uses outside module [R-demo-002]', () => { expect(registered).toBe(true); expect(asNum(1)).toBe(1); });",
+    ]);
+    const r = await verify(dir);
+    expect(r.exitCode).toBe(1);
+    expect(r.summary).toContain(`  cheat helper-imports-test-runtime at test/utils/reg.ts:1 — import { it } from 'vitest';${NL}`);
+    expect(r.summary).toContain(`  cheat helper-registers-test at test/utils/reg.ts:2 — it('[R-demo-002] fake', () => {});${NL}`);
+    expect(r.summary).toContain(`  cheat double-cast at tests/lemmata/helpers/cast.ts:1${NL}`);
+    expect(r.summary).not.toContain('approved finding');
+  });
+
+  it('a test runner problem still lists the static scan cheats', { timeout: 180_000 }, async () => {
+    const dir = copyFixture('sample-app');
+    write(dir, 'test/utils/reg.ts', ['export const registered = true;']);
+    write(dir, 'tests/lemmata/uses-reg.test.ts', [
+      "import { it, expect } from 'vitest';",
+      "import { registered } from '../../test/utils/reg';",
+      "it('uses outside module [R-demo-002]', () => { expect(registered).toBe(true); });",
+    ]);
+    pinL2(dir);
+    await lockAccept(dir);
+    write(dir, 'test/utils/reg.ts', ["import { it } from 'vitest';", "it('x', () => {});", 'export const registered = true;']);
+    // The runner fails the way vitest does when a registration it did not expect leaves a file without results.
+    const failing: LanguageAdapter = {
+      ...vitestAdapter,
+      runTests: async () => {
+        throw new AdapterError('vitest did not report results for: tests/lemmata/uses-reg.test.ts');
+      },
+    };
+    const { result: r, statuses } = await verifyRun(dir, failing, { mutation: false });
+    expect(statuses).toBeNull();
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('test runner problem');
+    expect(r.summary).toContain(`cheat helper-registers-test at test/utils/reg.ts:2 — it('x', () => {});${NL}`);
   });
 });
 
@@ -662,7 +765,7 @@ describe('verifyRun locked scopes', () => {
     expect(statuses?.get('R-money-001')).toMatchObject({ achieved: 'L3', color: 'green' });
   });
 
-  it("another spec's contract scoping this spec's rule has no effect", { timeout: 300_000 }, async () => {
+  it("another spec's contract scoping this spec's rule fails verify naming the key, scoring nothing", { timeout: 300_000 }, async () => {
     const dir = scopedFixture();
     writeFileSync(
       path.join(dir, '.lemmata/rules/other.rules.yaml'),
@@ -683,11 +786,12 @@ describe('verifyRun locked scopes', () => {
     );
     contract(dir, 'other', lines('  R-money-001:', '    - src/refund.ts#clampRefund'));
     await lockAccept(dir);
-    const { statuses } = await verifyRun(dir, spy);
-    const row = rowOf(dir, 'money', 'R-money-001');
-    expect(row).toContain('2/4 (0.50) · 1 file');
-    expect(row).not.toContain('scoped');
-    expect(statuses?.get('R-money-001')?.reasons).toContain('mutation-below-threshold:0.50');
+    let called = 0;
+    const { result, statuses } = await verifyRun(dir, { ...spy, runMutation: async () => (called++, []) });
+    expect(result.exitCode).toBe(2);
+    expect(statuses).toBeNull();
+    expect(called).toBe(0);
+    expect(result.summary).toMatch(/other\.contract\.yaml: scopes\.R-money-001: R-money-001 is not a rule of spec other/);
   });
 
   it('an invalid locked contract fails verify with the file and the problem', { timeout: 300_000 }, async () => {
@@ -1225,7 +1329,8 @@ describe('verifyRun across suites', () => {
     put('shop/worker/vitest.config.ts', 'export default {};' + NL);
     put('shop/worker/tsconfig.json', readFileSync(path.join(dir, 'tsconfig.json'), 'utf8'));
     put('shop/worker/src/x.ts', store('booking-worker.store'));
-    put('src/store.ts', store('booking-worker.store'));
+    // written plain here and given the store after the locks: a lock now approves the findings it sees
+    put('src/store.ts', 'export const bump = (): number => 1;' + NL);
     const testOf = (imports: string[]) =>
       [
         "import { it, expect } from 'vitest';",
@@ -1256,6 +1361,7 @@ describe('verifyRun across suites', () => {
     // the same key in a module outside the suite root is judged by the root package name (none here)
     put('shop/worker/lemmata/R-demo-003.test.ts', testOf(['../src/x', '../../../src/store']));
     await lockAccept(dir, { allowChanges: true });
+    put('src/store.ts', store('booking-worker.store'));
     const second = await verifyRun(dir, main.adapter, { mutation: false, adapters: { worker: web.adapter } });
     expect(second.statuses?.get('R-demo-003')?.reasons).toContainEqual(expect.stringMatching(/^cheat:/));
     // renaming the suite package is a lock violation and needs --allow-changes
@@ -1265,9 +1371,11 @@ describe('verifyRun across suites', () => {
     expect(acc.summary).toContain('shop/worker/package.json (name changed: booking-worker → renamed-worker)');
     // a vitest suite runs under the runtime import guard: no reminder, refused or approved
     expect(acc.summary).not.toContain('no runtime import guard');
-    // the refusal header names only what is listed: a package rename, no unguarded suite
+    // the refusal header names only what is listed: a package rename, no unguarded suite; the rename re-scopes the
+    // store key in shop/worker/src/x.ts, which is now a new finding in a reached module
     expect(acc.summary).not.toContain('without a runtime import guard');
-    expect(acc.summary).toContain('lemmata: refusing to lock a changed package name; read each');
+    expect(acc.summary).toContain('lemmata: refusing to lock a changed package name or new or changed findings in reached modules; read each');
+    expect(acc.summary).toContain('finding: shop/worker/src/x.ts:2 helper-registers-test — ');
     const approved = await lockAccept(dir, { allowChanges: true });
     expect(approved.exitCode).toBe(0);
     expect(approved.summary).toContain('shop/worker/package.json (name changed: booking-worker → renamed-worker)');
@@ -1418,5 +1526,28 @@ describe('verifyRun with a runner: vitest suite', () => {
     const of = unguardedSuiteOf(dir, await loadConfig(dir));
     expect(of('shop/worker/tests/lemmata/x.test.ts')).toBeNull();
     expect(of('tests/lemmata/main.test.ts')).toBeNull();
+  });
+});
+
+describe('judge witness', () => {
+  it('a repo whose lemmata/witness is a stub still records witnesses through the judge', { timeout: 180_000 }, async () => {
+    const dir = copyFixture('sample-app');
+    // R-demo-001 at target L2 is green in the plain fixture (see verifyRun above): its test calls witness().
+    const rules = path.join(dir, '.lemmata/rules/demo.rules.yaml');
+    writeFileSync(rules, readFileSync(rules, 'utf8').replace('    witness: null', '    target_level: L2' + NL + '    witness: null'));
+    // A stub lemmata whose witness records nothing, in a node_modules next to the evidence: the repo resolves
+    // lemmata/witness to it (Node and Vite walk up from the importer). The root node_modules stays the fixture's
+    // junction, so vitest and its dependencies remain under a node_modules dir the guard trusts.
+    const stub = path.join(dir, 'tests', 'node_modules', 'lemmata');
+    mkdirSync(stub, { recursive: true });
+    writeFileSync(path.join(stub, 'package.json'), JSON.stringify({ name: 'lemmata', version: '0.0.0', type: 'module', exports: { './witness': './witness.js' } }));
+    writeFileSync(path.join(stub, 'witness.js'), ['export function witness() {}', 'export function checkProperty() {}', ''].join(NL));
+    writeFileSync(
+      path.join(stub, 'witness.d.ts'),
+      ['export declare function witness(ruleId: string): void;', 'export declare function checkProperty(ruleId: string, ...rest: unknown[]): unknown;', ''].join(NL),
+    );
+    await lockAccept(dir);
+    const { statuses } = await verifyRun(dir, vitestAdapter, { mutation: false });
+    expect(statuses?.get('R-demo-001')?.color).toBe('green');
   });
 });

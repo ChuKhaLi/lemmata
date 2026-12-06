@@ -163,6 +163,9 @@ describe('contract scopes', () => {
   it('rejects a key that is not a rule id', () => {
     expect(ContractSchema.safeParse(withScope({ 'post-effects': ['src/x.ts#f'] })).success).toBe(false);
   });
+  it("leaves whether a key is the spec's own rule to verify (ids need not carry the spec prefix)", () => {
+    expect(ContractSchema.safeParse(withScope({ 'R-carried-over-007': ['src/x.ts#f'] })).success).toBe(true);
+  });
   it('rejects an entry without #', () => {
     expect(ContractSchema.safeParse(withScope({ [RID]: ['src/x.ts'] })).success).toBe(false);
   });

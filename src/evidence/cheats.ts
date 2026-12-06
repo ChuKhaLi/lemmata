@@ -7,6 +7,7 @@ import { builtinModules } from 'node:module';
 import { posix } from 'node:path';
 import ts from 'typescript';
 import { DEFAULT_ALLOWED_BUILTINS, isHardLoader, LOADER_MODULES, normalizeBuiltin } from './builtins.js';
+import { normalizeFindingText } from './findings.js';
 import { extractRuleIds } from './ruleIds.js';
 
 export { DEFAULT_ALLOWED_BUILTINS, normalizeBuiltin } from './builtins.js';
@@ -65,7 +66,12 @@ const WITNESS_EXPORTS = new Set(['witness', 'checkProperty']);
 const VI_LOADERS = new Set(['importActual', 'importMock', 'mock', 'doMock', 'unmock', 'doUnmock']);
 /** Reflect reads that take a property key: `Reflect.get(ctx, 'task')` is `ctx.task`. */
 const REFLECT_KEYED = new Set(['get', 'has', 'getOwnPropertyDescriptor', 'ownKeys']);
-export type Cheat = { file: string; line: number; code: CheatCode; ruleIds: string[]; detail?: string };
+/**
+ * `text`: the finding's first source line (whitespace collapsed), with ` …` when the flagged construct spans more
+ * lines. `span`: for such a multi-line construct, the normalized text of all its lines (start line to end line); the
+ * approval fingerprint covers it, so no line of an approved construct can change without re-approval.
+ */
+export type Cheat = { file: string; line: number; code: CheatCode; ruleIds: string[]; detail?: string; text?: string; span?: string };
 
 const TEST_ROOTS = new Set(['it', 'test', 'xit', 'xtest']);
 const SUITE_ROOTS = new Set(['describe', 'suite', 'xdescribe']);
@@ -1834,14 +1840,25 @@ export type ReachedScanOptions = {
 export function scanReachedModule(path: string, source: string, opts: ReachedScanOptions = {}): Cheat[] {
   const cheats: Cheat[] = [];
   const sf = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kindOf(path));
-  const add = (n: ts.Node, code: CheatCode, detail?: string) =>
+  // Line text comes from TypeScript's own line table (which also breaks at U+2028/U+2029), so the text always
+  // belongs to the line number reported; a separate split would drift on those separators.
+  const lineStarts = sf.getLineStarts();
+  const textAt = (line: number): string =>
+    normalizeFindingText(sf.text.slice(lineStarts[line - 1] ?? sf.text.length, lineStarts[line] ?? sf.text.length));
+  const add = (n: ts.Node, code: CheatCode, detail?: string) => {
+    const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+    const endLine = sf.getLineAndCharacterOfPosition(n.getEnd()).line + 1;
+    const multi = endLine > line;
     cheats.push({
       file: path,
-      line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+      line,
       code,
       ruleIds: [],
       ...(detail === undefined ? {} : { detail }),
+      text: multi ? `${textAt(line)} …` : textAt(line),
+      ...(multi ? { span: normalizeFindingText(sf.text.slice(lineStarts[line - 1]!, lineStarts[endLine] ?? sf.text.length)) } : {}),
     });
+  };
   const allowed = new Set([...DEFAULT_ALLOWED_BUILTINS, ...(opts.allowBuiltins ?? []).map(normalizeBuiltin)]);
   // A test-runtime import, a loader module (no detail, as before), or a builtin off the allowlist (named).
   const checkSpecifier = (n: ts.Node, spec: string, typeOnly = false): void => {
@@ -1857,7 +1874,7 @@ export function scanReachedModule(path: string, source: string, opts: ReachedSca
   // forged witness call can show the evidence file as its caller. One cheat per line that carries it.
   const mapLines = new Set<number>();
   for (const m of source.matchAll(SOURCE_MAP_COMMENT)) mapLines.add(sf.getLineAndCharacterOfPosition(m.index).line + 1);
-  for (const line of [...mapLines].sort((a, b) => a - b)) cheats.push({ file: path, line, code: 'source-map-comment', ruleIds: [] });
+  for (const line of [...mapLines].sort((a, b) => a - b)) cheats.push({ file: path, line, code: 'source-map-comment', ruleIds: [], text: textAt(line) });
   const isGlobalAlias = globalAliases(sf);
   const symbolKeys = symbolForKeys(sf, opts.packageName);
   // The checks that guard the Symbol.for exemption (Symbol patching, `for` / .constructor writes) run only when

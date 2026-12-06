@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { guardModuleUrl, guardSettings } from '../../src/adapters/guardSettings.js';
+import { guardModuleUrl, guardSettings, judgeInsideRepo, witnessModulePath } from '../../src/adapters/guardSettings.js';
 
 const checkout = path.resolve(__dirname, '../..');
 const made: string[] = [];
@@ -146,5 +146,27 @@ describe('guardSettings', () => {
   it('guardModuleUrl points at the guard module next to the running one', () => {
     const p = fileURLToPath(guardModuleUrl());
     expect(path.relative(checkout, p).split(path.sep).join('/')).toBe('src/runtime/guard.ts');
+  });
+
+  it('witnessModulePath is the witness runtime next to the running one, and the settings carry it', async () => {
+    expect(path.relative(checkout, witnessModulePath()).split(path.sep).join('/')).toBe('src/runtime/witness.ts');
+    expect((await guardSettings(temp(), { logFile: null })).witness).toBe(witnessModulePath());
+  });
+});
+
+describe('judgeInsideRepo', () => {
+  const root = path.resolve('/work/app');
+  it('is true for a judge under the repo root', () => {
+    expect(judgeInsideRepo(root, path.join(root, 'dist', 'runtime', 'witness.js'))).toBe(true);
+  });
+  it("is false for the repo's installed lemmata under node_modules", () => {
+    expect(judgeInsideRepo(root, path.join(root, 'node_modules', 'lemmata', 'dist', 'runtime', 'witness.js'))).toBe(false);
+  });
+  it('is false for a judge outside the root, even one whose path starts with the root', () => {
+    expect(judgeInsideRepo(root, path.resolve('/work/judge/dist/runtime/witness.js'))).toBe(false);
+    expect(judgeInsideRepo(root, path.resolve('/work/app-judge/dist/runtime/witness.js'))).toBe(false);
+  });
+  it.runIf(process.platform === 'win32')('folds case on Windows', () => {
+    expect(judgeInsideRepo(root, path.join(root.toUpperCase(), 'dist', 'runtime', 'witness.js'))).toBe(true);
   });
 });

@@ -24,6 +24,11 @@ export type GuardSettings = {
    * the host can tell "no refusals" from "the guard never ran"; null = no start line
    */
   runKey: string | null;
+  /**
+   * Absolute path of the judge's (running CLI's) witness runtime: `lemmata/witness` always resolves to it, whatever
+   * the repo would resolve, and it may be loaded though it lies outside allowDirs
+   */
+  witness: string;
   /** defaults to process.platform; tests pass 'win32' / 'linux' */
   platform?: NodeJS.Platform;
 };
@@ -124,6 +129,8 @@ export function checkId(id: string, s: GuardSettings): GuardWhy | null {
   // 4: absolute, inside an allowed dir, no 8.3 short name (Windows) below that dir; never resolved against the cwd.
   // An allowed dir may itself sit under a short name (an 8.3 TEMP prefix such as C:/Users/RUNNER~1/...).
   if (!p.isAbsolute(file)) return 'outside';
+  // the judge's witness runtime, exactly that file (the resolveId hook maps lemmata/witness to it)
+  if (fold(p.resolve(file), s) === fold(p.resolve(s.witness), s)) return null;
   const win = (s.platform ?? process.platform) === 'win32';
   const below = (d: string): boolean => {
     if (!inside(file, d, s)) return false;
@@ -231,6 +238,10 @@ export function lemmataGuard(s: GuardSettings): {
       order: 'pre',
       async handler(this: ResolveCtx, source: string, importer: string | undefined, options: Record<string, unknown>) {
         start();
+        // The judge's witness, never the repo's resolution (which may be a stub, or the repo's own build when the
+        // repo is lemmata). Subpaths are not aliased: they resolve and are checked as any import (the static scan
+        // refuses them in evidence).
+        if (source === 'lemmata/witness') return { id: s.witness };
         const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
         if (!resolved) return null;
         const why = checkImport(resolved.id, importer, s);

@@ -23,6 +23,8 @@ export type RuleStatus = {
   tests: TestOutcome[];
   property: { numRuns: number; numSkips: number } | null;
   mutation: MutationScore | null;
+  /** The cheats that turned the rule red (paths normalized), for the report's per-rule detail; absent when none. */
+  cheats?: Cheat[];
 };
 
 export type GradeInput = {
@@ -150,6 +152,15 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
     else if (config.blockOn.includes(rule.criticality)) color = 'red';
     else color = 'yellow';
 
-    return { rule, achieved, color, reasons: [...new Set(reasons)], tests, property, mutation };
+    return {
+      rule,
+      achieved,
+      color,
+      reasons: [...new Set(reasons)],
+      tests,
+      property,
+      mutation,
+      ...(ruleCheats.length > 0 ? { cheats: ruleCheats } : {}),
+    };
   });
 }

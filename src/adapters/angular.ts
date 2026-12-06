@@ -112,7 +112,7 @@ async function runOnce(
   try {
     const runKey = 'lemmata_' + randomBytes(12).toString('hex');
     const reportFile = path.join(tmp, 'report.json');
-    writeFileSync(setupPath, setupFileSource(runKey, { sink: setupPath, evidence: files.map((f) => path.resolve(root, f)), runtime: runtimeFiles(root), fcIdentity: false, rawFrames: false, allowBuiltins: opts?.allowBuiltins ?? [], host: 'node' }));
+    writeFileSync(setupPath, setupFileSource(runKey, { sink: setupPath, evidence: files.map((f) => path.resolve(root, f)), runtime: runtimeFiles(), fcIdentity: false, rawFrames: false, allowBuiltins: opts?.allowBuiltins ?? [], host: 'node' }));
     const abs = files.map((f) => path.resolve(root, f));
     const posixRel = (p: string): string => path.relative(root, path.resolve(root, p)).split(path.sep).join('/');
     // The angular compiler refuses evidence outside the compilation: extend the suite tsconfig with the files.

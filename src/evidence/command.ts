@@ -16,7 +16,7 @@ import type { PlanDoc, SpecAdapter } from '../specs/types.js';
 import { MAIN_SUITE, evidenceDraftsName, evidenceReviewName, listSuites, suiteOfRule, type Suite } from '../suites.js';
 import type { CliResult } from '../verify.js';
 import { contractFile, loadContract, saveContract, withLockedScopes, type Contract } from './contract.js';
-import { exportedDeclarations } from './declarations.js';
+import { exportedDeclarations, importedModules } from './declarations.js';
 import { ruleIdsInSource } from './ruleIds.js';
 import { removeStaleTrialFiles, trialDidRun, trialSections, trialSummary, type TrialRunner } from './trial.js';
 import { proposeScope, scopedCounts, staleScopeEntries, survivorInScope, type FunctionCounts, type ScopeProposalResult } from './scope.js';
@@ -26,6 +26,8 @@ import { findWiring, type WiringFile } from './wiring.js';
 import { isTestSetupPath, nextMutantsFileName, writeEvidence, type EvidenceDraft, type EvidenceInput, type TrialReport } from './writer.js';
 
 const MAX_HARNESSES = 20;
+/** At most this many modules imported by the declared files are added to the writer's declarations. */
+const MAX_IMPORTED = 30;
 /** survivors mode: at most this many survivors per writer call */
 const SURVIVOR_BATCH = 40;
 
@@ -183,6 +185,9 @@ function survivorSections(specId: string, draft: EvidenceDraft, runs: SurvivorRu
   return out;
 }
 
+/** Modules imported by the declared files: sent to the writer, or left out by MAX_IMPORTED. */
+type Imported = { added: string[]; capped: string[] };
+
 function renderReview(
   specId: string,
   rules: Rule[],
@@ -197,6 +202,7 @@ function renderReview(
   refused: { path: string; reason: string }[] = [],
   survivors: SurvivorRun[] | null = null,
   proposals: ScopeProposal[] = [],
+  imported: Imported = { added: [], capped: [] },
 ): string {
   const proposed = draft.contract.entries.filter((e) => e.origin === 'proposed');
   const problems = [
@@ -237,6 +243,8 @@ function renderReview(
   }
   section('Testing guides sent to the writer', guides.map((g) => `- ${g.path}${g.truncated ? ' (truncated)' : ''}`));
   section('Wiring files sent to the writer', wiring.map((w) => `- ${w.path}${w.truncated ? ' (truncated)' : ''}`));
+  section('Imported modules added to the declarations', imported.added.map((p) => `- ${p}`));
+  section(`Imported modules not sent (limit of ${MAX_IMPORTED})`, imported.capped.map((p) => `- ${p}`));
   return out.join(NL);
 }
 
@@ -379,14 +387,17 @@ async function specDeclarations(
   specPlans: PlanDoc[],
   lockedContract: Contract | null,
   harnesses: string[],
-): Promise<{ declarations: Map<string, string>; failures: { file: string; reason: string }[]; helpers: Map<string, string> }> {
+): Promise<{ declarations: Map<string, string>; failures: { file: string; reason: string }[]; helpers: Map<string, string>; imported: Imported }> {
   const wanted = new Set<string>();
   for (const p of specPlans) for (const l of p.lines) for (const m of l.matchAll(/\b[\w./-]+\.ts\b/g)) wanted.add(m[0]);
   for (const e of lockedContract?.entries ?? []) wanted.add(e.module);
   for (const h of harnesses) wanted.add(h);
   // A package-root suite's code is typed by its own tsconfig; main and angular suites keep the repo's tsconfig.json.
   const tsconfig = suite.root !== null ? suite.tsconfig : null;
-  const { declarations, failures } = exportedDeclarations(root, [...wanted].sort(), tsconfig);
+  // Types the declared files import (Config, RuleSet, ...): without them the writer cannot build the inputs. One hop, capped.
+  const reach = importedModules(root, [...wanted].sort(), tsconfig, [suite.evidenceDir]);
+  const imported: Imported = { added: reach.slice(0, MAX_IMPORTED), capped: reach.slice(MAX_IMPORTED) };
+  const { declarations, failures } = exportedDeclarations(root, [...wanted, ...imported.added].sort(), tsconfig);
 
   const helpers = new Map<string, string>();
   const helperDir = path.join(root, ...suite.evidenceDir.split('/'), specId, 'helpers');
@@ -400,7 +411,7 @@ async function specDeclarations(
       if (text !== undefined) helpers.set(`helpers/${n}`, text);
     }
   }
-  return { declarations, failures, helpers };
+  return { declarations, failures, helpers, imported };
 }
 
 export async function runEvidence(
@@ -600,7 +611,7 @@ export async function runEvidence(
       try {
         const specPlans = plans.filter((p) => planSpecId(p) === specId);
         const lockedContract = await loadContract(root, specId, 'locked');
-        const { declarations, failures, helpers } = await specDeclarations(root, suite, specId, specPlans, lockedContract, harnesses);
+        const { declarations, failures, helpers, imported } = await specDeclarations(root, suite, specId, specPlans, lockedContract, harnesses);
         const base: Omit<EvidenceInput, 'rules'> = {
           root,
           specId,
@@ -664,7 +675,7 @@ export async function runEvidence(
           }
           await saveContract(root, withOtherSuites(withLockedScopes(draft.contract, lockedContract), prior, otherIds), 'draft');
           const cost = deps.meter ? deps.meter.spentUsd - before : null;
-          await writeFile(reviewFile, renderReview(specId, rules, draft, failures, cost, trialOff, wiring, wiringMissing, guides, guidesMissing, refused, runs, proposals), 'utf8');
+          await writeFile(reviewFile, renderReview(specId, rules, draft, failures, cost, trialOff, wiring, wiringMissing, guides, guidesMissing, refused, runs, proposals, imported), 'utf8');
         } catch (e) {
           // Half-written drafts must not reach lock --accept: drop this suite's evidence drafts for the spec,
           // keeping only the contract entries and scopes another suite's run drafted.

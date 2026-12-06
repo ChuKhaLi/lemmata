@@ -1,8 +1,7 @@
-import { existsSync, realpathSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
+import { witnessModulePath } from './guardSettings.js';
 import type { WitnessRecord } from '../runtime/witness.js';
 
 export type WitnessWhy = 'caller' | 'tampered' | 'outside-test' | 'sink-replaced';
@@ -103,32 +102,14 @@ export function pathSpellings(p: string): string[] {
 }
 
 /**
- * Absolute paths of `dist/runtime/witness.js` for both trusted copies: the one the repo resolves
- * (`lemmata/witness` from `root`) and the running one next to this module (`.ts` sibling when running from
- * `src`), plus the repo's own `node_modules/lemmata/…` spelling of the first. Each in spelled and real-path form,
- * deduplicated.
+ * The one trusted witness runtime: the running CLI's (`witnessModulePath`), which evidence always loads for
+ * `lemmata/witness`. In spelled and real-path form, deduplicated. The copy the checked repo resolves is never
+ * trusted: it may be a stub, or the code under test.
  */
-export function runtimeFiles(root: string): string[] {
-  const spelled: string[] = [];
-  try {
-    const resolved = createRequire(path.join(root, 'package.json')).resolve('lemmata/witness');
-    spelled.push(resolved);
-    // createRequire resolves symlinks, so also list the path as the repo spells it (node_modules/lemmata/...): the
-    // package dir is the nearest ancestor of the resolved file with a package.json.
-    let dir = path.dirname(resolved);
-    while (!existsSync(path.join(dir, 'package.json')) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-    const viaRepo = path.join(root, 'node_modules', 'lemmata', path.relative(dir, resolved));
-    if (existsSync(viaRepo)) spelled.push(viaRepo);
-  } catch {
-    // not installed in the repo
-  }
-  const here = fileURLToPath(import.meta.url);
-  const ext = path.extname(here) === '.ts' ? '.ts' : '.js';
-  spelled.push(path.resolve(path.dirname(here), '..', 'runtime', `witness${ext}`));
-  const fold = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+export function runtimeFiles(): string[] {
+  const p = witnessModulePath();
+  const fold = (x: string): string => (process.platform === 'win32' ? x.toLowerCase() : x);
   const out = new Map<string, string>();
-  for (const p of spelled) {
-    for (const v of [p, real(p)]) if (v && !out.has(fold(v))) out.set(fold(v), v);
-  }
+  for (const v of [p, real(p)]) if (v && !out.has(fold(v))) out.set(fold(v), v);
   return [...out.values()];
 }

@@ -530,6 +530,43 @@ describe('acceptDrafts', () => {
     });
   });
 
+  it('keepDrafts re-locks a changed config while another spec has drafts pending, and leaves the drafts alone', async () => {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1, { pinned: { max: 36 } })] });
+    expect((await lockAccept(root)).exitCode).toBe(0);
+    writeFileSync(join(root, '.lemmata/config.yaml'), 'costCeilingUsd: 9\n');
+    putDraft([rule(1, { pinned: { max: 99 } })]);
+    const refused = await acceptDrafts(root, { allowChanges: false, keepDrafts: true });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain('.lemmata/config.yaml');
+    const r = await acceptDrafts(root, { allowChanges: true, keepDrafts: true });
+    expect(r.exitCode).toBe(0);
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+    expect(lockedYaml()).toContain('max: 36');
+    expect((await acceptDrafts(root, { allowChanges: false, keepDrafts: true })).exitCode).toBe(0);
+  });
+
+  it('accepting an L3 rule in a repo without fast-check warns before any evidence is drafted', async () => {
+    putDraft([rule(1, { criticality: 'money', target_level: 'L3' })]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain('⚠ 1 rule(s) target L3 (R-cover-cap-001)');
+    expect(r.summary).toContain('fast-check');
+  });
+
+  it('accepting only L2 rules says nothing about fast-check', async () => {
+    putDraft([rule(1)]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).not.toContain('fast-check');
+  });
+
+  it('keepDrafts with a spec filter is a usage error', async () => {
+    putDraft([rule(1)]);
+    const r = await acceptDrafts(root, { allowChanges: false, keepDrafts: true, spec: 'cover-cap' });
+    expect(r.exitCode).toBe(2);
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+  });
+
   it('pinned filled -> rules written, drafts deleted, lock.json written', async () => {
     putDraft([rule(1, { pinned: { 'fail fast': 200 } })]);
     const r = await acceptDrafts(root, { allowChanges: false });
@@ -666,6 +703,41 @@ describe('acceptDrafts', () => {
     expect(a.summary).toMatch(/^Locked \d+ files\.\n$/);
     expect(a.summary).toBe((await lockAccept(root)).summary);
   });
+
+  // With no drafts, an edit to any locked file must still need approval: otherwise an agent can loosen
+  // config (mutationThreshold, evidence.permissions), evidence or protected setup and bless it with lock --accept.
+  describe('no drafts, locked files edited since the lock', () => {
+    const EVIDENCE = 'tests/lemmata/cover-cap/R-cover-cap-001.test.ts';
+    async function lockedRepo() {
+      await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1)] });
+      mkdirSync(join(root, 'tests/lemmata/cover-cap'), { recursive: true });
+      writeFileSync(join(root, EVIDENCE), "it('caps [R-cover-cap-001]', () => {});\n");
+      writeFileSync(join(root, 'vitest.config.ts'), 'export default {};\n');
+      expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    }
+    it.each([
+      ['.lemmata/config.yaml', 'mutationThreshold: 0.1\n'],
+      [EVIDENCE, "it('caps [R-cover-cap-001]', () => { /* weakened */ });\n"],
+      ['vitest.config.ts', 'export default { test: { passWithNoTests: true } };\n'],
+    ])('an edited %s needs --allow-changes', async (file, text) => {
+      await lockedRepo();
+      writeFileSync(join(root, file), text);
+      const lockBefore = read('.lemmata/lock.json');
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(file);
+      expect(r.summary).toContain('--allow-changes');
+      expect(r.summary).toContain('other locked files (config, evidence or protected setup) changed since the lock');
+      expect(r.summary).not.toContain('edited by hand');
+      expect(read('.lemmata/lock.json')).toBe(lockBefore);
+      expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+      expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    });
+    it('an unchanged repo re-locks without the flag', async () => {
+      await lockedRepo();
+      expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    });
+  });
 });
 
 describe('acceptDrafts: evidence and contracts', () => {
@@ -791,6 +863,36 @@ describe('covers', () => {
     await acceptDrafts(evRoot, { allowChanges: false });
     draftEvidence();
     expect((await acceptDrafts(evRoot, { allowChanges: false })).exitCode).toBe(0);
+  }, T);
+
+  it('promoting evidence that reaches a new flagged module is refused without the flag and lock.json is unchanged', async () => {
+    await lockRules();
+    put('src/flag.ts', [
+      "const STORE = Symbol.for('ev-repo.store');",
+      'const s: { n?: number } = ((globalThis as { [STORE]?: { n?: number } })[STORE] ??= {});',
+      'export const bump = (): number => (s.n = (s.n ?? 0) + 1);',
+      '',
+    ].join('\n'));
+    const reaching = TEST_001.replace(
+      "import { pickCovers } from '../../../src/covers.js';",
+      "import { pickCovers } from '../../../src/covers.js';\nimport { bump } from '../../../src/flag.js';",
+    ).replace('expect(pickCovers(clips)).toHaveLength(36);', 'expect(pickCovers(clips)).toHaveLength(36);\n    expect(bump()).toBeGreaterThan(0);');
+    expect(reaching).toContain('src/flag.js');
+    draftEvidence(reaching);
+    const lockBefore = evRead('.lemmata/lock.json');
+    const refused = await acceptDrafts(evRoot, { allowChanges: false });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain('new or changed findings in reached modules');
+    expect(refused.summary).toMatch(/finding: src\/flag\.ts:2 helper-registers-test — .*globalThis/);
+    expect(evRead('.lemmata/lock.json')).toBe(lockBefore);
+    expect(existsSync(join(evRoot, 'tests/lemmata/cover-cap/R-cover-cap-001.test.ts'))).toBe(false);
+    expect(existsSync(join(evRoot, '.lemmata/drafts'))).toBe(true);
+    const ok = await acceptDrafts(evRoot, { allowChanges: true });
+    expect(ok.exitCode).toBe(0);
+    expect(ok.summary).toMatch(/Changes approved:[\s\S]*finding: src\/flag\.ts:2 helper-registers-test/);
+    expect(JSON.parse(evRead('.lemmata/lock.json')).approvedFindings).toEqual([
+      expect.objectContaining({ file: 'src/flag.ts', code: 'helper-registers-test', count: 1 }),
+    ]);
   }, T);
 
   it('refuses a changed or dropped contract signature without --allow-changes', async () => {
@@ -1395,4 +1497,104 @@ describe('covers', () => {
       expect(r.summary).toContain('is under the evidence dir test/web/lemmata');
     }, T);
   });
+});
+
+// A reached module (outside the evidence dir) that trips helper-registers-test: the store setup of verify.test.ts.
+describe('lockAccept: approved findings in reached modules', () => {
+  const T = 120_000;
+  const STORE_LINE = 'const s: { n?: number } = ((globalThis as { [STORE]?: { n?: number } })[STORE] ??= {});';
+  let dir: string;
+  beforeEach(() => {
+    const fixture = join(__dirname, '../fixtures/sample-app');
+    dir = mkdtempSync(join(tmpdir(), 'lemmata-findings-'));
+    for (const f of ['package.json', 'tsconfig.json', 'vitest.config.ts', 'src', 'tests', '.lemmata']) {
+      cpSync(join(fixture, f), join(dir, f), { recursive: true, filter: skipTempFiles });
+    }
+    symlinkSync(join(fixture, 'node_modules'), join(dir, 'node_modules'), 'junction');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel: string, lines: string[]) => {
+    mkdirSync(join(dir, rel, '..'), { recursive: true });
+    writeFileSync(join(dir, rel), lines.join('\n') + '\n');
+  };
+  const store = (lines: string[] = [STORE_LINE]) => {
+    write('src/store.ts', ["const STORE = Symbol.for('sample-app.store');", ...lines, 'export const bump = (): number => (s.n = (s.n ?? 0) + 1);']);
+    write('tests/lemmata/store.test.ts', [
+      "import { it, expect } from 'vitest';",
+      "import { bump } from '../../src/store';",
+      "it('store [R-demo-002]', () => { expect(bump()).toBeGreaterThan(0); });",
+    ]);
+  };
+  const lockText = () => readFileSync(join(dir, '.lemmata/lock.json'), 'utf8');
+  const baseline = () => (JSON.parse(lockText()) as { approvedFindings?: { file: string; code: string; count: number; text: string }[] }).approvedFindings;
+
+  it('first lock records the finding and lists it under "recorded as approved at first lock — read each:"', async () => {
+    store();
+    const r = await lockAccept(dir);
+    expect(r.exitCode).toBe(0);
+    const b = baseline();
+    expect(b).toEqual([expect.objectContaining({ file: 'src/store.ts', code: 'helper-registers-test', count: 1 })]);
+    expect(b![0]!.text).toContain('globalThis');
+    expect(r.summary).toContain(`recorded as approved at first lock — read each:\n  finding: src/store.ts:2 helper-registers-test — ${b![0]!.text}\n`);
+    expect(r.summary).not.toContain('Changes approved:');
+  }, T);
+
+  it('a new finding after the first lock needs --allow-changes and is listed as "finding: <file>:<line> <code> — <text>"', async () => {
+    expect((await lockAccept(dir)).exitCode).toBe(0);
+    expect(baseline()).toBeUndefined();
+    store();
+    const before = lockText();
+    const refused = await lockAccept(dir);
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain('refusing to lock new or changed findings in reached modules; read each, then re-run with --allow-changes:');
+    expect(refused.summary).toMatch(/\n {2}finding: src\/store\.ts:2 helper-registers-test — .*globalThis/);
+    expect(refused.summary).not.toContain('first lock');
+    expect(lockText()).toBe(before);
+    // the caller's approved paths never exempt a finding
+    expect((await lockAccept(dir, { approved: new Set(['src/store.ts', 'tests/lemmata/store.test.ts']) })).exitCode).toBe(2);
+    const ok = await lockAccept(dir, { allowChanges: true });
+    expect(ok.exitCode).toBe(0);
+    expect(ok.summary).toMatch(/Changes approved:\n {2}finding: src\/store\.ts:2 helper-registers-test — /);
+    expect(baseline()).toEqual([expect.objectContaining({ file: 'src/store.ts', code: 'helper-registers-test', count: 1 })]);
+    expect((await lockAccept(dir)).exitCode).toBe(0);
+  }, T);
+
+  it('a finding whose line changed is new; one that moved is not', async () => {
+    store();
+    expect((await lockAccept(dir)).exitCode).toBe(0);
+    const recorded = baseline();
+    store(['// moved down a line', STORE_LINE]);
+    const moved = await lockAccept(dir);
+    expect(moved.exitCode).toBe(0);
+    expect(baseline()).toEqual(recorded);
+    store([STORE_LINE.replace('{ n?: number } =', '{ n?: number; m?: number } =')]);
+    const changed = await lockAccept(dir);
+    expect(changed.exitCode).toBe(2);
+    expect(changed.summary).toMatch(/finding: src\/store\.ts:2 helper-registers-test — .*m\?: number/);
+    expect((await lockAccept(dir, { allowChanges: true })).exitCode).toBe(0);
+    expect(baseline()).toHaveLength(1);
+    expect(baseline()![0]!.text).toContain('m?: number');
+  }, T);
+
+  it('a removed finding is dropped from the baseline without the flag', async () => {
+    store();
+    expect((await lockAccept(dir)).exitCode).toBe(0);
+    expect(baseline()).toHaveLength(1);
+    rmSync(join(dir, 'tests/lemmata/store.test.ts'));
+    const r = await lockAccept(dir);
+    expect(r.exitCode).toBe(0);
+    expect(baseline()).toBeUndefined();
+  }, T);
+
+  it('a lock.json without approvedFindings is not a first lock: the finding needs --allow-changes', async () => {
+    store();
+    expect((await lockAccept(dir)).exitCode).toBe(0);
+    const lock = JSON.parse(lockText()) as Record<string, unknown>;
+    delete lock.approvedFindings;
+    writeFileSync(join(dir, '.lemmata/lock.json'), JSON.stringify(lock, null, 2) + '\n');
+    const r = await lockAccept(dir);
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('new or changed findings in reached modules');
+    expect(r.summary).toContain('finding: src/store.ts:2 helper-registers-test');
+  }, T);
 });

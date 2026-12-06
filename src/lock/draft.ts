@@ -1,4 +1,5 @@
 import { access, mkdir, readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadConfig, type Config } from '../config.js';
@@ -42,6 +43,21 @@ async function tamperedSinceLock(root: string, everything?: { creating: Set<stri
   return found.filter((v) => v.path.startsWith('.lemmata/rules/') || v.path.startsWith('.lemmata/contracts/') || v.path === '.lemmata/config.yaml');
 }
 const shownViolation = (v: LockViolation): string => `${v.path} (${v.change})`;
+
+/**
+ * L3 evidence needs a fast-check property test; without fast-check in the repo the drafter skips every L3 rule after
+ * the model calls are paid for. Says so at accept time, for main-suite rules (other suites resolve from their own root).
+ */
+function fastCheckWarning(root: string, rules: readonly Rule[]): string | null {
+  const ids = rules.filter((r) => r.target_level === 'L3' && r.suite === undefined).map((r) => r.id);
+  if (ids.length === 0) return null;
+  try {
+    createRequire(join(root, 'package.json')).resolve('fast-check');
+    return null;
+  } catch {
+    return `⚠ ${ids.length} rule(s) target L3 (${ids.join(', ')}), which needs fast-check property tests, but fast-check is not installed: add it (e.g. pnpm add -D fast-check) before \`lemmata evidence\`.`;
+  }
+}
 
 const CHANGE_FIELDS = ['statement', 'criticality', 'target_level', 'pinned', 'kind', 'witness', 'suite'] as const;
 type ChangeField = (typeof CHANGE_FIELDS)[number];
@@ -378,8 +394,24 @@ async function draftRuleFiles(root: string, specId: string): Promise<string[]> {
   return found;
 }
 
-/** With `spec` (a specId), only that spec's drafts are promoted; other specs' drafts stay in .lemmata/drafts/. */
-export async function acceptDrafts(root: string, opts: { allowChanges: boolean; spec?: string }): Promise<CliResult> {
+/**
+ * Re-lock with no draft to promote. Like a promotion, every locked file counts: an edit to config
+ * (mutationThreshold, evidence.permissions), evidence or protected setup since the lock needs --allow-changes,
+ * or an agent could loosen it and bless the edit with a bare `lock --accept`.
+ */
+function relockOnly(root: string, allowChanges: boolean): Promise<CliResult> {
+  return lockAccept(root, { allowChanges, strict: true });
+}
+
+/**
+ * Promote reviewed drafts and re-lock. spec: only that spec's drafts; other specs' drafts stay in .lemmata/drafts/.
+ * keepDrafts: promote none and only re-lock what is already locked (e.g. an edited config) while drafts stay pending.
+ */
+export async function acceptDrafts(root: string, opts: { allowChanges: boolean; spec?: string; keepDrafts?: boolean }): Promise<CliResult> {
+  if (opts.keepDrafts) {
+    if (opts.spec !== undefined) return fail('lemmata: --keep-drafts promotes no drafts, so it cannot be combined with --spec');
+    return relockOnly(root, opts.allowChanges);
+  }
   let drafts: RuleSet[];
   let locked: RuleSet[];
   let evidence: EvidenceFile[];
@@ -410,7 +442,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
       return fail(`lemmata: no drafts for spec "${only}" in .lemmata/drafts/ (give the specId written inside the draft, not a file name or path)`);
     }
   }
-  if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0) return lockAccept(root, { allowChanges: opts.allowChanges });
+  if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0) return relockOnly(root, opts.allowChanges);
 
   // a rule of a suite that is not configured could never be run or graded: never approvable
   const known = suites.map((s) => s.name);
@@ -644,5 +676,6 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   const approved =
     approvedLines.length > 0 ? `Changes approved:${NL}${approvedLines.map((c) => `  ${c}${NL}`).join('')}` : '';
   const noted = contractNotes.map((n) => `${n}${NL}`).join('');
-  return { exitCode: 0, summary: accepted + approved + noted + locked2.summary };
+  const l3 = fastCheckWarning(root, drafts.flatMap((d) => d.rules));
+  return { exitCode: 0, summary: accepted + approved + noted + (l3 ? l3 + NL : '') + locked2.summary };
 }

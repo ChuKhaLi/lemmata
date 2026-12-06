@@ -46,7 +46,12 @@ lemmata lock --accept         # lock the evidence you reviewed
 lemmata verify                # run the evidence and print each rule's level
 ```
 
-Changing or removing an already-locked rule, or changing locked evidence, needs `lock --accept --allow-changes`.
+Changing or removing an already-locked rule, or changing locked evidence, needs `lock --accept --allow-changes`. So does
+re-locking after any other locked file changed since the last lock, `.lemmata/config.yaml` and protected test setup
+included, even when there are no drafts to promote, and so does a new or changed finding in a module the tests reach (the
+first lock records those as approved and lists each one to read; see
+[Approved findings in reached modules](docs/config.md#approved-findings-in-reached-modules)). To re-lock an edited config
+while drafts are still under review, use `lock --accept --keep-drafts --allow-changes`: it promotes no drafts.
 
 Specs are read from `docs/superpowers/specs/*-design.md` (the rule set id is the file name without `-design.md`); `check-plan` reads plans from `docs/superpowers/plans/*.md`.
 
@@ -54,7 +59,7 @@ Specs are read from `docs/superpowers/specs/*-design.md` (the rule set id is the
 
 | command | what it does |
 |---|---|
-| `lemmata lock [--accept] [--allow-changes] [--spec <pathOrSpecId>]` | draft rules from specs; with `--accept`, lock reviewed drafts |
+| `lemmata lock [--accept] [--allow-changes] [--keep-drafts] [--spec <pathOrSpecId>]` | draft rules from specs; with `--accept`, lock reviewed drafts (`--keep-drafts`: promote none, only re-lock already-locked files) |
 | `lemmata evidence [--spec <specId>] [--rule <id...>] [--suite <name>] [--survivors] [--trial]` | draft evidence tests from locked rules; `--trial` also runs the drafts against the current code before review (off by default; `evidence.trial: true` in config sets it too); `--survivors` aims new tests at the surviving mutants of the last `verify --cache` |
 | `lemmata verify [--cache]` | run the evidence and grade each rule; `--cache` keeps per-rule mutation scores outside the repo (ignored when `CI` is set) |
 | `lemmata check-plan [--plan <path>] [--spec <specId>]` | compare locked rules with an implementation plan and report the rules it does not cover |

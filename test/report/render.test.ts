@@ -114,6 +114,32 @@ describe('renderMarkdown', () => {
     expect(md).toContain('f.ts — n2 — pass');
     expect(md).not.toContain('f.ts — n1 — pass');
   });
+
+  it('a rule with a cheat reason gets a detail line "- cheat <code> at <file>:<line>" under its section', () => {
+    const tests = [{ file: 'tests/a.test.ts', name: 'n', status: 'pass' as const, ruleIds: ['R-a-001'] }];
+    const md = renderMarkdown(set(), [
+      st('R-a-001', 'red', {
+        tests,
+        reasons: ['cheat:double-cast', 'cheat:helper-registers-test'],
+        cheats: [
+          { file: 'tests/helpers/cast.ts', line: 3, code: 'double-cast', ruleIds: ['R-a-001'] },
+          { file: 'src/reg.ts', line: 7, code: 'helper-registers-test', ruleIds: ['R-a-001'], text: "it('x|y', () => {});" },
+        ],
+      }),
+      st('R-a-002', 'green'),
+    ]);
+    const section = md.slice(md.indexOf('### R-a-001'));
+    expect(section).toContain('\n- cheat double-cast at tests/helpers/cast.ts:3\n');
+    expect(section).toContain("\n- cheat helper-registers-test at src/reg.ts:7 — it('x\\|y', () => {});\n");
+  });
+
+  it('a rule with only an untested cheat still gets its section', () => {
+    const md = renderMarkdown(set(), [
+      st('R-a-001', 'red', { reasons: ['cheat:skip'], cheats: [{ file: '(import guard)', line: 1, code: 'skip', ruleIds: [] }] }),
+    ]);
+    expect(md).toContain('### R-a-001');
+    expect(md).toContain('- cheat skip at (import guard):1');
+  });
 });
 
 describe('renderMarkdown surviving mutants', () => {
