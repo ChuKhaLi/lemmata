@@ -91,6 +91,20 @@ Commit `rules/`, `contracts/`, `config.yaml` and `lock.json`. Drafts, reports an
 
 See [docs/config.md](docs/config.md) for the `verify` keys, package suites and how to run evidence in a non-default vitest setup.
 
+## Development
+
+The test suite runs real vitest, typescript and Stryker inside fixture repos, and each fixture has its own lockfile.
+After `pnpm install` at the root, install the fixtures once:
+
+```bash
+for d in ev-repo l3-app sample-app pkg-suite-app/packages/api; do (cd test/fixtures/$d && pnpm install --frozen-lockfile); done
+pnpm exec tsc --noEmit
+pnpm test
+```
+
+Without the fixture installs, a few hundred tests fail with `typescript not found` or `Cannot find package 'vitest'`.
+A full run takes about 30 minutes.
+
 ## License
 
 MIT
