@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { guardModuleUrl } from '../../src/adapters/guardSettings.js';
 import { DEFAULT_PERMISSIONS } from '../../src/adapters/permissions.js';
 import { AdapterError } from '../../src/adapters/types.js';
-import { readMetaRecords, runTestsWith, runVitest, setupFileSource, sigusr1Line, vitestAdapter, withSigusr1Disabled, wrapperConfig } from '../../src/adapters/vitest.js';
+import { noReportMessage, readMetaRecords, runTestsWith, runVitest, setupFileSource, sigusr1Line, vitestAdapter, withSigusr1Disabled, wrapperConfig } from '../../src/adapters/vitest.js';
 import { sigusr1Supported } from '../../src/adapters/permissions.js';
 import { scanReachedModule } from '../../src/evidence/cheats.js';
 import { trialEnv } from '../../src/evidence/trialEnv.js';
@@ -2630,4 +2630,25 @@ describe('run-time sink check: known scan bypasses', () => {
     expect(r.witnessRefusals).toBeUndefined();
     expect([...r.witnessed]).toEqual([['R-demo-001', new Set([TEST_FILE])]]);
   }, 120_000);
+});
+
+describe('noReportMessage', () => {
+  it('without guard refusals it is the clipped stderr, as before', () => {
+    expect(noReportMessage('boom', [])).toBe('vitest produced no JSON report: boom');
+    expect(noReportMessage('', [])).toBe('vitest produced no JSON report');
+  });
+
+  it('names guard refusals first (importer and reason, never the refused id), with a hint for outside', () => {
+    const msg = noReportMessage('[vitest-plugin] Failed to import "x"', [
+      { importer: 'index.html', id: '/elsewhere/node_modules/@vitest/mocker/dist/index.js', why: 'outside' },
+      { importer: null, id: '/repo/.env', why: 'secret-name' },
+    ]);
+    expect(msg).toMatch(/^vitest produced no JSON report; the import guard refused 2 imports in this run, which can make vitest fail to start:/);
+    expect(msg).toContain('index.html -> outside');
+    expect(msg).toContain('(unknown importer) -> secret-name');
+    expect(msg).toMatch(/outside: .*node_modules.*parent folder/);
+    expect(msg).not.toContain('/elsewhere/');
+    expect(msg).not.toContain('.env');
+    expect(msg).toContain('[vitest-plugin] Failed to import "x"');
+  });
 });

@@ -1639,6 +1639,31 @@ export function fileKey(p: string): string {
 
 const ANSI = new RegExp(String.fromCharCode(27) + '\\[[0-9;]*m', 'g');
 
+const GUARD_HINTS: Partial<Record<GuardRefusal['why'], string>> = {
+  outside:
+    'outside: a module resolved outside the repo root, e.g. a dependency found in a node_modules of a parent folder (a worktree nested inside another checkout); run from a checkout that is not inside another repo, or install the dependency in this one',
+};
+
+/**
+ * The error for a run that wrote no JSON report. Guard refusals come first: a refused import (e.g. a test-runner
+ * dependency resolved outside the root) can stop a pool from starting, and the stderr then only shows the runner's
+ * own fallback error. Refused ids are never printed (the stderr is already redacted the same way).
+ */
+export function noReportMessage(stderr: string, refusals: GuardRefusal[]): string {
+  const head = 'vitest produced no JSON report';
+  const tail = stderr ? `: ${clip(stderr, 500)}` : '';
+  if (refusals.length === 0) return head + tail;
+  const lines = refusals.map((g) => `  ${g.importer ?? '(unknown importer)'} -> ${g.why}`);
+  const hints = [...new Set(refusals.map((g) => GUARD_HINTS[g.why]).filter((h): h is string => h !== undefined))];
+  const n = refusals.length;
+  return [
+    `${head}; the import guard refused ${n} import${n === 1 ? '' : 's'} in this run, which can make vitest fail to start:`,
+    ...lines,
+    ...hints.map((h) => `  ${h}`),
+    `vitest output${tail || ': (none)'}`,
+  ].join(NL);
+}
+
 export const clip = (s: string, n = 2000): string => {
   const t = s.replace(ANSI, '').trim();
   return t.length > n ? t.slice(0, n) + '...' : t;
@@ -1903,7 +1928,7 @@ async function runTestsOnce(
       const scrub = redactor(refusals.map((g) => g.id));
       const stderr = scrub(vr.stderr);
       if (!existsSync(reportFile)) {
-        throw new AdapterError(`vitest produced no JSON report${stderr ? `: ${clip(stderr, 500)}` : ''}`);
+        throw new AdapterError(noReportMessage(stderr, refusals));
       }
       let json: VitestJson;
       try {
