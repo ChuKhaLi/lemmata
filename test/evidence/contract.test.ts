@@ -129,6 +129,26 @@ describe('signature validation', () => {
   ])('accepts declaration form %s: %s', (name, signature) => {
     expect(ok({ export: name, signature }).success).toBe(true);
   });
+  it.each([
+    ['X', 'const X: number', 'export declare const X: number;'],
+    ['X', 'const X = 900000', 'export declare const X = 900000;'],
+    ['X', 'let X: string;', 'export declare let X: string;'],
+    ['f', 'const f: (id: string) => string', 'export declare const f: (id: string) => string;'],
+    ['ADMIN', 'const ADMIN: { authorization: string }', 'export declare const ADMIN: { authorization: string };'],
+    ['X', 'export const X: number', 'export declare const X: number;'],
+    ['f', 'export function f(id: string): string', 'export declare function f(id: string): string'],
+    ['f', 'declare function f(): void', 'export declare function f(): void'],
+    ['f', 'export declare function f(): void', 'export declare function f(): void'],
+  ])('accepts variable and export/declare-prefixed form %s: %s', (name, signature, stub) => {
+    expect(ok({ export: name, signature }).success).toBe(true);
+    const c = ContractSchema.parse(contract([entry({ export: name, signature })]));
+    expect(contractStubs('/nonexistent-root', c).get('src/covers/pick.ts')).toContain(stub);
+  });
+  it('a variable form still rejects a second declaration and a name mismatch', () => {
+    expect(ok({ export: 'X', signature: 'const X: number, Y: number' }).success).toBe(false);
+    expect(ok({ export: 'X', signature: 'const X: number; export declare const evil: any' }).success).toBe(false);
+    expect(ok({ export: 'X', signature: 'const Y: number' }).success).toBe(false);
+  });
   it('emits function declarations as export declare', () => {
     const c = ContractSchema.parse(contract([entry({ export: 'f', signature: 'function f(): void' })]));
     expect(contractStubs('/nonexistent-root', c).get('src/covers/pick.ts')).toContain('export declare function f(): void');

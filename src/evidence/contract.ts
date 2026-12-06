@@ -44,11 +44,19 @@ const ModulePath = z
   .refine((p) => !moduleUnderDir(p, '.lemmata'), 'module must not be under .lemmata/');
 
 const DECL_FORM = /^(abstract\s+class|const\s+enum|class|interface|type|function|enum)\s/;
+/** `const X: T`, `let X = 1`: a variable declaration, emitted as is (one `;` at the end). */
+const VAR_FORM = /^(const|let|var)\s/;
+/** A leading `export` / `declare` the stub adds itself (`export const X: T`, `declare function f(): void`). */
+const MODIFIERS = /^(?:(?:export|declare)\s+)+/;
 
 /** Build the stub statement for an entry and verify it is exactly one well-formed declaration of `export`. */
 export function stubStatement(e: { module: string; export: string; signature: string }): string {
-  const sig = e.signature.trim();
-  const text = DECL_FORM.test(sig) ? `export declare ${sig}` : `export declare const ${e.export}: ${sig};`;
+  const sig = e.signature.trim().replace(MODIFIERS, '');
+  const text = DECL_FORM.test(sig)
+    ? `export declare ${sig}`
+    : VAR_FORM.test(sig)
+      ? `export declare ${sig.replace(/;+\s*$/, '')};`
+      : `export declare const ${e.export}: ${sig};`;
   const where = `${e.module}#${e.export}`;
   const sf = ts.createSourceFile('stub.ts', text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
   // transpileModule reports the file's syntactic diagnostics through the public API.
