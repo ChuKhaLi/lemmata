@@ -74,8 +74,9 @@ export function createClaudeCodeClient(config: Config, meter: CostMeter, run: Cl
     vendor: 'anthropic',
     model: config.model,
     async call<T>(c: LlmCall<T>) {
-      // No meter.guard: the CLI's total_cost_usd is a list-price estimate, not a charge, under a
-      // subscription login. Usage is still recorded so costs.jsonl shows what the run would cost on the API.
+      // The CLI's total_cost_usd is a list-price estimate, not a charge, under a subscription login, but it tracks
+      // the quota a run uses: the ceiling applies as on the API (decided 2026-12-06, a run reached $9.88 of $5).
+      meter.guard(c.label);
       const dir = await mkdtemp(join(tmpdir(), 'lemmata-cc-'));
       let out: { code: number | null; stdout: string; stderr: string };
       try {

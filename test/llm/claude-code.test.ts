@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { z } from 'zod/v4';
 import { createClaudeCodeClient, type ClaudeRunner } from '../../src/llm/claude-code.js';
 import { CostMeter } from '../../src/llm/meter.js';
-import { LlmError } from '../../src/llm/types.js';
+import { CostCeilingError, LlmError } from '../../src/llm/types.js';
 import type { Config } from '../../src/config.js';
 
 const config = { model: 'claude-opus-5-5', effort: 'high', prices: {} } as unknown as Config;
@@ -167,13 +167,23 @@ describe('createClaudeCodeClient', () => {
     );
   });
 
-  it('ignores the cost ceiling: CLI cost is an estimate under a subscription, still recorded', async () => {
+  it('stops at the cost ceiling before running the CLI: the estimate stands for subscription quota', async () => {
     const meter = new CostMeter(root, 0.1);
     await meter.record('prev', { model: 'm', inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, costUsd: 0.1 });
     const run = runner(result());
-    const r = await createClaudeCodeClient(config, meter, run).call(call);
-    expect(r.data).toEqual({ ok: true, n: 3 });
-    expect(run.seen).toHaveLength(1);
+    const err = await createClaudeCodeClient(config, meter, run).call(call).catch((e) => e);
+    expect(err).toBeInstanceOf(CostCeilingError);
+    expect(err.message).toMatch(/cost ceiling reached before "L"/);
+    expect(run.seen).toHaveLength(0);
+  });
+
+  it('a call under the ceiling runs and may overshoot it (checked before each call, not during)', async () => {
+    const meter = new CostMeter(root, 0.3);
+    await meter.record('prev', { model: 'm', inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, costUsd: 0.1 });
+    const run = runner(result());
+    await createClaudeCodeClient(config, meter, run).call(call);
     expect(meter.spentUsd).toBeCloseTo(0.35, 10);
+    await expect(createClaudeCodeClient(config, meter, run).call(call)).rejects.toBeInstanceOf(CostCeilingError);
+    expect(run.seen).toHaveLength(1);
   });
 });

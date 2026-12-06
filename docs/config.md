@@ -9,7 +9,7 @@ The commands that draft (`lock`, `evidence`, `init`, `seed`, `check-plan`) call 
 | `llmBackend` | `auto` | `api`: the Anthropic Messages API. `claude-code`: the local Claude Code CLI (a Claude subscription login, no API key). `auto`: `api` when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_PROFILE` is set, otherwise `claude-code`. A profile from `ant auth login` alone is not detected: set `llmBackend: api`. |
 | `model` | `claude-opus-5-5` | Model id. With the `api` backend a model without a known price is refused before any call. |
 | `effort` | `high` | `low`, `medium`, `high`, `xhigh` or `max`. |
-| `costCeilingUsd` | `5` | Spending limit for one run, tracked in `.lemmata/costs.jsonl`. |
+| `costCeilingUsd` | `5` | Spending limit for one run, tracked in `.lemmata/costs.jsonl`. Checked before each model call, on both backends: once the run has spent this much, the next call stops it (the call in flight may overshoot). With `claude-code` the cost is the CLI's list-price estimate, which stands for the subscription quota the run uses. |
 
 Environment variables: `ANTHROPIC_API_KEY` for the `api` backend; `LEMMATA_CLAUDE_BIN` is the Claude Code executable (default `claude`, looked up on PATH); `GEMINI_API_KEY` is optional and turns on a second, cross-vendor review of drafted rules (without it that review is skipped and the run says so).
 
