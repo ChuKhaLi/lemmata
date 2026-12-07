@@ -517,13 +517,13 @@ export async function runEvidence(
         const keep: Rule[] = [];
         const locked = await loadContract(root, t.set.specId, 'locked');
         for (const r of t.rules) {
-          const cur = await currentSurvivors(root, config, r.id);
+          const scope = locked?.scopes?.[r.id];
+          const cur = await currentSurvivors(root, config, r.id, scope);
           if (!cur.ok) {
             stale = true;
             survivorNotes.push(cur.reason);
             continue;
           }
-          const scope = locked?.scopes?.[r.id];
           const staleEntries = scope ? staleScopeEntries(root, cur.counts, scope, cur.targets) : [];
           if (staleEntries.length > 0) {
             survivorNotes.push(

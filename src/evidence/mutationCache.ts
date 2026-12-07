@@ -87,6 +87,9 @@ function ownVersion(): string {
  * protected (setup) files, package.json and the lockfile, the Stryker options, the installed Stryker versions
  * and lemmata's own version.
  */
+/** Cache key of a run narrowed to `mutate` (a scoped rule's line ranges): the whole-target key plus what it mutates. */
+export const scopedCacheKey = (wholeKey: string, mutate: string[]): string => `${wholeKey}|mutate:${JSON.stringify(mutate)}`;
+
 export function ruleCacheKey(root: string, testFiles: string[], config: Config, targets: Iterable<string> = []): string | null {
   const files = new Set<string>(testFiles);
   const r = reachableImports(root, testFiles, config.verify.tsconfig);

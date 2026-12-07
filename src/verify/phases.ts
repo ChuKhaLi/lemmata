@@ -5,7 +5,9 @@ import type { BrokenFile, RuleStatus } from '../grade/grade.js';
 import { directTargets } from '../evidence/imports.js';
 import { functionCountsFor, scopeMutateRanges } from '../evidence/scope.js';
 import { survivorsFor } from '../evidence/survivors.js';
-import { ruleCacheKey, type MutationCache } from '../evidence/mutationCache.js';
+import { ruleCacheKey, scopedCacheKey, type MutationCache } from '../evidence/mutationCache.js';
+
+export { scopedCacheKey };
 import {
   applyRecheck,
   applyScope,
@@ -77,9 +79,6 @@ export function mutationCandidates(statuses: RuleStatus[]): string[] {
  * Candidates: target L3+ and achieved L2, with a usable property. Returns null when there are none,
  * otherwise a score for every candidate (zeros without running Stryker when nothing is mutable).
  */
-/** Cache key of a run narrowed to `mutate` (a scoped rule's line ranges): the whole-target key plus what it mutates. */
-export const scopedCacheKey = (wholeKey: string, mutate: string[]): string => `${wholeKey}|mutate:${JSON.stringify(mutate)}`;
-
 export async function mutationPhase(
   root: string,
   adapter: LanguageAdapter,

@@ -110,6 +110,25 @@ describe('currentSurvivors', () => {
     expect(got.ok && got.survivors.map((s) => [s.file, s.line, s.original, s.replacement, s.why])).toEqual([['src/a.ts', 1, 'n + 1', 'n - 1', 'survived']]);
   });
 
+  it('a scoped rule: finds the list of a run narrowed to its scope (stored under the scoped key)', async () => {
+    const root = repo();
+    const scope = ['src/a.ts#a'];
+    const cache = openMutationCache(root);
+    await mutationPhase(root, adapter, run, [status(ID)], config, cache, { scopes: new Map([[ID, scope]]) });
+    await cache.save();
+    // Without the scope the lookup uses the whole-target key, which a narrowed run never wrote.
+    expect(await currentSurvivors(root, config, ID)).toEqual({ ok: false, reason: STALE });
+    const got = await currentSurvivors(root, config, ID, scope);
+    expect(got.ok).toBe(true);
+    expect(got.ok && got.survivors.map((s) => [s.file, s.replacement])).toEqual([['src/a.ts', 'n - 1']]);
+  });
+
+  it('a scoped rule still finds a whole-target list scored before the scope (its counts hold the scope)', async () => {
+    const root = repo();
+    await verifyStores(root);
+    expect((await currentSurvivors(root, config, ID, ['src/a.ts#a'])).ok).toBe(true);
+  });
+
   it('a changed target file makes the list stale', async () => {
     const root = repo();
     await verifyStores(root);

@@ -4,7 +4,8 @@ import { glob } from 'tinyglobby';
 import type { Config } from '../config.js';
 import { MAIN_SUITE, suiteOfPath } from '../suites.js';
 import { directTargets } from './imports.js';
-import { openMutationCache, ruleCacheKey } from './mutationCache.js';
+import { openMutationCache, ruleCacheKey, scopedCacheKey } from './mutationCache.js';
+import { scopeMutateRanges } from './scope.js';
 import { ruleIdsInSource, ruleTestFacts } from './ruleIds.js';
 import type { FunctionCounts } from './scope.js';
 import type { SurvivorRecord } from './survivors.js';
@@ -40,11 +41,12 @@ export async function ruleTestFiles(root: string, config: Config, ruleId: string
 }
 
 /**
- * The survivor list `verify --cache` stored for the rule, if it is still current: the cache entry must carry the key
+ * The survivor list `verify --cache` stored for the rule, if it is still current (with `scope`, the rule's locked scope
+ * entries, the list of a run narrowed to it is found too): the cache entry must carry the key
  * verify would compute now (the rule's test files, their direct targets, everything they reach, config, versions)
  * and a survivor list. Anything else (never scored, a timeout, an older entry, or something changed since) is refused.
  */
-export async function currentSurvivors(root: string, config: Config, ruleId: string): Promise<CurrentSurvivors> {
+export async function currentSurvivors(root: string, config: Config, ruleId: string, scope?: string[]): Promise<CurrentSurvivors> {
   const stale: CurrentSurvivors = {
     ok: false,
     reason: `no current survivor list for ${ruleId}: run lemmata verify --cache first (code, tests or config changed since, or it was never scored)`,
@@ -56,7 +58,12 @@ export async function currentSurvivors(root: string, config: Config, ruleId: str
   for (const f of files) for (const t of perFile.get(f) ?? []) targets.add(t);
   const key = ruleCacheKey(root, files, config, targets);
   if (key === null) return stale;
-  const hit = openMutationCache(root).get(ruleId, key);
+  const cache = openMutationCache(root);
+  // A scoped rule's run is narrowed to its scope and cached under that key (as verify computes it); a scored
+  // whole-target run from before the scope still serves it, as in verify.
+  const mutate = scope ? scopeMutateRanges(root, scope, targets) : [];
+  const scoped = mutate.length > 0 ? cache.get(ruleId, scopedCacheKey(key, mutate)) : null;
+  const hit = scoped?.survivors ? scoped : cache.get(ruleId, key);
   if (!hit || hit.unavailable || !hit.survivors || !hit.counts) return stale;
   return { ok: true, score: { covered: hit.covered, killed: hit.killed }, survivors: hit.survivors, counts: hit.counts, targets };
 }
