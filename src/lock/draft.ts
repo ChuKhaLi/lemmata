@@ -408,6 +408,11 @@ function relockOnly(root: string, allowChanges: boolean): Promise<CliResult> {
  * keepDrafts: promote none and only re-lock what is already locked (e.g. an edited config) while drafts stay pending.
  */
 export async function acceptDrafts(root: string, opts: { allowChanges: boolean; spec?: string; keepDrafts?: boolean }): Promise<CliResult> {
+  // Nothing to accept outside a project: without this, a run from the wrong folder (e.g. inside .lemmata/) wrote an
+  // empty lock there and reported success.
+  if (!(await exists(join(root, '.lemmata')))) {
+    return fail(`lemmata: no .lemmata/ folder in ${root}: run from the repository root (or pass --root); \`lemmata lock\` creates it`);
+  }
   if (opts.keepDrafts) {
     if (opts.spec !== undefined) return fail('lemmata: --keep-drafts promotes no drafts, so it cannot be combined with --spec');
     return relockOnly(root, opts.allowChanges);

@@ -1598,3 +1598,19 @@ describe('lockAccept: approved findings in reached modules', () => {
     expect(r.summary).toContain('finding: src/store.ts:2 helper-registers-test');
   }, T);
 });
+
+describe('acceptDrafts outside a lemmata project', () => {
+  it('refuses a folder without .lemmata/ (e.g. run from inside .lemmata/) and writes nothing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lemmata-noproj-'));
+    try {
+      for (const keepDrafts of [false, true]) {
+        const r = await acceptDrafts(dir, { allowChanges: true, keepDrafts });
+        expect(r.exitCode).toBe(2);
+        expect(r.summary).toMatch(/no \.lemmata\/ folder in .*: run from the repository root \(or pass --root\)/);
+        expect(readdirSync(dir)).toEqual([]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
