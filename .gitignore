@@ -13,3 +13,7 @@ dist
 /.scratch/
 /.local/
 .claude/
+/.specify/
+/specs/
+/openspec/
+/.kiro/
