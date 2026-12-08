@@ -316,6 +316,14 @@ describe('gradeRules', () => {
       expect(s).toMatchObject({ achieved: 'L2', color: 'red' });
       expect(s.reasons).toContain('property-filtered');
     });
+    it('mutation not run (verify --no-mutation): a rule held only by mutation says mutation-not-run', () => {
+      const [s] = grade([money()], { ...base, properties: props(100, 0) }, { mutation: null });
+      expect(s).toMatchObject({ achieved: 'L2', color: 'red' });
+      expect(s.reasons).toEqual(['mutation-not-run']);
+      // A missing property is the reason that matters then; mutation-not-run is not added.
+      const [t] = grade([money()], base, { mutation: null });
+      expect(t.reasons).toEqual(['no-property']);
+    });
     it('no property line -> no-property', () => {
       const [s] = grade([money()], base, { mutation: mut(10, 9) });
       expect(s).toMatchObject({ achieved: 'L2', color: 'red' });

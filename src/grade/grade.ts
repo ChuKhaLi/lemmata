@@ -138,6 +138,9 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
           else if (mutation.score < config.mutationThreshold)
             // Round down so a score just under the threshold never prints as the threshold itself.
             reasons.push(`mutation-below-threshold:${(Math.floor(mutation.score * 100) / 100).toFixed(2)}`);
+        } else if (input.mutation === null && propertyOk) {
+          // Only mutation stands between the rule and L3, and no mutation ran (verify --no-mutation).
+          reasons.push('mutation-not-run');
         }
       }
     }
