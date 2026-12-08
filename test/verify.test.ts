@@ -599,6 +599,20 @@ describe('verifyRun', () => {
     expect(statuses?.get('R-money-001')?.achieved).toBe('L2');
   });
 
+  it('verify(..., { mutation: false }) (the CLI --no-mutation) skips the mutation phase and says so', { timeout: 300_000 }, async () => {
+    const dir = copyFixture('l3-app');
+    await lockAccept(dir);
+    const r = await verify(dir, {
+      ...vitestAdapter,
+      runMutation: () => {
+        throw new Error('must not run');
+      },
+    }, { mutation: false });
+    expect(r.exitCode).not.toBe(2);
+    expect(r.summary).toContain('mutation: skipped (--no-mutation); L3 needs a run with mutation');
+    expect(rowOf(dir, 'money', 'R-money-001')).toContain('L2 / L3');
+  });
+
   it('a cache that cannot be saved warns in the summary and keeps the result', { timeout: 300_000 }, async () => {
     const dir = copyFixture('l3-app');
     await lockAccept(dir);

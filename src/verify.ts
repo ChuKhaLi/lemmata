@@ -62,7 +62,7 @@ export function reportPath(root: string, specId: string): string {
 export type VerifyRun = { result: CliResult; statuses: Map<string, { color: Color; achieved: Level; reasons: string[] }> | null };
 
 /** cache: read and write the per-rule mutation score cache (opt-in; never when CI is set). */
-export async function verify(root: string, adapter: LanguageAdapter = vitestAdapter, opts: { cache?: boolean } = {}): Promise<CliResult> {
+export async function verify(root: string, adapter: LanguageAdapter = vitestAdapter, opts: { cache?: boolean; mutation?: boolean } = {}): Promise<CliResult> {
   // The build the tests need runs once here, never inside verifyRun (invert calls that many times per tree).
   // A config that does not load is verifyRun's to report.
   const config = await loadConfig(root).catch(() => null);
@@ -76,6 +76,7 @@ export async function verify(root: string, adapter: LanguageAdapter = vitestAdap
   return (await verifyRun(root, adapter, {
     cache: opts.cache === true && !process.env.CI,
     prepareMs,
+    ...(opts.mutation === false ? { mutation: false } : {}),
     onProgress: (line) => void process.stderr.write(line + String.fromCharCode(10)),
   })).result;
 }
@@ -244,6 +245,7 @@ export async function verifyRun(
     const red = graded.some(({ statuses }) => statuses.some((s) => s.color === 'red'));
     let summary = renderSummary(graded);
     if (cacheWarning) summary += cacheWarning + String.fromCharCode(10);
+    if (opts.mutation === false && !meta) summary += 'mutation: skipped (--no-mutation); L3 needs a run with mutation' + String.fromCharCode(10);
     if (meta) {
       summary += META_WITNESS_LINE + String.fromCharCode(10);
       if (opts.mutation !== false) summary += 'mutation: not available in the Workers pool (verify.witness: meta)' + String.fromCharCode(10);

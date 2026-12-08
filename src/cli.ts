@@ -31,7 +31,10 @@ program
   .command('verify')
   .option('--root <dir>', 'repository root', '.')
   .option('--cache', 'read and write the per-rule mutation score cache (outside the repo; ignored when CI is set)')
-  .action(async (o: { root: string; cache?: boolean }) => finish(await verify(resolve(o.root), undefined, { cache: o.cache === true })));
+  .option('--no-mutation', 'skip mutation testing: rules grade at most L2 (a quick check; the cache is left as it is)')
+  .action(async (o: { root: string; cache?: boolean; mutation: boolean }) =>
+    finish(await verify(resolve(o.root), undefined, { cache: o.cache === true, mutation: o.mutation })),
+  );
 
 async function lock(o: { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; spec?: string; root: string }): Promise<CliResult> {
   const root = resolve(o.root);
