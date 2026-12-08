@@ -62,6 +62,22 @@ describe('renderMarkdown', () => {
     expect(md).toContain('🟢 green');
   });
 
+  it('a failing test shows its first failure message on its line (one line, clipped)', () => {
+    const msg = 'AssertionError: expected 4.16 to be less than 3.96\n    at check (x.ts:1:1)';
+    const md = renderMarkdown(set(), [
+      st('R-a-001', 'red', {
+        tests: [
+          { file: 'f.ts', name: 'price', status: 'fail', ruleIds: [], message: msg },
+          { file: 'f.ts', name: 'long', status: 'fail', ruleIds: [], message: 'x'.repeat(500) },
+          { file: 'f.ts', name: 'ok', status: 'pass', ruleIds: [] },
+        ],
+      }),
+    ]);
+    expect(md).toContain('f.ts — price — fail: AssertionError: expected 4.16 to be less than 3.96 at check (x.ts:1:1)');
+    expect(md).toMatch(/f\.ts — long — fail: x{200}\.\.\./);
+    expect(md).not.toContain('x'.repeat(201));
+    expect(md).toContain('f.ts — ok — pass\n');
+  });
   it('escapes pipes, backslashes, backticks, angle brackets and newlines in user text', () => {
     const BS = String.fromCharCode(92);
     const md = renderMarkdown(

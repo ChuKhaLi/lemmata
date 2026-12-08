@@ -61,6 +61,13 @@ function levelCell(s: RuleStatus): string {
 }
 
 const DASH = '—';
+/** The first failure message of a failing test, on one line and clipped, so a red rule shows why without a re-run. */
+const FAILURE_NOTE_MAX = 200;
+const failureNote = (t: { status: string; message?: string }): string => {
+  if (t.status !== 'fail' || !t.message) return '';
+  const one = t.message.replace(/\s+/g, ' ').trim();
+  return `: ${esc(one.length > FAILURE_NOTE_MAX ? one.slice(0, FAILURE_NOTE_MAX) + '...' : one)}`;
+};
 const propertyCell = (s: RuleStatus): string => (s.property ? `${s.property.numRuns}/${s.property.numSkips}` : DASH);
 const mutationCell = (s: RuleStatus): string =>
   s.mutation
@@ -103,7 +110,7 @@ export function renderMarkdown(set: RuleSet, statuses: RuleStatus[], opts: { wit
     const cheats = s.cheats ?? [];
     if (s.color === 'green' || (s.tests.length === 0 && cheats.length === 0)) continue;
     lines.push('', `### ${esc(s.rule.id)} — ${esc(s.rule.statement)}`, '');
-    for (const t of s.tests) lines.push(`- ${esc(t.file)} — ${esc(t.name)} — ${t.status}`);
+    for (const t of s.tests) lines.push(`- ${esc(t.file)} — ${esc(t.name)} — ${t.status}${failureNote(t)}`);
     for (const l of new Set([...cheats].sort(byPlace).map(cheatLine))) lines.push(`- ${esc(l)}`);
     const survivors = s.mutation?.survivors;
     if (survivors && survivors.length > 0) {
