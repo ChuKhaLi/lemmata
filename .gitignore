@@ -4,3 +4,12 @@ dist/
 node_modules
 dist
 .tmp-fixtures/
+
+# Local working folders (editor, agent and scratch state)
+/docs/superpowers/
+/docs/drafts/
+/docs/notes/
+/.notes/
+/.scratch/
+/.local/
+.claude/
