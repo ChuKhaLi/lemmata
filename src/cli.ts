@@ -84,14 +84,22 @@ program
   .option('--root <dir>', 'repository root', '.')
   .action(async (o: { plan?: string; spec?: string; root: string }) => finish(await checkPlanCmd(o)));
 
-async function evidenceCmd(o: { spec?: string; rule?: string[]; trial?: boolean; suite?: string; survivors?: boolean; root: string }): Promise<CliResult> {
+async function evidenceCmd(o: { spec?: string; rule?: string[]; trial?: boolean; suite?: string; survivors?: boolean; all?: boolean; root: string }): Promise<CliResult> {
   const root = resolve(o.root);
   try {
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
     // Built lazily, after the lock checks; the API backend throws when the model has no price.
     const llm = (): LlmClient => createClaudeClient(config, meter);
-    return await runEvidence(root, { adapter: superpowersAdapter, llm, meter }, { spec: o.spec, rules: o.rule, trial: o.trial, suite: o.suite, survivors: o.survivors });
+    return await runEvidence(root, { adapter: superpowersAdapter, llm, meter }, {
+      spec: o.spec,
+      rules: o.rule,
+      trial: o.trial,
+      suite: o.suite,
+      survivors: o.survivors,
+      all: o.all,
+      onPlan: (line) => process.stderr.write(line),
+    });
   } catch (e) {
     return { exitCode: 2, summary: `lemmata: ${(e as Error).message}${String.fromCharCode(10)}` };
   }
@@ -126,13 +134,16 @@ addTrialFlags(
     .option('--spec <specId>', 'draft evidence for this rule set only')
     .option('--rule <id...>', 'draft evidence for exactly these rule ids (even if already tagged)')
     .option('--suite <name>', 'draft evidence for the rules of this suite only (default: main)')
+    .option('--all', 'draft every rule without evidence, not only the blocking ones (criticality in blockOn)')
     .option(
       '--survivors',
       "with --rule: draft <ruleId>.mutants.test.ts files aimed at each rule's surviving mutants from the last verify --cache (main suite only)",
     ),
 )
   .option('--root <dir>', 'repository root', '.')
-  .action(async (o: { spec?: string; rule?: string[]; trial?: boolean; suite?: string; survivors?: boolean; root: string }) => finish(await evidenceCmd(o)));
+  .action(async (o: { spec?: string; rule?: string[]; trial?: boolean; suite?: string; survivors?: boolean; all?: boolean; root: string }) =>
+    finish(await evidenceCmd(o)),
+  );
 
 async function initCmd(o: { spec?: string; expect?: string; root: string }): Promise<CliResult> {
   const root = resolve(o.root);

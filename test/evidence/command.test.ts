@@ -38,7 +38,8 @@ const rule = (n: number, o: Partial<Rule>): Rule => ({
   statement: 's',
   source: { file: SPEC, line: 18 },
   kind: 'limit',
-  criticality: 'normal',
+  // Blocking (in the default blockOn): plain `evidence` drafts only blocking rules without evidence.
+  criticality: 'money',
   pinned: {},
   target_level: 'L2',
   witness: null,
@@ -180,6 +181,93 @@ describe('runEvidence', () => {
     await run(llm2, { rules: ['R-cover-cap-001'] });
     expect(llm2.calls[0]!.user).toMatch(/R-cover-cap-001 \[kind/);
     expect(llm2.calls[0]!.user).not.toMatch(/R-cover-cap-002 \[kind/);
+  }, T);
+
+  it('drafts only blocking rules by default and says how many others were left out; --all drafts them too', async () => {
+    const set: RuleSet = {
+      spec: SPEC,
+      specId: 'cover-cap',
+      rules: [RULES[0]!, { ...RULES[1]!, criticality: 'normal' }, { ...RULES[2]!, criticality: 'normal' }],
+    };
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/cover-cap.rules.yaml'), stringify(set));
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    const llm = fakeLlm({ [LABEL]: good });
+    const r = await run(llm);
+    expect(r.exitCode).toBe(0);
+    expect(llm.calls[0]!.user).toMatch(/R-cover-cap-001 \[kind/);
+    expect(llm.calls[0]!.user).not.toMatch(/R-cover-cap-002 \[kind/);
+    expect(llm.calls[0]!.user).not.toMatch(/R-cover-cap-003 \[kind/);
+    expect(r.summary).toContain('2 non-blocking rules without evidence left out (--all drafts them too)');
+    const llm2 = fakeLlm({ [LABEL]: good });
+    await runEvidence(root, { adapter: superpowersAdapter, llm: llm2 }, { all: true });
+    for (const n of [1, 2, 3]) expect(llm2.calls[0]!.user).toMatch(new RegExp(`R-cover-cap-00${n} \\[kind`));
+  }, T);
+
+  it('only non-blocking rules left: nothing to write, and the summary points at --all', async () => {
+    const set: RuleSet = { spec: SPEC, specId: 'cover-cap', rules: [{ ...RULES[1]!, criticality: 'normal' }] };
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/cover-cap.rules.yaml'), stringify(set));
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    const llm = fakeLlm({});
+    const r = await run(llm);
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain('nothing to write');
+    expect(r.summary).toContain('1 non-blocking rule without evidence left out (--all drafts them too)');
+    expect(llm.calls).toHaveLength(0);
+  }, T);
+
+  it('a finished run records its rule count and cost in costs.jsonl', async () => {
+    await lockRules();
+    const meter = new CostMeter(root, 10);
+    const r = await runEvidence(root, { adapter: superpowersAdapter, llm: fakeLlm({ [LABEL]: good }, { meter, costUsd: 0.5 }), meter }, {});
+    expect(r.exitCode).toBe(0);
+    const lines = readFileSync(join(root, '.lemmata/costs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const runLine = lines.find((l) => l.label === 'evidence-run');
+    expect(runLine).toMatchObject({ runId: meter.runId, rules: 3, runCostUsd: 0.5 });
+    // Not a call: summing costUsd over the file still gives what was spent.
+    expect(runLine.costUsd).toBeUndefined();
+  }, T);
+
+  const pastRuns = (runs: { rules: number; runCostUsd: number }[]) => {
+    mkdirSync(join(root, '.lemmata'), { recursive: true });
+    writeFileSync(
+      join(root, '.lemmata/costs.jsonl'),
+      runs.map((r, i) => JSON.stringify({ ts: `2026-12-0${i + 1}T00:00:00Z`, runId: `r${i}`, label: 'evidence-run', ...r }) + '\n').join(''),
+    );
+  };
+
+  it('before any call, says how many rules it drafts and estimates the cost from past runs', async () => {
+    await lockRules();
+    pastRuns([
+      { rules: 10, runCostUsd: 4 },
+      { rules: 10, runCostUsd: 6 },
+    ]);
+    const notes: string[] = [];
+    const llm = fakeLlm({ [LABEL]: good });
+    const r = await runEvidence(root, { adapter: superpowersAdapter, llm }, { onPlan: (l) => notes.push(l) });
+    expect(r.exitCode).toBe(0);
+    expect(notes.join('')).toContain('drafting 3 rules in 1 spec; estimated cost ~$1.50 ($0.50 per rule over the last 2 runs)');
+  }, T);
+
+  it('without past runs the plan says there is no estimate yet', async () => {
+    await lockRules();
+    const notes: string[] = [];
+    await runEvidence(root, { adapter: superpowersAdapter, llm: fakeLlm({ [LABEL]: good }) }, { onPlan: (l) => notes.push(l) });
+    expect(notes.join('')).toContain('drafting 3 rules in 1 spec; no cost estimate yet (no earlier evidence run recorded)');
+  }, T);
+
+  it('an estimate above costCeilingUsd stops before any call', async () => {
+    await lockRules();
+    pastRuns([{ rules: 1, runCostUsd: 3 }]);
+    writeFileSync(join(root, '.lemmata/config.yaml'), 'costCeilingUsd: 5\n');
+    expect((await lockAccept(root, { allowChanges: true })).exitCode).toBe(0);
+    const llm = fakeLlm({ [LABEL]: good });
+    const r = await run(llm);
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('estimated cost ~$9.00 for 3 rules is above costCeilingUsd $5.00');
+    expect(r.summary).toContain('--spec or --rule');
+    expect(llm.calls).toHaveLength(0);
   }, T);
 
   it('nothing selected -> exit 0 nothing to write', async () => {

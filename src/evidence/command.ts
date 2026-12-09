@@ -15,6 +15,7 @@ import { loadRuleSets } from '../rules/store.js';
 import type { PlanDoc, SpecAdapter } from '../specs/types.js';
 import { MAIN_SUITE, evidenceDraftsName, evidenceReviewName, listSuites, suiteOfRule, type Suite } from '../suites.js';
 import type { CliResult } from '../verify.js';
+import { EVIDENCE_RUN_LABEL, estimateFromHistory } from './costEstimate.js';
 import { contractFile, loadContract, saveContract, withLockedScopes, type Contract } from './contract.js';
 import { exportedDeclarations, importedModules } from './declarations.js';
 import { ruleIdsInSource } from './ruleIds.js';
@@ -423,8 +424,19 @@ export async function runEvidence(
    * `trial: false` never runs it. suite: the one suite written by this run (default main). survivors: draft
    * `<ruleId>.mutants[-N].test.ts` aimed at each named rule's current survivor list (needs `rules`; main suite only).
    */
-  opts: { spec?: string; rules?: string[]; trial?: boolean; suite?: string; survivors?: boolean },
+  opts: {
+    spec?: string;
+    rules?: string[];
+    trial?: boolean;
+    suite?: string;
+    survivors?: boolean;
+    /** without `rules`: draft every rule without evidence, not only the blocking ones (criticality in blockOn) */
+    all?: boolean;
+    /** the plan line (how many rules, estimated cost), given before any model call */
+    onPlan?: (line: string) => void;
+  },
 ): Promise<CliResult> {
+  const startSpent = deps.meter?.spentUsd ?? 0;
   try {
     if (opts.survivors && (opts.rules ?? []).length === 0) {
       return fail('lemmata: --survivors needs --rule <id...>: it drafts tests aimed at the surviving mutants of the named rules');
@@ -478,29 +490,40 @@ export async function runEvidence(
     // One suite per run keeps each spec's draft dir and review file about one runner.
     let todo: { set: RuleSet; rules: Rule[] }[] = [];
     const elsewhere = new Map<string, number>();
+    const named = opts.rules !== undefined && opts.rules.length > 0;
+    // Plain runs draft only the rules that turn a report red without evidence; the others cost as much to draft.
+    let leftOut = 0;
     for (const set of chosen) {
-      const wanted =
-        opts.rules !== undefined && opts.rules.length > 0
-          ? set.rules.filter((r) => opts.rules!.includes(r.id))
-          : set.rules.filter((r) => !tagged.get(suiteOfRule(config, r).name)!.has(r.id));
+      const wanted = named
+        ? set.rules.filter((r) => opts.rules!.includes(r.id))
+        : set.rules.filter((r) => !tagged.get(suiteOfRule(config, r).name)!.has(r.id));
       const rules: Rule[] = [];
       for (const r of wanted) {
         const name = suiteOfRule(config, r).name;
-        if (name === suite.name) rules.push(r);
-        else elsewhere.set(name, (elsewhere.get(name) ?? 0) + 1);
+        if (name !== suite.name) elsewhere.set(name, (elsewhere.get(name) ?? 0) + 1);
+        else if (named || opts.all || config.blockOn.includes(r.criticality)) rules.push(r);
+        else leftOut++;
       }
       if (rules.length > 0) todo.push({ set, rules });
     }
     const otherSuites = suites
       .filter((s) => elsewhere.has(s.name))
       .map((s) => `${elsewhere.get(s.name)} rule(s) in suite ${s.name}: run lemmata evidence${s.name === MAIN_SUITE ? '' : ` --suite ${s.name}`}`);
+    const leftOutNote =
+      leftOut === 0 ? [] : [`${plural(leftOut, 'non-blocking rule', 'non-blocking rules')} without evidence left out (--all drafts them too)`];
     if (todo.length === 0) {
       return {
         exitCode: 0,
         summary:
-          otherSuites.length === 0
-            ? `lemmata evidence: nothing to write (every locked rule already has evidence)${NL}`
-            : [`lemmata evidence: nothing to write in suite ${suite.name}`, ...otherSuites].join(NL) + NL,
+          [
+            otherSuites.length === 0 && leftOut === 0
+              ? 'lemmata evidence: nothing to write (every locked rule already has evidence)'
+              : otherSuites.length === 0
+                ? 'lemmata evidence: nothing to write'
+                : `lemmata evidence: nothing to write in suite ${suite.name}`,
+            ...leftOutNote,
+            ...otherSuites,
+          ].join(NL) + NL,
       };
     }
 
@@ -551,6 +574,29 @@ export async function runEvidence(
       }
       todo = todo.filter((t) => t.rules.length > 0);
       if (todo.length === 0) return { exitCode: stale ? 1 : 0, summary: [...survivorNotes, 'lemmata evidence: nothing to write'].join(NL) + NL };
+    }
+
+    // Plain runs: say what is drafted and what it should cost before any build or model call, and stop when the
+    // estimate is already above the ceiling (the ceiling alone stops a run only after the money is spent).
+    const ruleCount = todo.reduce((n, t) => n + t.rules.length, 0);
+    if (!opts.survivors) {
+      const est = await estimateFromHistory(root);
+      const what = `drafting ${plural(ruleCount, 'rule', 'rules')} in ${plural(todo.length, 'spec', 'specs')}`;
+      const usd = (n: number): string => `$${n.toFixed(2)}`;
+      const basis = est === null ? '' : `${usd(est.perRuleUsd)} per rule over the last ${plural(est.runs, 'run', 'runs')}`;
+      opts.onPlan?.(
+        est === null
+          ? `lemmata evidence: ${what}; no cost estimate yet (no earlier evidence run recorded)${NL}`
+          : `lemmata evidence: ${what}; estimated cost ~${usd(est.perRuleUsd * ruleCount)} (${basis})${NL}`,
+      );
+      if (est !== null && est.perRuleUsd * ruleCount > config.costCeilingUsd) {
+        return fail(
+          [
+            `lemmata: estimated cost ~${usd(est.perRuleUsd * ruleCount)} for ${plural(ruleCount, 'rule', 'rules')} is above costCeilingUsd ${usd(config.costCeilingUsd)} (${basis}); nothing was drafted`,
+            'Narrow the run with --spec or --rule, or raise costCeilingUsd in .lemmata/config.yaml.',
+          ].join(NL),
+        );
+      }
     }
 
     const plans = await deps.adapter.listPlans(root);
@@ -715,6 +761,10 @@ export async function runEvidence(
         );
       }
     }
+    // Every spec was written: the run's cost per rule feeds the next runs' estimates.
+    if (deps.meter && !opts.survivors) {
+      await deps.meter.recordRun(EVIDENCE_RUN_LABEL, { rules: ruleCount, runCostUsd: deps.meter.spentUsd - startSpent });
+    }
     return {
       exitCode: stale || stopped !== null ? 1 : 0,
       summary:
@@ -722,6 +772,7 @@ export async function runEvidence(
           ...survivorNotes,
           ...lines,
           ...(stopped ?? []),
+          ...leftOutNote,
           ...otherSuites,
           ...(leftovers.length > 0
             ? [`warning: could not remove leftovers of an interrupted trial (they hold unreviewed tests; delete them): ${leftovers.join(', ')}`]

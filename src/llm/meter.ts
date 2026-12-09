@@ -24,9 +24,21 @@ export class CostMeter {
 
   async record(label: string, usage: LlmUsage, extra: Record<string, unknown> = {}): Promise<void> {
     this.spent += usage.costUsd;
+    await this.append({ label, ...usage, ...extra });
+  }
+
+  /**
+   * A line about the run, not a call: it carries no `costUsd`, so summing `costUsd` over the file still gives what
+   * was spent. `evidence` writes one per finished run so later runs can estimate their cost.
+   */
+  async recordRun(label: string, extra: Record<string, unknown>): Promise<void> {
+    await this.append({ label, ...extra });
+  }
+
+  private async append(fields: Record<string, unknown>): Promise<void> {
     const dir = join(this.root, '.lemmata');
     await mkdir(dir, { recursive: true });
-    const line = JSON.stringify({ ts: new Date().toISOString(), runId: this.runId, label, ...usage, ...extra });
+    const line = JSON.stringify({ ts: new Date().toISOString(), runId: this.runId, ...fields });
     await appendFile(join(dir, 'costs.jsonl'), line + '\n');
   }
 }
