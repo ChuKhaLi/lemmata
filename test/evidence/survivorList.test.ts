@@ -21,7 +21,7 @@ const config: Config = {
   costCeilingUsd: 5,
   maxPropertySkipRatio: 0.5,
   mutationThreshold: 0.8,
-  verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null },
+  verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null, mutationIgnore: [] },
 } as Config;
 
 /**

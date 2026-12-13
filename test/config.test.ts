@@ -49,7 +49,7 @@ describe('loadConfig', () => {
       init: { maxBytes: 300000, extraFiles: 10, sourceExtensions: ['.ts', '.tsx', '.js', '.mjs', '.cjs', '.py'] },
       invert: { install: null, timeoutMs: 1800000, linkNodeModules: false },
       evidence: { trial: null, wiring: null, guides: [], allowBuiltins: [], permissions: PERMS },
-      verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null },
+      verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null, mutationIgnore: [] },
       suites: {},
     });
   });
@@ -239,7 +239,7 @@ describe('loadConfig', () => {
       '  witness: meta' + NL;
 
     it('verify defaults', async () => {
-      expect((await loadConfig(root)).verify).toEqual({ vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null });
+      expect((await loadConfig(root)).verify).toEqual({ vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null, mutationIgnore: [] });
     });
 
     it('verify.mutationTotalMinutes defaults to null, accepts 60, rejects 0 and 1.5', async () => {
@@ -258,6 +258,20 @@ describe('loadConfig', () => {
       for (const bad of ['0', '1.5']) {
         await writeCfg('verify:' + NL + `  mutationTimeoutMinutes: ${bad}` + NL);
         await expect(loadConfig(root)).rejects.toThrow(/mutationTimeoutMinutes/);
+      }
+    });
+
+    it('verify.mutationIgnore defaults to [], keeps gitignore patterns as given, rejects non-strings and match-everything', async () => {
+      expect((await loadConfig(root)).verify.mutationIgnore).toEqual([]);
+      await writeCfg('verify:' + NL + '  mutationIgnore:' + NL + '    - /data' + NL + "    - '*.sqlite'" + NL);
+      expect((await loadConfig(root)).verify.mutationIgnore).toEqual(['/data', '*.sqlite']);
+      for (const bad of ['[1]', '[""]', '"/data"']) {
+        await writeCfg('verify:' + NL + `  mutationIgnore: ${bad}` + NL);
+        await expect(loadConfig(root)).rejects.toThrow(/mutationIgnore/);
+      }
+      for (const bad of ['/', '*', '**', '/*', '/**', '**/*', '.', './', '!/.worktrees']) {
+        await writeCfg('verify:' + NL + `  mutationIgnore: ['${bad}']` + NL);
+        await expect(loadConfig(root)).rejects.toThrow(/verify.mutationIgnore/);
       }
     });
 
@@ -293,6 +307,7 @@ describe('loadConfig', () => {
         mutationMinMutants: 10,
         mutationTotalMinutes: null,
         mutationConcurrency: null,
+        mutationIgnore: [],
       });
     });
 

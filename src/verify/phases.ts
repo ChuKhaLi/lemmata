@@ -192,6 +192,7 @@ export async function mutationPhase(
         testFiles: suiteFiles.get(id)!,
         vitestConfig: config.verify.vitestConfig,
         timeoutMs: config.verify.mutationTimeoutMinutes * 60_000,
+        ...(config.verify.mutationIgnore.length === 0 ? {} : { ignore: config.verify.mutationIgnore }),
       };
       const workers = config.verify.mutationConcurrency;
       const mutate = mutateOf.get(id) ?? [...targets].sort();

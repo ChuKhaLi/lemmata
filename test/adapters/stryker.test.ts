@@ -313,12 +313,15 @@ describe('runStryker hardening', () => {
           testFiles: ['tests/lemmata/a.test.ts'],
           concurrency: 1,
           timeoutFactor: 3,
+          ignore: ['/data', '*.sqlite'],
         }),
       ).rejects.toThrow(/exit 3/);
       const conf = JSON.parse(readFileSync(path.join(dir, 'seen-stryker.json'), 'utf8')) as Record<string, unknown>;
       expect(conf.mutate).toEqual(['src/a.ts:3-3', 'src/a.ts:7-7']);
       expect(conf.concurrency).toBe(1);
       expect(conf.timeoutFactor).toBe(3);
+      // verify.mutationIgnore entries come after the built-in ones.
+      expect(conf.ignorePatterns).toEqual(['/.claude/worktrees', '/.worktrees', '/data', '*.sqlite']);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
     }

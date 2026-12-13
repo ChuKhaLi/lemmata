@@ -51,6 +51,8 @@ describe('ruleCacheKey', () => {
     expect(ruleCacheKey(root, t, { ...config, verify: { ...config.verify, mutationTimeoutMinutes: 3 } })).not.toBe(k2);
     // The worker count decides how many Timeouts there are to re-check, so it is part of what a score means.
     expect(ruleCacheKey(root, t, { ...config, verify: { ...config.verify, mutationConcurrency: 2 } })).not.toBe(k2);
+    // What Stryker leaves out of its sandbox changes how long a run takes, not what a score means.
+    expect(ruleCacheKey(root, t, { ...config, verify: { ...config.verify, mutationIgnore: ['/data'] } })).toBe(k2);
     put('tests/lemmata/R-1.test.ts', "import { a } from '../../src/a';\nexport const x = a + 1;\n");
     expect(ruleCacheKey(root, t, config)).not.toBe(k2);
   });

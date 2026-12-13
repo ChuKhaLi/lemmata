@@ -17,7 +17,7 @@ const config: Config = {
   costCeilingUsd: 5,
   maxPropertySkipRatio: 0.5,
   mutationThreshold: 0.8,
-  verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null },
+  verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null, mutationIgnore: [] },
 };
 const rule = { id: 'R-money-001', target_level: 'L3', criticality: 'money' } as Rule;
 const status = { rule, achieved: 'L2', color: 'red', reasons: [], tests: [], property: null, mutation: null } as RuleStatus;
@@ -391,6 +391,29 @@ describe('mutationPhase', () => {
         config,
       );
       expect(opts[0]).not.toHaveProperty('concurrency');
+    });
+
+    it('verify.mutationIgnore reaches both the first run and the re-check; [] passes nothing', async () => {
+      const seen: (string[] | undefined)[] = [];
+      const timeout = { file: 'src/a.ts', line: 3, status: 'Timeout' as const, coveredBy: ['n [R-1]'], killedBy: [] };
+      const a = adapter(async (_r, o) => {
+        seen.push(o.ignore);
+        return seen.length === 1 ? [timeout] : [];
+      });
+      await mutationPhase(tmp, a, runOf('R-1'), [st('R-1')], { ...config, verify: { ...config.verify, mutationIgnore: ['/data'] } });
+      expect(seen).toEqual([['/data'], ['/data']]);
+      const opts: Parameters<LanguageAdapter['runMutation']>[1][] = [];
+      await mutationPhase(
+        tmp,
+        adapter(async (_r, o) => {
+          opts.push(o);
+          return [];
+        }),
+        runOf('R-1'),
+        [st('R-1')],
+        config,
+      );
+      expect(opts[0]).not.toHaveProperty('ignore');
     });
 
     describe('scope', () => {

@@ -268,6 +268,7 @@ export async function runStryker(
     killGraceMs?: number;
     concurrency?: number;
     timeoutFactor?: number;
+    ignore?: string[];
   },
 ): Promise<Mutant[]> {
   if (opts.mutate.length === 0 || opts.testFiles.length === 0) return [];
@@ -306,8 +307,9 @@ export async function runStryker(
         }),
         // Not copied into Stryker's sandbox: agent worktrees are whole copies of the repo that no test needs (one real repo:
         // 23,216 files, read and copied for every rule's run). Outside strykerStaticOptions: it changes how long a run
-        // takes, not what a score means, so it is not part of the cache key.
-        ignorePatterns: STRYKER_IGNORE,
+        // takes, not what a score means, so it is not part of the cache key. verify.mutationIgnore adds to it (a large data
+        // dir, one real repo: 1.7 GB, about 10 s per rule).
+        ignorePatterns: [...STRYKER_IGNORE, ...(opts.ignore ?? [])],
         ...(opts.concurrency === undefined ? {} : { concurrency: opts.concurrency }),
         ...(opts.timeoutFactor === undefined ? {} : { timeoutFactor: opts.timeoutFactor }),
         vitest: { configFile: path.basename(vitestCfg), ...strykerPoolOption(root) },

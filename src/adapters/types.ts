@@ -72,11 +72,12 @@ export interface LanguageAdapter {
   /** vitestConfig: the repo-relative vitest config evidence runs load (verify.vitestConfig; null = detect). */
   /**
    * mutate: repo-relative files, or `file:start-end` line ranges. concurrency / timeoutFactor: Stryker's worker count and
-   * per-mutant time limit factor (its defaults when absent; the Timeout re-check sets both).
+   * per-mutant time limit factor (its defaults when absent; the Timeout re-check sets both). ignore: extra Stryker
+   * ignorePatterns (verify.mutationIgnore), added to the built-in ones.
    */
   runMutation(
     root: string,
-    opts: { mutate: string[]; testFiles: string[]; vitestConfig?: string | null; timeoutMs?: number; concurrency?: number; timeoutFactor?: number },
+    opts: { mutate: string[]; testFiles: string[]; vitestConfig?: string | null; timeoutMs?: number; concurrency?: number; timeoutFactor?: number; ignore?: string[] },
   ): Promise<Mutant[]>;
   typecheck(root: string, files: string[], opts?: { overlayRoot?: string; tsconfig?: string | null }): Promise<TypeErrorEntry[]>;
 }

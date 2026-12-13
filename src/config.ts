@@ -61,7 +61,7 @@ export type Config = {
   /** permissions: what the processes running evidence tests may do under Node's permission model (allowWrite: repo-relative dirs). Locked. */
   evidence: { trial: boolean | null; wiring: string[] | null; guides: string[]; allowBuiltins: string[]; permissions: EvidencePermissions };
   /** vitestConfig/tsconfig: repo-relative files used to run evidence (null = detect). prepare: shell command run before evidence. witness: how the witness is recorded. buildOutputs: repo-relative globs of files `prepare` generates from repo source; modules matching them are trusted, not scanned. */
-  verify: { vitestConfig: string | null; tsconfig: string | null; prepare: string | null; witness: WitnessMode; buildOutputs: string[]; mutationTimeoutMinutes: number; mutationMinMutants: number; mutationTotalMinutes: number | null; mutationConcurrency: number | null };
+  verify: { vitestConfig: string | null; tsconfig: string | null; prepare: string | null; witness: WitnessMode; buildOutputs: string[]; mutationTimeoutMinutes: number; mutationMinMutants: number; mutationTotalMinutes: number | null; mutationConcurrency: number | null; mutationIgnore: string[] };
   /** Extra evidence suites besides the default `main` (top-level evidenceDir + verify). */
   suites: Record<string, SuiteConfig>;
 };
@@ -90,7 +90,7 @@ const DEFAULTS: Config = {
   init: { maxBytes: 300000, extraFiles: 10, sourceExtensions: ['.ts', '.tsx', '.js', '.mjs', '.cjs', '.py'] },
   invert: { install: null, timeoutMs: 1800000, linkNodeModules: false },
   evidence: { trial: null, wiring: null, guides: [], allowBuiltins: [], permissions: DEFAULT_PERMISSIONS },
-  verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null },
+  verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null, mutationIgnore: [] },
   suites: {},
 };
 
@@ -252,6 +252,8 @@ const ConfigSchema = z
         // Stryker workers for the first run of each rule (null = Stryker's own, cores - 1). Heavy tests under many workers
         // run slow enough for survivors to be reported as Timeouts (one real repo: 2 workers gave none, 15 gave 199).
         mutationConcurrency: z.number().int().positive().optional(),
+        // Extra Stryker ignorePatterns (gitignore style, `/` = repo root): kept out of its sandbox copy, e.g. a large data dir.
+        mutationIgnore: z.array(z.string().min(1)).optional(),
         mutationMinMutants: z.number().int().min(0).optional(),
       })
       .strict()
@@ -369,6 +371,12 @@ export async function loadConfig(root: string): Promise<Config> {
     for (const p of config.verify.buildOutputs) {
       if (coversEvidenceDir(p, config.evidenceDir)) {
         throw new Error(`verify.buildOutputs pattern "${p}" would match the evidence dir (evidenceDir "${config.evidenceDir}"); build outputs must not include evidence files`);
+      }
+    }
+    for (const p of config.verify.mutationIgnore) {
+      // Each would leave Stryker's sandbox without the repo (match everything) or re-include a built-in entry (negation).
+      if (/^\/?(\*\*?(\/\*\*?)*|\.?)\/?$/.test(p.trim()) || p.startsWith('!')) {
+        throw new Error(`verify.mutationIgnore pattern "${p}" is not allowed: it would ignore the whole repo, or is a negation`);
       }
     }
     // Unset: vitest picks a config by name from the root, so a higher-priority file added later must be locked too.
