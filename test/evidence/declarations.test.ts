@@ -187,6 +187,44 @@ describe('exportedDeclarations', () => {
     expect(text).toContain('kind: "circle"');
     expect(text).toContain('type: "ping"');
   });
+
+  it('keepStrings: the named files keep their string values; every other file, imported ones included, stays redacted', () => {
+    const root = repo({
+      'src/kit.ts': [
+        "import { API_KEY } from './secrets.js';",
+        "export const FACE_PROP_KIT = ['hat', 'glasses'] as const;",
+        'export const LABEL = "kit-label";',
+        'export const key = API_KEY;',
+        'export const CFG = { key: API_KEY, mode: "cfg-mode" } as const;',
+        'export class K { static readonly KEY = API_KEY; static readonly NAME = "k-name"; }',
+        'export const CAST = "cast" as unknown as typeof API_KEY;',
+      ].join('\n'),
+      'src/secrets.ts': 'export const API_KEY = "sk-live-do-not-send";\n',
+      'test/env.d.ts': 'declare const TOKEN = "dts-do-not-send";\n',
+    });
+    const { declarations } = exportedDeclarations(root, ['src/kit.ts', 'src/secrets.ts', 'test/env.d.ts'], undefined, {
+      keepStrings: new Set(['src/kit.ts']),
+    });
+    const kit = declarations.get('src/kit.ts')!;
+    expect(kit).toContain('readonly ["hat", "glasses"]');
+    expect(kit).toContain('export declare const LABEL = "kit-label";');
+    expect(kit).toContain('static readonly NAME = "k-name";');
+    // A value taken from another file is that file's: an imported secret never comes back through a target.
+    expect(kit).not.toContain('do-not-send');
+    expect(kit).toContain('export declare const key: string;');
+    expect(kit).toContain('static readonly KEY: string;');
+    expect(kit).toContain('readonly mode: string;');
+    expect(declarations.get('src/secrets.ts')).toContain('export declare const API_KEY: string;');
+    expect(declarations.get('src/secrets.ts')).not.toContain('do-not-send');
+    expect(declarations.get('test/env.d.ts')).not.toContain('do-not-send');
+  });
+
+  it('keepStrings on a .d.ts input keeps its string values', () => {
+    const root = repo({ 'src/env.d.ts': 'declare const MODE = "kept-mode";\n' });
+    const text = exportedDeclarations(root, ['src/env.d.ts'], undefined, { keepStrings: new Set(['src/env.d.ts']) }).declarations.get('src/env.d.ts')!;
+    expect(text).toContain('"kept-mode"');
+  });
+
   it('uses the given tsconfig', () => {
     // the repo root's tsconfig does not parse: only the package's own one is read
     const root = repo(

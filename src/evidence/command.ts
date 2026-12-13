@@ -204,6 +204,7 @@ function renderReview(
   survivors: SurvivorRun[] | null = null,
   proposals: ScopeProposal[] = [],
   imported: Imported = { added: [], capped: [] },
+  keptStrings: string[] = [],
 ): string {
   const proposed = draft.contract.entries.filter((e) => e.origin === 'proposed');
   const problems = [
@@ -244,6 +245,7 @@ function renderReview(
   }
   section('Testing guides sent to the writer', guides.map((g) => `- ${g.path}${g.truncated ? ' (truncated)' : ''}`));
   section('Wiring files sent to the writer', wiring.map((w) => `- ${w.path}${w.truncated ? ' (truncated)' : ''}`));
+  section('Declarations sent with their string values', keptStrings.map((p) => `- ${p}`));
   section('Imported modules added to the declarations', imported.added.map((p) => `- ${p}`));
   section(`Imported modules not sent (limit of ${MAX_IMPORTED})`, imported.capped.map((p) => `- ${p}`));
   return out.join(NL);
@@ -388,17 +390,21 @@ async function specDeclarations(
   specPlans: PlanDoc[],
   lockedContract: Contract | null,
   harnesses: string[],
-): Promise<{ declarations: Map<string, string>; failures: { file: string; reason: string }[]; helpers: Map<string, string>; imported: Imported }> {
+): Promise<{ declarations: Map<string, string>; failures: { file: string; reason: string }[]; helpers: Map<string, string>; imported: Imported; keptStrings: string[] }> {
   const wanted = new Set<string>();
   for (const p of specPlans) for (const l of p.lines) for (const m of l.matchAll(/\b[\w./-]+\.ts\b/g)) wanted.add(m[0]);
   for (const e of lockedContract?.entries ?? []) wanted.add(e.module);
+  // The files the plans and the contract name are the rules' targets: their string values (an `as const` kit's ids)
+  // are what the tests check, so they are kept. Harnesses and imported modules were not named: values stay redacted.
+  const targets = new Set(wanted);
   for (const h of harnesses) wanted.add(h);
   // A package-root suite's code is typed by its own tsconfig; main and angular suites keep the repo's tsconfig.json.
   const tsconfig = suite.root !== null ? suite.tsconfig : null;
   // Types the declared files import (Config, RuleSet, ...): without them the writer cannot build the inputs. One hop, capped.
   const reach = importedModules(root, [...wanted].sort(), tsconfig, [suite.evidenceDir]);
   const imported: Imported = { added: reach.slice(0, MAX_IMPORTED), capped: reach.slice(MAX_IMPORTED) };
-  const { declarations, failures } = exportedDeclarations(root, [...wanted, ...imported.added].sort(), tsconfig);
+  const { declarations, failures } = exportedDeclarations(root, [...wanted, ...imported.added].sort(), tsconfig, { keepStrings: targets });
+  const keptStrings = [...targets].filter((f) => declarations.has(f)).sort();
 
   const helpers = new Map<string, string>();
   const helperDir = path.join(root, ...suite.evidenceDir.split('/'), specId, 'helpers');
@@ -413,7 +419,7 @@ async function specDeclarations(
       if (text !== undefined) helpers.set(`helpers/${n}`, text);
     }
   }
-  return { declarations, failures, helpers, imported };
+  return { declarations, failures, helpers, imported, keptStrings };
 }
 
 export async function runEvidence(
@@ -658,7 +664,7 @@ export async function runEvidence(
       try {
         const specPlans = plans.filter((p) => planSpecId(p) === specId);
         const lockedContract = await loadContract(root, specId, 'locked');
-        const { declarations, failures, helpers, imported } = await specDeclarations(root, suite, specId, specPlans, lockedContract, harnesses);
+        const { declarations, failures, helpers, imported, keptStrings } = await specDeclarations(root, suite, specId, specPlans, lockedContract, harnesses);
         const base: Omit<EvidenceInput, 'rules'> = {
           root,
           specId,
@@ -722,7 +728,7 @@ export async function runEvidence(
           }
           await saveContract(root, withOtherSuites(withLockedScopes(draft.contract, lockedContract), prior, otherIds), 'draft');
           const cost = deps.meter ? deps.meter.spentUsd - before : null;
-          await writeFile(reviewFile, renderReview(specId, rules, draft, failures, cost, trialOff, wiring, wiringMissing, guides, guidesMissing, refused, runs, proposals, imported), 'utf8');
+          await writeFile(reviewFile, renderReview(specId, rules, draft, failures, cost, trialOff, wiring, wiringMissing, guides, guidesMissing, refused, runs, proposals, imported, keptStrings), 'utf8');
         } catch (e) {
           // Half-written drafts must not reach lock --accept: drop this suite's evidence drafts for the spec,
           // keeping only the contract entries and scopes another suite's run drafted.

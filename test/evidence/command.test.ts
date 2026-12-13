@@ -575,6 +575,26 @@ describe('runEvidence trial run at HEAD', () => {
     expect(review()).toMatch(/## Imported modules added to the declarations\s+- src\/clip\.ts/);
   }, T);
 
+  it("the plan's and contract's own files keep their string values; imported files and harnesses stay redacted", async () => {
+    await lockRules();
+    writeFileSync(join(root, 'src/secrets.ts'), 'export const API_KEY = "sk-imported-do-not-send";\n');
+    mkdirSync(join(root, 'test-support'), { recursive: true });
+    writeFileSync(join(root, 'test-support/harness.ts'), 'export const HARNESS_TOKEN = "harness-do-not-send";\n');
+    writeFileSync(
+      join(root, 'src/covers.ts'),
+      readFileSync(join(root, 'src/covers.ts'), 'utf8') +
+        "import { API_KEY } from './secrets.js';\nexport const KIT = ['kit-hat', 'kit-glasses'] as const;\nexport const key = API_KEY;\n",
+    );
+    const llm = fakeLlm({ [LABEL]: good });
+    await exec(llm, fakeRunner(), { trial: false });
+    const user = llm.calls[0]!.user;
+    expect(user).toContain('"kit-hat"');
+    expect(user).toContain('export declare const API_KEY: string;');
+    expect(user).toContain('export declare const HARNESS_TOKEN: string;');
+    expect(user).not.toContain('do-not-send');
+    expect(review()).toMatch(/## Declarations sent with their string values\s+- src\/covers\.ts\n\n/);
+  }, T);
+
   it('imported modules beyond 30 are listed as not sent', async () => {
     await lockRules();
     const names = Array.from({ length: 31 }, (_, i) => `m${String(i).padStart(2, '0')}`);

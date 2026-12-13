@@ -148,10 +148,15 @@ variables (a test built on what the code says about itself would check the code 
 holding `@example` is dropped. The spec's own evidence helpers (`<evidenceDir>/<specId>/helpers/`) keep all their
 comments. Comments are not redacted: keep secrets out of them.
 
-String values of constants and class fields are declared as `string`, including `as const` objects and arrays, so a
-key hardcoded in a constant is not sent; number and boolean values are kept. String literals in type aliases and
-interfaces (`kind: "circle"`), string enum values and literal function return types are still sent: keep secrets out
-of those, or out of the source. `evidence.wiring` and `evidence.guides` add files sent in full.
+String values: the files the spec's plans and the locked contract name (the rules' targets) keep the string values
+written out in them (`export const KIT = ['hat', 'glasses'] as const` is sent as is, so a test can use the ids). A value
+taken from elsewhere (`export const key = API_KEY`, imported) is declared as `string`, and so is the whole constant
+when any part of it is. In every other file (imported modules, test harnesses) string values of constants and class
+fields are declared as `string`, including `as const` objects and arrays, so a key hardcoded in a constant there is not
+sent; number and boolean values are kept. The review file lists the files sent with their string values: keep secrets
+out of those. String literals in type aliases and interfaces (`kind: "circle"`), string enum values and literal
+function return types are still sent from every file: keep secrets out of those, or out of the source.
+`evidence.wiring` and `evidence.guides` add files sent in full.
 
 ## Trial at HEAD (`evidence.trial`)
 

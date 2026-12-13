@@ -43,14 +43,35 @@ function compilerOptions(root: string, tsconfig: string): ts.CompilerOptions {
   };
 }
 
+/** Literals only (strings, numbers, booleans, arrays, objects, `as const`): no value comes from a name. */
+function writtenOut(e: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e)) return writtenOut(e.expression);
+  // `as const` only: `"x" as typeof API_KEY` would be declared with another file's value.
+  if (ts.isAsExpression(e)) return ts.isConstTypeReference(e.type) && writtenOut(e.expression);
+  if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isNumericLiteral(e) || ts.isBigIntLiteral(e)) return true;
+  if (e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword) return true;
+  if (ts.isPrefixUnaryExpression(e)) return (e.operator === ts.SyntaxKind.MinusToken || e.operator === ts.SyntaxKind.PlusToken) && writtenOut(e.operand);
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every(writtenOut);
+  if (ts.isObjectLiteralExpression(e)) {
+    return e.properties.every(
+      (p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && writtenOut(p.initializer),
+    );
+  }
+  return false;
+}
+
 /**
  * `.d.ts` output keeps the string values of constants and class fields: a literal initializer
  * (`export declare const API_KEY = "sk-...";`) or a literal type (`as const`: `readonly apiKey: "sk-..."`). In those
- * value positions strings are declared as `string`, so a hardcoded key in a constant never reaches the model. Type
+ * value positions strings are declared as `string`, so a key hardcoded in another file never reaches the model. Type
  * aliases and interfaces keep their string literals (`kind: "circle"`); numbers and booleans stay (rules pin them).
  * Not covered: string enums and literal function return types (documented in docs/config.md).
+ *
+ * `authored`: files the caller keeps values for (the rule's own targets: the tests check an `as const` kit's ids) keep a
+ * value written out as literals in that file. A value built from anything else (`export const key = API_KEY`, inferred
+ * from an imported constant) is still declared as `string`: it belongs to a file that is not a target.
  */
-const redactStrings: ts.TransformerFactory<ts.SourceFile | ts.Bundle> = (ctx) => {
+const redactStrings = (authored: boolean): ts.TransformerFactory<ts.SourceFile | ts.Bundle> => (ctx) => {
   const f = ctx.factory;
   const isStringValue = (e: ts.Expression | undefined): boolean => !!e && (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e));
   const widen = (node: ts.Node): ts.Node =>
@@ -60,7 +81,15 @@ const redactStrings: ts.TransformerFactory<ts.SourceFile | ts.Bundle> = (ctx) =>
   const valueType = (type: ts.TypeNode | undefined, init: ts.Expression | undefined): ts.TypeNode | undefined =>
     isStringValue(init) ? f.createKeywordTypeNode(ts.SyntaxKind.StringKeyword) : type && (ts.visitNode(type, widen) as ts.TypeNode);
   const keptInit = (init: ts.Expression | undefined) => (isStringValue(init) ? undefined : init);
+  const keep = (node: ts.VariableDeclaration | ts.PropertyDeclaration): boolean => {
+    if (!authored) return false;
+    const original = ts.getOriginalNode(node);
+    if (!ts.isVariableDeclaration(original) && !ts.isPropertyDeclaration(original)) return false;
+    // Without an initializer the emitted type is the annotation the file's author wrote.
+    return original.initializer === undefined || writtenOut(original.initializer);
+  };
   const visit = (node: ts.Node): ts.Node => {
+    if ((ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) && keep(node)) return node;
     if (ts.isVariableDeclaration(node)) {
       return f.updateVariableDeclaration(node, node.name, node.exclamationToken, valueType(node.type, node.initializer), keptInit(node.initializer));
     }
@@ -155,8 +184,12 @@ export function exportedDeclarations(
   root: string,
   files: string[],
   tsconfig?: string | null,
-  /** allComments: keep every comment (the spec's own evidence helpers); otherwise only type docs survive. */
-  opts: { allComments?: boolean } = {},
+  /**
+   * allComments: keep every comment (the spec's own evidence helpers); otherwise only type docs survive. keepStrings:
+   * files (as given in `files`) that keep the string values written out in them (see `redactStrings`); every other file
+   * has them declared as `string`.
+   */
+  opts: { allComments?: boolean; keepStrings?: ReadonlySet<string> } = {},
 ): DeclarationResult {
   const declarations = new Map<string, string>();
   const failures: DeclarationFailure[] = [];
@@ -178,9 +211,10 @@ export function exportedDeclarations(
     abs.set(f, a);
   }
   if (abs.size === 0) return { declarations, failures };
-  const transformers = opts.allComments ? [redactStrings] : [redactStrings, keepTypeDocs];
+  const comments = opts.allComments ? [] : [keepTypeDocs];
   const program = ts.createProgram({ rootNames: [...abs.values()], options });
   for (const [rel, a] of abs) {
+    const transformers = [redactStrings(opts.keepStrings?.has(rel) ?? false), ...comments];
     const sf = program.getSourceFile(a);
     if (!sf) {
       failures.push({ file: rel, reason: 'not part of the program' });
@@ -192,7 +226,7 @@ export function exportedDeclarations(
       continue;
     }
     // A .d.ts (e.g. a test env's binding types) emits nothing: it already is declarations. The same transforms apply,
-    // so its string values and non-type comments never reach the writer either.
+    // so its string values (unless kept) and non-type comments never reach the writer either.
     if (sf.isDeclarationFile) {
       // Re-parsed with parent pointers: the comment transform walks from a node to its source file.
       const parsed = ts.createSourceFile(sf.fileName, sf.text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
