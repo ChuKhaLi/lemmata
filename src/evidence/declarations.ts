@@ -43,6 +43,11 @@ function compilerOptions(root: string, tsconfig: string): ts.CompilerOptions {
   };
 }
 
+/** A name that may hold a credential: its string value is never sent, even from a target file. */
+const SECRET_NAME = /key|token|secret|passw|pwd|credential|auth|cookie|private|signature|salt|dsn/i;
+const secretName = (n: ts.PropertyName | ts.BindingName): boolean =>
+  (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isPrivateIdentifier(n) || ts.isNumericLiteral(n)) && SECRET_NAME.test(n.text);
+
 /** Literals only (strings, numbers, booleans, arrays, objects, `as const`): no value comes from a name. */
 function writtenOut(e: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e)) return writtenOut(e.expression);
@@ -54,7 +59,7 @@ function writtenOut(e: ts.Expression): boolean {
   if (ts.isArrayLiteralExpression(e)) return e.elements.every(writtenOut);
   if (ts.isObjectLiteralExpression(e)) {
     return e.properties.every(
-      (p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && writtenOut(p.initializer),
+      (p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && !secretName(p.name) && writtenOut(p.initializer),
     );
   }
   return false;
@@ -88,6 +93,8 @@ const redactStrings = (authored: boolean): ts.TransformerFactory<ts.SourceFile |
     // A declaration the emitter made up (`export default [API_KEY] as const` becomes `declare const _default:
     // readonly ["sk-..."]`) has no place in the file: its type is inferred, possibly from another file's value.
     if (original.pos < 0 || (original.flags & ts.NodeFlags.Synthesized) !== 0) return false;
+    // A credential-like name (API_KEY, dbPassword, clientSecret) stays redacted even when written out here.
+    if (secretName(original.name)) return false;
     // Without an initializer only an annotation the file's author wrote is kept; an inferred type is not theirs.
     return original.initializer === undefined ? original.type !== undefined : writtenOut(original.initializer);
   };

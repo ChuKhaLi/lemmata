@@ -228,6 +228,24 @@ describe('exportedDeclarations', () => {
     expect(declarations.get('src/kit.ts')).not.toContain('do-not-send');
   });
 
+  it('keepStrings: a constant or property whose name looks like a secret stays redacted', () => {
+    const root = repo({
+      'src/kit.ts': [
+        'export const API_KEY = "sk-own-do-not-send";',
+        'export const dbPassword = "pw-do-not-send";',
+        "export const CFG = { authToken: 'tok-do-not-send', mode: 'cfg-mode' } as const;",
+        'export class C { static readonly clientSecret = "cs-do-not-send"; static readonly NAME = "c-name"; }',
+        "export const KIT = ['hat'] as const;",
+      ].join('\n'),
+    });
+    const text = exportedDeclarations(root, ['src/kit.ts'], undefined, { keepStrings: new Set(['src/kit.ts']) }).declarations.get('src/kit.ts')!;
+    expect(text).not.toContain('do-not-send');
+    expect(text).toContain('export declare const API_KEY: string;');
+    expect(text).toContain('readonly mode: string;');
+    expect(text).toContain('static readonly NAME = "c-name";');
+    expect(text).toContain('readonly ["hat"]');
+  });
+
   it('keepStrings on a .d.ts input keeps its string values', () => {
     const root = repo({ 'src/env.d.ts': 'declare const MODE = "kept-mode";\n' });
     const text = exportedDeclarations(root, ['src/env.d.ts'], undefined, { keepStrings: new Set(['src/env.d.ts']) }).declarations.get('src/env.d.ts')!;

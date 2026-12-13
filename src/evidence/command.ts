@@ -394,9 +394,10 @@ async function specDeclarations(
   const wanted = new Set<string>();
   for (const p of specPlans) for (const l of p.lines) for (const m of l.matchAll(/\b[\w./-]+\.ts\b/g)) wanted.add(m[0]);
   for (const e of lockedContract?.entries ?? []) wanted.add(e.module);
-  // The files the plans and the contract name are the rules' targets: their string values (an `as const` kit's ids)
-  // are what the tests check, so they are kept. Harnesses and imported modules were not named: values stay redacted.
-  const targets = new Set(wanted);
+  // The locked contract's modules are the rules' targets, reviewed and locked: their string values (an `as const` kit's
+  // ids) are what the tests check, so they are kept. Files a plan only mentions, harnesses and imported modules stay
+  // redacted (a plan names many files, a config with a hardcoded key among them).
+  const targets = new Set((lockedContract?.entries ?? []).map((e) => e.module));
   for (const h of harnesses) wanted.add(h);
   // A package-root suite's code is typed by its own tsconfig; main and angular suites keep the repo's tsconfig.json.
   const tsconfig = suite.root !== null ? suite.tsconfig : null;

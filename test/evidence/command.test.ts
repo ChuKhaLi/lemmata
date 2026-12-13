@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -575,7 +575,7 @@ describe('runEvidence trial run at HEAD', () => {
     expect(review()).toMatch(/## Imported modules added to the declarations\s+- src\/clip\.ts/);
   }, T);
 
-  it("the plan's and contract's own files keep their string values; imported files and harnesses stay redacted", async () => {
+  it("the locked contract's modules keep their string values; plan-only files, imported files and harnesses stay redacted", async () => {
     await lockRules();
     writeFileSync(join(root, 'src/secrets.ts'), 'export const API_KEY = "sk-imported-do-not-send";\n');
     mkdirSync(join(root, 'test-support'), { recursive: true });
@@ -583,14 +583,29 @@ describe('runEvidence trial run at HEAD', () => {
     writeFileSync(
       join(root, 'src/covers.ts'),
       readFileSync(join(root, 'src/covers.ts'), 'utf8') +
-        "import { API_KEY } from './secrets.js';\nexport const KIT = ['kit-hat', 'kit-glasses'] as const;\nexport const key = API_KEY;\n",
+        "import { API_KEY } from './secrets.js';\nexport const KIT = ['kit-hat', 'kit-glasses'] as const;\nexport const key = API_KEY;\n" +
+        'export const SESSION_SECRET = "own-secret-do-not-send";\n',
     );
+    // Named in the plan text only: not a target.
+    writeFileSync(join(root, 'src/settings.ts'), 'export const MODE = "plan-only-do-not-send";\n');
+    appendFileSync(join(root, 'docs/superpowers/plans/2026-01-03-cover-cap.md'), '\nSettings live in `src/settings.ts`.\n');
+    mkdirSync(join(root, '.lemmata/contracts'), { recursive: true });
+    writeFileSync(
+      join(root, '.lemmata/contracts/cover-cap.contract.yaml'),
+      stringify({
+        specId: 'cover-cap',
+        entries: [{ module: 'src/covers.ts', export: 'pickCovers', signature: '(ids: string[]) => string[]', rules: [], origin: 'plan' }],
+      }),
+    );
+    expect((await lockAccept(root, { allowChanges: true })).exitCode).toBe(0);
     const llm = fakeLlm({ [LABEL]: good });
     await exec(llm, fakeRunner(), { trial: false });
     const user = llm.calls[0]!.user;
     expect(user).toContain('"kit-hat"');
     expect(user).toContain('export declare const API_KEY: string;');
     expect(user).toContain('export declare const HARNESS_TOKEN: string;');
+    expect(user).toContain('export declare const SESSION_SECRET: string;');
+    expect(user).toContain('export declare const MODE: string;');
     expect(user).not.toContain('do-not-send');
     expect(review()).toMatch(/## Declarations sent with their string values\s+- src\/covers\.ts\n\n/);
   }, T);
