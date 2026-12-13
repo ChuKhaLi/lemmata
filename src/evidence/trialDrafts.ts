@@ -33,7 +33,7 @@ export async function runDraftTrial(
     if (!suite.trial) {
       return fail(`lemmata: suite ${suite.name} never runs unreviewed tests (it has no runtime import guard); review its drafts by reading them`);
     }
-    const leftovers = await removeStaleTrialFiles(root, config.evidenceDir);
+    const leftovers = await removeStaleTrialFiles(root, suites.filter((s) => s.trial).map((s) => s.evidenceDir));
     const draftsRoot = path.join(root, '.lemmata', 'drafts', evidenceDraftsName(suite.name));
     const specs = (await readdir(draftsRoot, { withFileTypes: true }).catch(() => []))
       .filter((d) => d.isDirectory())

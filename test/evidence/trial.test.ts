@@ -260,7 +260,7 @@ describe('removeStaleTrialFiles', () => {
     writeFileSync(join(root, '.lemmata-setup-lemmata-AbC123.mjs'), 'x');
     writeFileSync(join(root, '.lemmata-setup-notes.txt'), 'x');
     writeFileSync(join(root, '.lemmata-vitest-notes.txt'), 'x');
-    const left = await removeStaleTrialFiles(root, 'tests/lemmata');
+    const left = await removeStaleTrialFiles(root, ['tests/lemmata']);
     expect(left).toEqual([]);
     expect(readdirSync(join(root, 'tests')).sort()).toEqual(['lemmata', 'lemmata-trialnotes']);
     expect(readdirSync(root).sort()).toEqual(['.lemmata-setup-notes.txt', '.lemmata-vitest-notes.txt', 'tests']);
@@ -268,8 +268,17 @@ describe('removeStaleTrialFiles', () => {
 
   it('an evidence dir at the root level looks for trial dirs in the root', async () => {
     mkdirSync(join(root, 'lemmata-trial-abcdef'), { recursive: true });
-    expect(await removeStaleTrialFiles(root, './lemmata/')).toEqual([]);
+    expect(await removeStaleTrialFiles(root, ['./lemmata/'])).toEqual([]);
     expect(existsSync(join(root, 'lemmata-trial-abcdef'))).toBe(false);
+  });
+
+  it('sweeps beside every evidence dir it is given (package suites too), each parent once', async () => {
+    mkdirSync(join(root, 'tests', 'lemmata-trial-aaaaaa', 'demo'), { recursive: true });
+    mkdirSync(join(root, 'packages', 'api', 'tests', 'lemmata-trial-bbbbbb', 'demo'), { recursive: true });
+    const left = await removeStaleTrialFiles(root, ['tests/lemmata', 'packages/api/tests/lemmata', 'tests/lemmata-other']);
+    expect(left).toEqual([]);
+    expect(existsSync(join(root, 'tests', 'lemmata-trial-aaaaaa'))).toBe(false);
+    expect(existsSync(join(root, 'packages', 'api', 'tests', 'lemmata-trial-bbbbbb'))).toBe(false);
   });
 });
 

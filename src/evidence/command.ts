@@ -450,7 +450,7 @@ export async function runEvidence(
     const mainOnly = "lemmata: --survivors is for main-suite rules only (survivor lists come from verify's mutation run of the main suite)";
     if (opts.survivors && suite.name !== MAIN_SUITE) return fail(`${mainOnly}; --suite ${suite.name} was given`);
     // A trial killed too hard to clean up leaves unreviewed tests that vitest's default include would run.
-    const leftovers = await removeStaleTrialFiles(root, config.evidenceDir);
+    const leftovers = await removeStaleTrialFiles(root, suites.filter((s) => s.trial).map((s) => s.evidenceDir));
     const lock = await checkLock(root, config);
     if (lock === 'missing') {
       return fail('lemmata: rules are not locked; run lemmata lock --accept (no .lemmata/lock.json)');

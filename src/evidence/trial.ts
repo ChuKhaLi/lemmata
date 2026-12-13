@@ -178,14 +178,17 @@ export async function trialRun(
 
 /**
  * Leftovers of a trial that was killed too hard to clean up (SIGKILL, power loss): `lemmata-trial-*` dirs
- * beside the evidence dir and wrapper `.lemmata-vitest-*.config.mjs` and meta-mode `.lemmata-setup-*.mjs` files in the root. Both hold or
- * include unreviewed tests that vitest's default include would run. Returns the paths it could not remove.
+ * beside each given evidence dir (every suite that can trial) and wrapper `.lemmata-vitest-*.config.mjs` and meta-mode
+ * `.lemmata-setup-*.mjs` files in the root. Both hold or include unreviewed tests that vitest's default include would run.
+ * Returns the paths it could not remove, each once.
  */
-export async function removeStaleTrialFiles(root: string, evidenceDir: string): Promise<string[]> {
-  const parent = path.join(root, ...evidenceDir.split(/[\\/]/).filter((s) => s !== '' && s !== '.').slice(0, -1));
+export async function removeStaleTrialFiles(root: string, evidenceDirs: string[]): Promise<string[]> {
+  const parents = new Set(evidenceDirs.map((d) => path.join(root, ...d.split(/[\\/]/).filter((s) => s !== '' && s !== '.').slice(0, -1))));
   const stale: string[] = [];
-  for (const e of await readdir(parent, { withFileTypes: true }).catch(() => [])) {
-    if (e.isDirectory() && /^lemmata-trial-[0-9a-f]+$/.test(e.name)) stale.push(path.join(parent, e.name));
+  for (const parent of parents) {
+    for (const e of await readdir(parent, { withFileTypes: true }).catch(() => [])) {
+      if (e.isDirectory() && /^lemmata-trial-[0-9a-f]+$/.test(e.name)) stale.push(path.join(parent, e.name));
+    }
   }
   for (const e of await readdir(root, { withFileTypes: true }).catch(() => [])) {
     if (e.isFile() && /^\.lemmata-(vitest-.+\.config|setup-.+)\.mjs$/.test(e.name)) stale.push(path.join(root, e.name));
