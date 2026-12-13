@@ -33,9 +33,11 @@ program
   .option('--root <dir>', 'repository root', '.')
   .option('--cache', 'read and write the per-rule mutation score cache (outside the repo; ignored when CI is set)')
   .option('--no-mutation', 'skip mutation testing: rules grade at most L2 (a quick check; the cache is left as it is)')
-  .action(async (o: { root: string; cache?: boolean; mutation: boolean }) =>
-    finish(await verify(resolve(o.root), undefined, { cache: o.cache === true, mutation: o.mutation })),
-  );
+  .option('--accept-timeouts', 'with --cache, serve a rule whose last run timed out from the cache instead of running it again')
+  .action(async (o: { root: string; cache?: boolean; mutation: boolean; acceptTimeouts?: boolean }) => {
+    if (o.acceptTimeouts && !o.cache) return finish({ exitCode: 2, summary: 'lemmata: --accept-timeouts only applies with --cache\n' });
+    finish(await verify(resolve(o.root), undefined, { cache: o.cache === true, mutation: o.mutation, acceptTimeouts: o.acceptTimeouts === true }));
+  });
 
 async function lock(o: { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; spec?: string; root: string }): Promise<CliResult> {
   const root = resolve(o.root);

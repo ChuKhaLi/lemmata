@@ -61,8 +61,15 @@ export function reportPath(root: string, specId: string): string {
 
 export type VerifyRun = { result: CliResult; statuses: Map<string, { color: Color; achieved: Level; reasons: string[] }> | null };
 
-/** cache: read and write the per-rule mutation score cache (opt-in; never when CI is set). */
-export async function verify(root: string, adapter: LanguageAdapter = vitestAdapter, opts: { cache?: boolean; mutation?: boolean } = {}): Promise<CliResult> {
+/**
+ * cache: read and write the per-rule mutation score cache (opt-in; never when CI is set).
+ * acceptTimeouts: serve a cached timeout from its first strike (only acts with the cache).
+ */
+export async function verify(
+  root: string,
+  adapter: LanguageAdapter = vitestAdapter,
+  opts: { cache?: boolean; mutation?: boolean; acceptTimeouts?: boolean } = {},
+): Promise<CliResult> {
   // The build the tests need runs once here, never inside verifyRun (invert calls that many times per tree).
   // A config that does not load is verifyRun's to report.
   const config = await loadConfig(root).catch(() => null);
@@ -77,6 +84,7 @@ export async function verify(root: string, adapter: LanguageAdapter = vitestAdap
     cache: opts.cache === true && !process.env.CI,
     prepareMs,
     ...(opts.mutation === false ? { mutation: false } : {}),
+    ...(opts.acceptTimeouts === true ? { acceptTimeouts: true } : {}),
     onProgress: (line) => void process.stderr.write(line + String.fromCharCode(10)),
   })).result;
 }
@@ -91,8 +99,9 @@ export async function verifyRun(
    * nodeFlags: the flags that Node accepts (default process.allowedNodeEnvironmentFlags; tests), for the detection.
    * launcher: the process facts launcherLine reads (default process; tests).
    * cache: read and write the per-rule mutation score cache (default false; only `verify` sets it).
+   * acceptTimeouts: serve a cached timeout from its first strike (default false; only `verify` sets it).
    */
-  opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; prepareMs?: number; onProgress?: (line: string) => void } = {},
+  opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; acceptTimeouts?: boolean; prepareMs?: number; onProgress?: (line: string) => void } = {},
 ): Promise<VerifyRun> {
   // The static scan's cheats (approved findings left out), kept for the summary when the test runner then fails.
   let scanned: Cheat[] = [];
@@ -225,6 +234,7 @@ export async function verifyRun(
           ? metaUnavailable(mutationCandidates(mainStatuses()))
           : await mutationPhase(root, adapters.get(MAIN_SUITE)!, runs.get(MAIN_SUITE)!, mainStatuses(), config, cache, {
               onProgress: opts.onProgress,
+              acceptTimeouts: opts.acceptTimeouts === true,
               scopes: await lockedScopes(root, graded.map(({ set }) => set)),
             });
     const mutationMs = scores === null ? null : Date.now() - mutationStart;

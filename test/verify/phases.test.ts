@@ -664,6 +664,38 @@ describe('mutationPhase', () => {
         await runOnce({ ...config, verify: { ...config.verify, mutationTimeoutMinutes: 30 } });
         expect(calls).toBe(3);
       });
+      it('acceptTimeouts: a cached timeout or too-many-timeouts with one strike is served without a run; the entry is left as it is', async () => {
+        const cache = openMutationCache(tmp, cacheFile());
+        cache.set('R-1', keyOf('R-1'), { covered: 0, killed: 0, unavailable: 'timeout', strikes: 1 });
+        cache.set('R-2', keyOf('R-2'), { covered: 0, killed: 0, unavailable: 'too-many-timeouts', strikes: 1 });
+        let calls = 0;
+        const lines: string[] = [];
+        const scores = await mutationPhase(tmp, adapter(async () => { calls++; return []; }), runOf('R-1', 'R-2'), [st('R-1'), st('R-2')], config, cache, {
+          acceptTimeouts: true,
+          onProgress: (l) => lines.push(l),
+        });
+        expect(calls).toBe(0);
+        expect(lines).toEqual([]);
+        expect(scores?.get('R-1')).toEqual({ covered: 0, killed: 0, score: 0, unavailable: 'timeout', cached: true });
+        expect(scores?.get('R-2')).toEqual({ covered: 0, killed: 0, score: 0, unavailable: 'too-many-timeouts', cached: true });
+        // Still one strike: a later run without the flag tries the rule again.
+        expect(cache.get('R-1', keyOf('R-1'))?.strikes).toBe(1);
+      });
+      it('without acceptTimeouts a cached timeout with one strike runs again', async () => {
+        const cache = openMutationCache(tmp, cacheFile());
+        cache.set('R-1', keyOf('R-1'), { covered: 0, killed: 0, unavailable: 'timeout', strikes: 1 });
+        let calls = 0;
+        await mutationPhase(tmp, adapter(async () => { calls++; return []; }), runOf('R-1'), [st('R-1')], config, cache, { acceptTimeouts: false });
+        expect(calls).toBe(1);
+      });
+      it('acceptTimeouts does not serve a timeout cached under another key (a longer limit still runs)', async () => {
+        const cache = openMutationCache(tmp, cacheFile());
+        cache.set('R-1', keyOf('R-1'), { covered: 0, killed: 0, unavailable: 'timeout', strikes: 1 });
+        let calls = 0;
+        const longer = { ...config, verify: { ...config.verify, mutationTimeoutMinutes: 30 } };
+        await mutationPhase(tmp, adapter(async () => { calls++; return []; }), runOf('R-1'), [st('R-1')], longer, cache, { acceptTimeouts: true });
+        expect(calls).toBe(1);
+      });
       it('too-many-timeouts is cached like a timeout: served from the second in a row', async () => {
         const file = cacheFile();
         let calls = 0;

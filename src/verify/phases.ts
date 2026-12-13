@@ -88,9 +88,10 @@ export async function mutationPhase(
   cache: MutationCache | null = null,
   /**
    * onProgress: one line per rule that ran (or was skipped by the budget). now: clock, for tests. scopes: each rule's
-   * locked scope entries; a rule without one is scored on its whole targets.
+   * locked scope entries; a rule without one is scored on its whole targets. acceptTimeouts: serve a cached timeout
+   * from its first strike.
    */
-  opts: { onProgress?: (line: string) => void; now?: () => number; scopes?: ReadonlyMap<string, string[]> } = {},
+  opts: { onProgress?: (line: string) => void; now?: () => number; scopes?: ReadonlyMap<string, string[]>; acceptTimeouts?: boolean } = {},
 ): Promise<Map<string, MutationScore> | null> {
   const now = opts.now ?? Date.now;
   const candidates = mutationCandidates(statuses);
@@ -139,7 +140,9 @@ export async function mutationPhase(
       const prior = cache && whole !== null ? cache.get(id, whole) : null;
       if (prior?.survivors) hit = prior;
     }
-    if (hit?.unavailable && (hit.strikes ?? 1) >= 2) {
+    // acceptTimeouts (`verify --accept-timeouts`): the first strike is served too. The entry keeps its count, so a
+    // later run without the flag still tries the rule again.
+    if (hit?.unavailable && ((hit.strikes ?? 1) >= 2 || opts.acceptTimeouts === true)) {
       scores.set(id, { covered: 0, killed: 0, score: 0, unavailable: hit.unavailable, cached: true });
     } else if (hit?.unavailable) {
       // One timeout so far: run again (the machine may have been busy); a second one in a row is cached for good.

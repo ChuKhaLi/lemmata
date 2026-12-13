@@ -213,9 +213,16 @@ describe('lemmata CLI', () => {
     [['lock', '--bogus']],
     [['lock', '--allow-changes']],
     [['verify', '--nope']],
+    [['verify', '--accept-timeouts']],
   ])('usage error %j -> exit 2', (args) => {
     const r = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
     expect(r.status).toBe(2);
+  });
+
+  it('verify --accept-timeouts without --cache -> exit 2 naming --cache, before any run', () => {
+    const r = spawnSync(process.execPath, [cli, 'verify', '--accept-timeouts', '--root', copy(false)], { encoding: 'utf8' });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toBe('lemmata: --accept-timeouts only applies with --cache\n');
   });
 
   it('lock --accept --allow-changes parses (no drafts -> plain accept)', () => {
