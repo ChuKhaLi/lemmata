@@ -85,8 +85,11 @@ const redactStrings = (authored: boolean): ts.TransformerFactory<ts.SourceFile |
     if (!authored) return false;
     const original = ts.getOriginalNode(node);
     if (!ts.isVariableDeclaration(original) && !ts.isPropertyDeclaration(original)) return false;
-    // Without an initializer the emitted type is the annotation the file's author wrote.
-    return original.initializer === undefined || writtenOut(original.initializer);
+    // A declaration the emitter made up (`export default [API_KEY] as const` becomes `declare const _default:
+    // readonly ["sk-..."]`) has no place in the file: its type is inferred, possibly from another file's value.
+    if (original.pos < 0 || (original.flags & ts.NodeFlags.Synthesized) !== 0) return false;
+    // Without an initializer only an annotation the file's author wrote is kept; an inferred type is not theirs.
+    return original.initializer === undefined ? original.type !== undefined : writtenOut(original.initializer);
   };
   const visit = (node: ts.Node): ts.Node => {
     if ((ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) && keep(node)) return node;

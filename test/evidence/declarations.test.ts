@@ -219,6 +219,15 @@ describe('exportedDeclarations', () => {
     expect(declarations.get('test/env.d.ts')).not.toContain('do-not-send');
   });
 
+  it('keepStrings: a declaration the emitter makes up (export default) never keeps an imported value', () => {
+    const root = repo({
+      'src/kit.ts': ["import { API_KEY } from './secrets.js';", 'export default [API_KEY] as const;'].join('\n'),
+      'src/secrets.ts': 'export const API_KEY = "sk-live-do-not-send";\n',
+    });
+    const { declarations } = exportedDeclarations(root, ['src/kit.ts'], undefined, { keepStrings: new Set(['src/kit.ts']) });
+    expect(declarations.get('src/kit.ts')).not.toContain('do-not-send');
+  });
+
   it('keepStrings on a .d.ts input keeps its string values', () => {
     const root = repo({ 'src/env.d.ts': 'declare const MODE = "kept-mode";\n' });
     const text = exportedDeclarations(root, ['src/env.d.ts'], undefined, { keepStrings: new Set(['src/env.d.ts']) }).declarations.get('src/env.d.ts')!;
