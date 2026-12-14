@@ -53,6 +53,7 @@ function grade(
     lock?: LockViolation[] | 'missing';
     broken?: BrokenFile[];
     mutation?: Map<string, MutationScore> | null;
+    skipped?: ReadonlySet<string>;
   } = {},
 ) {
   return gradeRules({
@@ -62,6 +63,7 @@ function grade(
     lock: extra.lock ?? [],
     broken: extra.broken ?? [],
     mutation: extra.mutation ?? null,
+    ...(extra.skipped ? { skipped: extra.skipped } : {}),
     config,
   });
 }
@@ -210,6 +212,15 @@ describe('gradeRules', () => {
       expect(s.color).toBe('red');
       expect(s.reasons).toContain('cheat:todo');
     }
+  });
+  it('empty-ruleIds cheat in a skipped (superseded-only) evidence file is no orphan; elsewhere it still is', () => {
+    const cheats: Cheat[] = [{ file: '.\\tests\\lemmata\\old.test.ts', line: 1, code: 'source-map-comment', ruleIds: [] }];
+    const run = { outcomes: [t('pass')], witnessed: W };
+    const [kept] = grade([rule()], run, { cheats, skipped: new Set(['tests/lemmata/old.test.ts']) });
+    expect(kept).toMatchObject({ color: 'green', reasons: [] });
+    const [orphaned] = grade([rule()], run, { cheats, skipped: new Set(['tests/lemmata/other.test.ts']) });
+    expect(orphaned.color).toBe('red');
+    expect(orphaned.reasons).toContain('cheat:source-map-comment');
   });
   it('empty-ruleIds cheat in a file holding another rules tests only reddens that rule', () => {
     const cheats: Cheat[] = [{ file: 'tests/lemmata/b.test.ts', line: 1, code: 'skip', ruleIds: [] }];

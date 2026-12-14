@@ -38,6 +38,11 @@ export type GradeInput = {
   broken: BrokenFile[];
   /** null = mutation phase not run (L3 is then never reached). */
   mutation: Map<string, MutationScore> | null;
+  /**
+   * Evidence files the scan saw but verify did not run because every rule they name is superseded. A cheat naming no
+   * rule in one of them belongs to that file alone: it is not an orphan.
+   */
+  skipped?: ReadonlySet<string>;
 };
 
 const norm = (p: string): string => p.replaceAll('\\', '/').replace(/^(\.\/)+/, '');
@@ -54,8 +59,9 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
   const { run, lock, config } = input;
   const outcomeFiles = new Set(run.outcomes.map((o) => norm(o.file)));
   const cheats = input.cheats.map((c) => ({ ...c, file: norm(c.file) }));
+  const skipped = new Set([...(input.skipped ?? [])].map(norm));
   // A cheat naming no rule and sitting in no known test file cannot be attributed: it taints every rule.
-  const orphan = (c: Cheat): boolean => c.ruleIds.length === 0 && !outcomeFiles.has(c.file);
+  const orphan = (c: Cheat): boolean => c.ruleIds.length === 0 && !outcomeFiles.has(c.file) && !skipped.has(c.file);
   return input.rules.map((rule): RuleStatus => {
     const tests = run.outcomes.filter((o) => o.ruleIds.includes(rule.id));
     const testFiles = new Set(tests.map((o) => norm(o.file)));

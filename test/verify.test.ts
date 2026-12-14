@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -1619,10 +1619,13 @@ describe('verifyRun superseded rules', () => {
       '',
     ].join(NL);
   /** R-demo-001 (L3) is superseded by `by` (default R-new-001); R-demo-002 and R-new-001 are active. */
-  const setup = async (o: { by?: string[]; newSpec?: string; oldSkip?: boolean; otherSet?: boolean } = {}) => {
+  const setup = async (o: { by?: string[]; oldSkip?: boolean; oldExtra?: string; otherSet?: boolean } = {}) => {
     const dir = copyFixture('sample-app');
     rmSync(path.join(dir, 'tests/lemmata/cap.test.ts'));
-    writeFileSync(path.join(dir, 'tests/lemmata/old.test.ts'), testFile(['R-demo-001'], o.oldSkip ? '.skip' : ''));
+    writeFileSync(path.join(dir, 'tests/lemmata/old.test.ts'), testFile(['R-demo-001'], o.oldSkip ? '.skip' : '') + (o.oldExtra ?? ''));
+    mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs/2026-12-01-demo.md'), '# demo' + NL);
+    writeFileSync(path.join(dir, 'docs/2026-12-10-new.md'), '# new' + NL);
     writeFileSync(path.join(dir, 'tests/lemmata/mixed.test.ts'), testFile(['R-demo-001', 'R-demo-002']));
     writeFileSync(path.join(dir, 'tests/lemmata/plain.test.ts'), testFile([]));
     writeFileSync(path.join(dir, 'tests/lemmata/new.test.ts'), testFile(['R-new-001']));
@@ -1632,7 +1635,7 @@ describe('verifyRun superseded rules', () => {
     );
     writeFileSync(
       path.join(dir, '.lemmata/rules/new.rules.yaml'),
-      [`spec: ${o.newSpec ?? 'docs/2026-12-10-new.md'}`, 'specId: new', 'rules:', ruleYaml('R-new-001', 'L2'), ''].join(NL),
+      ['spec: docs/2026-12-10-new.md', 'specId: new', 'rules:', ruleYaml('R-new-001', 'L2'), ''].join(NL),
     );
     if (o.otherSet) {
       writeFileSync(
@@ -1672,11 +1675,17 @@ describe('verifyRun superseded rules', () => {
     expect(result.summary).toContain(`new: 🔴 0 🟡 0 🟢 1${NL}`);
   });
 
-  it('a renamed newer spec (date changed) keeps the old rule superseded', { timeout: 120_000 }, async () => {
-    const { dir, adapter, log } = await setup({ newSpec: 'docs/2026-12-20-new-renamed.md' });
-    const { statuses } = await verifyRun(dir, adapter, { mutation: false });
+  it.each(['docs/2026-11-01-new.md', 'docs/new.md'])('the newer spec renamed after accept (to %s) keeps the old rule superseded', { timeout: 120_000 }, async (to) => {
+    const { dir, adapter, log } = await setup();
+    renameSync(path.join(dir, 'docs/2026-12-10-new.md'), path.join(dir, to));
+    const newRules = path.join(dir, '.lemmata/rules/new.rules.yaml');
+    writeFileSync(newRules, readFileSync(newRules, 'utf8').replace('spec: docs/2026-12-10-new.md', `spec: ${to}`));
+    await lockAccept(dir, { allowChanges: true });
+    const { result, statuses } = await verifyRun(dir, adapter, { mutation: false });
+    expect(readFileSync(newRules, 'utf8')).toContain(`spec: ${to}`);
     expect(statuses?.has('R-demo-001')).toBe(false);
     expect(log.runs[0]).not.toContain('tests/lemmata/old.test.ts');
+    expect(result.exitCode).toBe(0);
   });
 
   it('a dangling marker grades the rule again with superseded-by-missing and runs its file', { timeout: 120_000 }, async () => {
@@ -1700,5 +1709,17 @@ describe('verifyRun superseded rules', () => {
     const { result } = await verifyRun(dir, adapter, { mutation: false });
     expect(log.runs[0]).not.toContain('tests/lemmata/old.test.ts');
     expect(result.summary).toMatch(/cheat skip at tests\/lemmata\/old\.test\.ts:3/);
+    // The cheat is tagged only to the superseded rule: it blocks nothing.
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('a cheat naming no rule in a skipped superseded-only file is listed but turns no active rule red', { timeout: 120_000 }, async () => {
+    const { dir, adapter, log } = await setup({ oldExtra: 'export const loose = 1 as any;' + NL });
+    const { result, statuses } = await verifyRun(dir, adapter, { mutation: false });
+    expect(log.runs[0]).not.toContain('tests/lemmata/old.test.ts');
+    expect(result.summary).toMatch(/cheat any-cast at tests\/lemmata\/old\.test\.ts:4/);
+    expect(statuses?.get('R-demo-002')?.color).toBe('green');
+    expect(statuses?.get('R-new-001')?.color).toBe('green');
+    expect(result.exitCode).toBe(0);
   });
 });
