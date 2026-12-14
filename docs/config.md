@@ -566,3 +566,59 @@ Existing files are never rewritten, so `lock --accept` only adds files. In this 
 and one review file. The review adds `## Survivors` (per rule: survivors, score, batches, files) and
 `## Not about the rule` (`- S<n> file:line — reason`, per rule) for survivors the writer judged equivalent or outside
 the rule; those are sent again on a later run if they still survive.
+
+## Superseded rules
+
+Each spec is its own locked rule set. When a later spec changes behaviour an earlier one described, the code follows
+the later spec, yet the earlier spec's locked rule would still be graded and turn red. Superseding records that a
+newer rule replaced an older one, with a reason, after a person confirmed it.
+
+**Order.** A spec is older when the `YYYY-MM-DD` at the start of its file name is earlier. Specs without a date, or
+with the same date, are never compared.
+
+**Proposals.** `lemmata lock` drafts specs oldest first. After drafting a spec it makes one more model call (through
+the same cost meter and `costCeilingUsd`) that compares the spec's rules with the active rules of older specs (locked
+ones and those drafted earlier in the same run). For specs already locked, `lemmata lock --check-superseded` makes
+only that call and drafts no rules:
+
+- without `--spec`: every locked spec against its older locked specs;
+- with `--spec <pathOrSpecId>`: that spec against its older specs, and each newer locked spec against it (what
+  replaced its rules).
+
+Proposals go to `.lemmata/drafts/<newer specId>.supersedes.yaml` (one entry per old rule: `rule`, `by`, `reason`).
+The review lists them under `## Rules this spec replaces` with every statement, the spec files and the reason: in
+`<specId>.review.md` when drafting, in `<specId>.supersedes.review.md` for `--check-superseded`. When a newer rule
+changes only part of an old rule, it is not a supersede: it is listed under `## Rules to edit by hand`, and you reword
+the old rule yourself (an ordinary locked-rule change). A spec whose `.supersedes.yaml` is still pending is not
+checked again; delete the file to re-check. When the model call fails, the review says
+`Superseded-rule check did not run: <message>` (`--check-superseded` then exits 1); at the cost ceiling the command
+stops and lists the specs done and not done (exit 2).
+
+**Confirm or reject.** Keep an entry in the `.supersedes.yaml` to confirm it, delete it to reject it. You may add an
+entry by hand; it is checked the same way.
+
+**Accept.** `lock --accept --allow-changes` applies the kept entries: the old rule stays in its locked rule set and
+gains a marker,
+
+```yaml
+supersededBy:
+  rules: [R-newer-001]
+  reason: the newer spec sets the cap
+```
+
+and the summary lists each rule superseded. Without `--allow-changes` accept refuses, as for any other change to a
+locked rule. It refuses (exit 2, nothing written, `--allow-changes` cannot approve it) an entry whose old rule is
+neither locked nor being accepted, is already superseded, or whose id is used by more than one spec; and an entry
+naming a newer rule that is neither locked nor being accepted, or whose spec is not dated later than the old rule's.
+Re-drafting the old spec keeps the marker, so the rule stays superseded. To undo a supersede, delete the marker in the
+locked rule set and accept with `--allow-changes`.
+
+**Verify.** A superseded rule is not graded: no level, no color, never red or yellow, never blocks, no mutation run.
+The report lists it under `## Superseded` with the newer rule ids and the reason. If a rule named in `supersededBy`
+no longer exists (removed, renumbered, its spec's set gone), the marker dangles and the old rule is graded again, with
+the reason `superseded-by-missing`.
+
+**Evidence.** An evidence file whose rule ids are all superseded is not run: its tests are about behaviour the code
+has left. A file that also tags an active rule runs as before, fail-closed (its run errors, broken files and cheats
+still count against the whole run). The static cheat scan still covers every evidence file, run or not.
+`lemmata evidence` drafts no tests for superseded rules; `check-plan` and `init` leave them out.

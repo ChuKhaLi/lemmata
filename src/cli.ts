@@ -14,6 +14,7 @@ import { acceptDrafts, lockDraft } from './lock/draft.js';
 import { runCheckPlan } from './plan/check.js';
 import { defaultReviewers } from './review/review.js';
 import { superpowersAdapter } from './specs/superpowers.js';
+import { checkSuperseded } from './supersede/check.js';
 import { reexecWithSigusr1Disabled } from './reexec.js';
 import { addTrialFlags } from './trialFlag.js';
 import { verify, type CliResult } from './verify.js';
@@ -39,8 +40,11 @@ program
     finish(await verify(resolve(o.root), undefined, { cache: o.cache === true, mutation: o.mutation, acceptTimeouts: o.acceptTimeouts === true }));
   });
 
-async function lock(o: { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; spec?: string; root: string }): Promise<CliResult> {
+type LockOpts = { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; checkSuperseded?: boolean; spec?: string; root: string };
+
+async function lock(o: LockOpts): Promise<CliResult> {
   const root = resolve(o.root);
+  if (o.checkSuperseded && o.accept) return { exitCode: 2, summary: 'lemmata: --check-superseded writes proposals only; run it without --accept\n' };
   if (o.allowChanges && !o.accept) return { exitCode: 2, summary: 'lemmata: --allow-changes only applies with --accept\n' };
   if (o.keepDrafts && !o.accept) return { exitCode: 2, summary: 'lemmata: --keep-drafts only applies with --accept\n' };
   try {
@@ -49,6 +53,7 @@ async function lock(o: { accept?: boolean; allowChanges?: boolean; keepDrafts?: 
     const meter = new CostMeter(root, config.costCeilingUsd);
     // API backend: throws before any call when the model has no price.
     const extractor = createClaudeClient(config, meter);
+    if (o.checkSuperseded) return await checkSuperseded(root, { adapter: superpowersAdapter, extractor, reviewers: [], skipped: [], meter }, { spec: o.spec });
     const { reviewers, skipped } = defaultReviewers(config, meter);
     return await lockDraft(root, { adapter: superpowersAdapter, extractor, reviewers, skipped, meter }, { spec: o.spec });
   } catch (e) {
@@ -62,9 +67,13 @@ program
   .option('--accept', 'promote drafts to locked rules and hash them (no LLM calls)')
   .option('--allow-changes', 'with --accept: approve changes to or removal of already-locked rules, and changed evidence, setup files or test target of a suite without a runtime import guard (web)')
   .option('--keep-drafts', 'with --accept: promote no drafts, only re-lock already-locked files (e.g. an edited config) and leave every draft pending')
-  .option('--spec <pathOrSpecId>', 'draft only this spec (repo-relative path); with --accept, promote only this spec\'s drafts (a specId, e.g. cover-cap)')
+  .option(
+    '--check-superseded',
+    'for specs already locked: propose which locked rules of older specs the newer specs replace (.lemmata/drafts/<specId>.supersedes.yaml); drafts no rules',
+  )
+  .option('--spec <pathOrSpecId>', 'draft only this spec (repo-relative path); with --accept, promote only this spec\'s drafts (a specId, e.g. cover-cap); with --check-superseded, check this locked spec both ways')
   .option('--root <dir>', 'repository root', '.')
-  .action(async (o: { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; spec?: string; root: string }) => finish(await lock(o)));
+  .action(async (o: LockOpts) => finish(await lock(o)));
 
 async function checkPlanCmd(o: { plan?: string; spec?: string; root: string }): Promise<CliResult> {
   const root = resolve(o.root);

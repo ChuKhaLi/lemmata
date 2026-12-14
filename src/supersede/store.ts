@@ -13,6 +13,8 @@ export const SupersedesFileSchema = z.object({
 });
 
 export const supersedesDraftPath = (root: string, specId: string): string => join(draftsDir(root), `${specId}${SUFFIX}`);
+/** Review file of `lock --check-superseded`, apart from `<specId>.review.md` so a pending rule draft's review stays. */
+export const supersedesReviewPath = (root: string, specId: string): string => join(draftsDir(root), `${specId}.supersedes.review.md`);
 
 /** Writes the proposals of one spec; no entries means no file (a stale one is removed). */
 export async function saveSupersedesDraft(root: string, specId: string, entries: SupersedeProposal[]): Promise<void> {

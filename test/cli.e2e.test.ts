@@ -225,6 +225,18 @@ describe('lemmata CLI', () => {
     expect(r.stderr).toBe('lemmata: --accept-timeouts only applies with --cache\n');
   });
 
+  it.each([
+    [['--accept'], 'lemmata: --check-superseded writes proposals only; run it without --accept\n'],
+    [['--allow-changes'], 'lemmata: --allow-changes only applies with --accept\n'],
+    [['--keep-drafts'], 'lemmata: --keep-drafts only applies with --accept\n'],
+  ])('lock --check-superseded %j -> exit 2 usage error, nothing run', (extra, stderr) => {
+    const dir = copy(false);
+    const r = run(dir, 'lock', '--check-superseded', ...extra);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toBe(stderr);
+    expect(existsSync(path.join(dir, '.lemmata/drafts'))).toBe(false);
+  });
+
   it('lock --accept --allow-changes parses (no drafts -> plain accept)', () => {
     const dir = copy();
     const r = run(dir, 'lock', '--accept', '--allow-changes');

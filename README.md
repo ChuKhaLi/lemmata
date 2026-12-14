@@ -53,13 +53,18 @@ first lock records those as approved and lists each one to read; see
 [Approved findings in reached modules](docs/config.md#approved-findings-in-reached-modules)). To re-lock an edited config
 while drafts are still under review, use `lock --accept --keep-drafts --allow-changes`: it promotes no drafts.
 
+When a newer spec changes what an older spec said, `lock` proposes which older locked rules the newer rules replace;
+confirm them in the review and accept with `--allow-changes`. For specs already locked, run
+`lemmata lock --check-superseded [--spec <pathOrSpecId>]`. A superseded rule is no longer graded; see
+[Superseded rules](docs/config.md#superseded-rules).
+
 Specs are read from `docs/superpowers/specs/*-design.md` (the rule set id is the file name without `-design.md`); `check-plan` reads plans from `docs/superpowers/plans/*.md`.
 
 ## Commands
 
 | command | what it does |
 |---|---|
-| `lemmata lock [--accept] [--allow-changes] [--keep-drafts] [--spec <pathOrSpecId>]` | draft rules from specs; with `--accept`, lock reviewed drafts (`--keep-drafts`: promote none, only re-lock already-locked files) |
+| `lemmata lock [--accept] [--allow-changes] [--keep-drafts] [--check-superseded] [--spec <pathOrSpecId>]` | draft rules from specs (and propose which locked rules of older specs they replace); with `--accept`, lock reviewed drafts (`--keep-drafts`: promote none, only re-lock already-locked files); `--check-superseded` only proposes replaced rules for specs already locked and drafts no rules (see [Superseded rules](docs/config.md#superseded-rules)) |
 | `lemmata evidence [--spec <specId>] [--rule <id...>] [--suite <name>] [--all] [--survivors] [--trial]` | draft evidence tests from locked rules: by default the blocking rules (criticality in `blockOn`) that have no evidence yet, `--all` adds the others, `--rule` names exactly which; prints the number of rules and an estimated cost first, and stops before any call when the estimate is above `costCeilingUsd`; `--trial` also runs the drafts against the current code before review (off by default; `evidence.trial: true` in config sets it too); `--survivors` aims new tests at the surviving mutants of the last `verify --cache` |
 | `lemmata trial [--spec <specId>] [--suite <name>]` | run the evidence drafts waiting for review (`.lemmata/drafts/`) against the current code and list each test that does not pass, with its first error; no model call, the drafts are not changed (edit them, run it again, then `lock --accept`). Like `--trial`, it runs unreviewed tests with only basic environment variables: not isolation |
 | `lemmata verify [--cache [--accept-timeouts]] [--no-mutation]` | run the evidence and grade each rule; `--cache` keeps per-rule mutation scores outside the repo (ignored when `CI` is set); `--accept-timeouts` serves a rule whose last mutation run timed out from the cache instead of running it again (a timeout is otherwise retried once); `--no-mutation` skips mutation testing for a quick check (rules grade at most L2; an L3 rule held only by mutation shows `mutation-not-run`) |

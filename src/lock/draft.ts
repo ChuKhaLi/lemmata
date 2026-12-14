@@ -186,20 +186,24 @@ async function writeDraft(root: string, spec: SpecDoc, ex: Extraction, md: strin
   await writeFile(join(dir, `${spec.specId}.rules.yaml`), stringify(ex.set), 'utf8');
 }
 
+/** The active rules of each locked or drafted spec in `sets` dated strictly before `specPath`. */
+export function olderCandidates(specId: string, specPath: string, sets: RuleSet[]): Candidate[] {
+  const state = supersedeState(sets);
+  return sets
+    .filter((s) => s.specId !== specId && isOlderSpec(s.spec, specPath))
+    .map((s) => ({ specId: s.specId, specPath: s.spec, rules: activeRules(s, state) }));
+}
+
 /**
- * The superseded-rule check for one freshly drafted spec, against the active rules of strictly older specs in `sets`.
- * A failed model call only skips the check (the review says so); a cost ceiling propagates.
+ * The superseded-rule check for one spec's rules against `older` candidates, with its review-file lines.
+ * A failed model call only skips the check (`notRun`, and the lines say so); a cost ceiling propagates.
  */
-async function checkSuperseded(
+export async function runSupersedeCheck(
   spec: SpecDoc,
   newRules: Rule[],
-  sets: RuleSet[],
+  older: Candidate[],
   llm: LlmClient,
-): Promise<{ proposals: SupersedeProposal[]; lines: string[]; problems: string[] }> {
-  const state = supersedeState(sets);
-  const older: Candidate[] = sets
-    .filter((s) => s.specId !== spec.specId && isOlderSpec(s.spec, spec.path))
-    .map((s) => ({ specId: s.specId, specPath: s.spec, rules: activeRules(s, state) }));
+): Promise<{ proposals: SupersedeProposal[]; partial: number; lines: string[]; problems: string[]; notRun?: string }> {
   let found: Awaited<ReturnType<typeof detectSuperseded>> = { proposals: [], partial: [], problems: [] };
   let notRun: string | undefined;
   try {
@@ -214,9 +218,29 @@ async function checkSuperseded(
   ]);
   return {
     proposals: found.proposals,
+    partial: found.partial.length,
     lines: renderSupersedeSection(found.proposals, found.partial, statements, notRun),
     problems: found.problems,
+    ...(notRun === undefined ? {} : { notRun }),
   };
+}
+
+/** Refusal when locked rules, contracts or config changed since the last lock; null when they did not. */
+export async function tamperRefusal(root: string): Promise<CliResult | null> {
+  let tampered: LockViolation[];
+  try {
+    tampered = await tamperedSinceLock(root);
+  } catch (e) {
+    return fail(`lemmata: ${(e as Error).message}`);
+  }
+  if (tampered.length === 0) return null;
+  return fail(
+    [
+      'lemmata: locked rules, contracts or config changed since the last lock; drafting from them would bless the change:',
+      ...tampered.map((t) => `  ${shownViolation(t)}`),
+      'Restore these files, or approve them with `lemmata lock --accept --allow-changes`.',
+    ].join(NL),
+  );
 }
 
 export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: string }): Promise<CliResult> {
@@ -245,21 +269,8 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
       ].join(NL),
     );
   }
-  let tampered: LockViolation[];
-  try {
-    tampered = await tamperedSinceLock(root);
-  } catch (e) {
-    return fail(`lemmata: ${(e as Error).message}`);
-  }
-  if (tampered.length > 0) {
-    return fail(
-      [
-        'lemmata: locked rules, contracts or config changed since the last lock; drafting from them would bless the change:',
-        ...tampered.map((t) => `  ${shownViolation(t)}`),
-        'Restore these files, or approve them with `lemmata lock --accept --allow-changes`.',
-      ].join(NL),
-    );
-  }
+  const refused = await tamperRefusal(root);
+  if (refused) return refused;
   let suites: Suite[];
   try {
     suites = listSuites(await loadConfig(root));
@@ -286,7 +297,7 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
       const rv = await reviewRules(spec, ex.set, deps.reviewers);
       skipped.push(...rv.skipped);
       pool.set(spec.specId, ex.set);
-      const sup = await checkSuperseded(spec, ex.set.rules, [...pool.values()], deps.extractor);
+      const sup = await runSupersedeCheck(spec, ex.set.rules, olderCandidates(spec.specId, spec.path, [...pool.values()]), deps.extractor);
       const md = renderReview(spec, existing.get(spec.specId), ex, rv, [...deps.skipped, ...rv.skipped], deps.meter.spentUsd - before, sup);
       await writeDraft(root, spec, ex, md);
       await saveSupersedesDraft(root, spec.specId, sup.proposals);
@@ -774,7 +785,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     const dd = draftsDir(root);
     // exact names only: ids may contain dots, so "foo" must never match the drafts of "foo.bar"
     const reviews = suites.map((s) => evidenceReviewName(only, s.name));
-    for (const n of [...ruleFiles, `${only}.review.md`, ...reviews, `${only}.contract.yaml`, `${only}.supersedes.yaml`]) {
+    for (const n of [...ruleFiles, `${only}.review.md`, ...reviews, `${only}.contract.yaml`, `${only}.supersedes.yaml`, `${only}.supersedes.review.md`]) {
       await rm(join(dd, n), { force: true });
     }
     for (const s of suites) {
