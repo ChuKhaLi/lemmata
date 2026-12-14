@@ -14,6 +14,7 @@ import { CostMeter } from '../../src/llm/meter.js';
 import { CostCeilingError } from '../../src/llm/types.js';
 import { acceptDrafts } from '../../src/lock/draft.js';
 import type { Rule, RuleSet } from '../../src/rules/schema.js';
+import { saveRuleSet } from '../../src/rules/store.js';
 import { superpowersAdapter } from '../../src/specs/superpowers.js';
 import { lockAccept } from '../../src/verify.js';
 import { fakeLlm } from '../helpers/fakeLlm.js';
@@ -53,6 +54,12 @@ const RULES: Rule[] = [
 
 async function lockRules(rules: Rule[] = RULES): Promise<void> {
   const set: RuleSet = { spec: SPEC, specId: 'cover-cap', rules };
+  // accept refuses a supersededBy marker in a rules draft: a marked set is written as a hand edit of the locked set
+  if (rules.some((r) => r.supersededBy !== undefined)) {
+    await saveRuleSet(root, set);
+    expect((await lockAccept(root)).exitCode).toBe(0);
+    return;
+  }
   mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
   writeFileSync(join(root, '.lemmata/drafts/cover-cap.rules.yaml'), stringify(set));
   expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
