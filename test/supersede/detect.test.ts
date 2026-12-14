@@ -121,6 +121,16 @@ describe('detectSuperseded', () => {
     expect(user).toContain('limit=50');
   });
 
+  it('tells the model a rename alone is not a partial change, unless the old rule pins the renamed text or path', async () => {
+    const llm = fakeLlm({ [label]: { answers: [] } });
+    await detectSuperseded(spec, newRules, older, llm);
+    const system = llm.calls[0]!.system;
+    expect(system).toMatch(/only renames something the old rule mentions \(a program name, command name or file path\)/);
+    expect(system).toMatch(/is not a partial change/);
+    expect(system).toMatch(/exact user-visible text or a file path that the rename changes/);
+    expect(system).toContain('run specproof verify --cache first');
+  });
+
   it('sends every candidate rule: a rule whose marker dangles is active and may be proposed again', async () => {
     const dangling = rule('R-cap-003', 'Dangling rule', { supersededBy: { rules: ['R-gone-001'], reason: 'r' } });
     const llm = fakeLlm({ [label]: { answers: [ans({ oldId: 'R-cap-003' })] } });
