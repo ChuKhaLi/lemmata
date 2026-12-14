@@ -311,6 +311,108 @@ describe('lockDraft', () => {
   });
 });
 
+describe('lockDraft: superseded rules', () => {
+  const replaces = (o: Record<string, unknown> = {}) => ({
+    answers: [{ oldId: 'R-cover-cap-001', newIds: ['R-other-001'], kind: 'full', reason: 'the newer spec sets the cap', ...o }],
+  });
+  const both = {
+    'extract:cover-cap': extracted(),
+    'review:cover-cap:anthropic': noFindings,
+    'extract:other': extracted(),
+    'review:other:anthropic': noFindings,
+    'supersede:other': replaces(),
+  };
+  const labels = (d: LockDeps) => (d.extractor as ReturnType<typeof fakeLlm>).calls.map((c) => c.label);
+  beforeEach(() => cpSync(join(root, SPEC), join(root, SPEC2)));
+
+  it('first lock drafts oldest first and proposes the older spec rules the newer one replaces', async () => {
+    const reversed = { ...superpowersAdapter, listSpecs: async (r: string) => (await superpowersAdapter.listSpecs(r)).reverse() };
+    const d = deps(both, { adapter: reversed });
+    const r = await lockDraft(root, d, {});
+    expect(r.exitCode).toBe(0);
+    expect(labels(d)).toEqual(['extract:cover-cap', 'extract:other', 'supersede:other']);
+    const call = (d.extractor as ReturnType<typeof fakeLlm>).calls[2]!;
+    expect(call.user).toContain('R-cover-cap-001');
+    expect(parse(read('.lemmata/drafts/other.supersedes.yaml'))).toEqual({
+      specId: 'other',
+      entries: [{ rule: 'R-cover-cap-001', by: ['R-other-001'], reason: 'the newer spec sets the cap' }],
+    });
+    const md = read('.lemmata/drafts/other.review.md');
+    expect(md).toContain('## Rules this spec replaces');
+    expect(md).toContain(`R-cover-cap-001 (${SPEC})`);
+    expect(md).toContain(`replaced by R-other-001 (${SPEC2})`);
+    expect(draftFiles()).not.toContain('cover-cap.supersedes.yaml');
+    expect(read('.lemmata/drafts/cover-cap.review.md')).not.toContain('Rules this spec replaces');
+  });
+
+  it('oldest spec: no detection call', async () => {
+    const d = deps(both);
+    await lockDraft(root, d, {});
+    expect(labels(d).filter((l) => l.startsWith('supersede:'))).toEqual(['supersede:other']);
+  });
+
+  it('summary line gains the count of replaced rules proposed', async () => {
+    const r = await lockDraft(root, deps(both), {});
+    expect(r.summary).toContain('other: 1 rules, 0 need a number, 1 replaced rules proposed -> .lemmata/drafts/other.rules.yaml');
+    expect(r.summary).toContain('cover-cap: 1 rules, 0 need a number -> .lemmata/drafts/cover-cap.rules.yaml');
+  });
+
+  it('a partial answer and model problems show in the review, with no supersedes file', async () => {
+    const script = { ...both, 'supersede:other': { answers: [replaces({ kind: 'partial' }).answers[0], replaces({ oldId: 'R-ghost-001' }).answers[0]] } };
+    await lockDraft(root, deps(script), {});
+    const md = read('.lemmata/drafts/other.review.md');
+    expect(md).toContain('## Rules to edit by hand');
+    expect(md).not.toContain('## Rules this spec replaces');
+    expect(md).toMatch(/## Problems[\s\S]*R-ghost-001/);
+    expect(draftFiles()).not.toContain('other.supersedes.yaml');
+  });
+
+  it('--spec on the newer spec: candidates are the locked older rules, never a superseded one', async () => {
+    await saveRuleSet(root, {
+      spec: SPEC,
+      specId: 'cover-cap',
+      rules: [rule(1, { statement: 'Covers are capped at 36' }), rule(2, { statement: 'Old dead rule', supersededBy: { rules: ['R-cover-cap-001'], reason: 'r' } })],
+    });
+    const d = deps(both);
+    const r = await lockDraft(root, d, { spec: SPEC2 });
+    expect(r.exitCode).toBe(0);
+    expect(labels(d)).toEqual(['extract:other', 'supersede:other']);
+    const call = (d.extractor as ReturnType<typeof fakeLlm>).calls[1]!;
+    expect(call.user).toContain('Covers are capped at 36');
+    expect(call.user).not.toContain('R-cover-cap-002');
+    expect(read('.lemmata/drafts/other.review.md')).toContain('R-cover-cap-001 (' + SPEC + '): Covers are capped at 36');
+  });
+
+  it('a drafted older spec replaces its locked version as candidate', async () => {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1, { statement: 'Locked statement' })] });
+    const d = deps(both);
+    await lockDraft(root, d, {});
+    const call = (d.extractor as ReturnType<typeof fakeLlm>).calls.find((c) => c.label === 'supersede:other')!;
+    expect(call.user).not.toContain('Locked statement');
+    expect(call.user).toContain('The covers endpoint must create at most 36 covers per call');
+  });
+
+  it('detection LlmError: exit 0, drafts written, review says the check did not run, stale file removed', async () => {
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/other.supersedes.yaml'), 'specId: other\nentries: []\n');
+    const r = await lockDraft(root, deps({ ...both, 'supersede:other': new LlmError('supersede:other: refused') }), {});
+    expect(r.exitCode).toBe(0);
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml', 'other.review.md', 'other.rules.yaml']);
+    expect(read('.lemmata/drafts/other.review.md')).toContain('Superseded-rule check did not run: supersede:other: refused');
+  });
+
+  it('detection hits the cost ceiling: exit 2 with done / not done lines like an extraction ceiling', async () => {
+    const meter = new CostMeter(root, 3.5);
+    const d = deps(both, { meter, extractor: fakeLlm(both, { costUsd: 1, meter }), reviewers: [fakeLlm(both, { costUsd: 1, meter })] });
+    const r = await lockDraft(root, d, {});
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('cost ceiling');
+    expect(r.summary).toContain(`drafts written: ${SPEC}`);
+    expect(r.summary).toContain(`not done (nothing written for them): ${SPEC2}`);
+    expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+  });
+});
+
 const rule = (n: number, o: Partial<Rule> = {}): Rule => ({
   id: `R-cover-cap-00${n}`,
   statement: `rule ${n}`,

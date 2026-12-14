@@ -12,6 +12,10 @@ import { CostCeilingError, LlmError, type LlmClient } from '../llm/types.js';
 import { reviewRules, type ReviewResult } from '../review/review.js';
 import { NO_EVIDENCE_KINDS, SPEC_ID_PATTERN, isUnpinned, type Rule, type RuleSet } from '../rules/schema.js';
 import { draftsDir, loadDraftSets, loadRuleSets, saveRuleSet } from '../rules/store.js';
+import { activeRules, isOlderSpec, specDate, supersedeState } from '../rules/supersede.js';
+import { detectSuperseded, type Candidate, type SupersedeProposal } from '../supersede/detect.js';
+import { renderSupersedeSection } from '../supersede/review.js';
+import { saveSupersedesDraft } from '../supersede/store.js';
 import { rulePrefix } from '../specs/superpowers.js';
 import type { SpecAdapter, SpecDoc } from '../specs/types.js';
 import { lockAccept, unguardedReminder, unguardedSuiteOf, type CliResult } from '../verify.js';
@@ -110,6 +114,7 @@ function renderReview(
   rv: ReviewResult,
   skipped: string[],
   costUsd: number,
+  supersede: { lines: string[]; problems: string[] },
 ): string {
   const lineOf = new Map(ex.set.rules.map((r) => [r.id, r.source.line]));
   const out: string[] = [`# Draft review: ${spec.specId}`, ''];
@@ -151,6 +156,7 @@ function renderReview(
     'Dropped from locked rules',
     ex.dropped.map((id) => `- ${id} (accepting this draft needs --allow-changes)`),
   );
+  if (supersede.lines.length > 0) out.push(...supersede.lines);
   const noEvidence = ex.set.rules.filter((r) => NO_EVIDENCE_KINDS.has(r.kind));
   section(
     'No evidence will be written',
@@ -163,7 +169,7 @@ function renderReview(
           ...noEvidence.map((r) => `- ${r.id} (${r.kind}): ${r.statement}`),
         ],
   );
-  section('Problems', ex.problems.map((p) => `- ${p}`));
+  section('Problems', [...ex.problems, ...supersede.problems].map((p) => `- ${p}`));
   const suiteNames = [...new Set(ex.set.rules.map((r) => r.suite).filter((s): s is string => s !== undefined && s !== MAIN_SUITE))];
   for (const name of suiteNames) {
     section(`Suite: ${name}`, ex.set.rules.filter((r) => r.suite === name).map((r) => `- ${r.id}: ${r.statement}`));
@@ -180,10 +186,47 @@ async function writeDraft(root: string, spec: SpecDoc, ex: Extraction, md: strin
   await writeFile(join(dir, `${spec.specId}.rules.yaml`), stringify(ex.set), 'utf8');
 }
 
+/**
+ * The superseded-rule check for one freshly drafted spec, against the active rules of strictly older specs in `sets`.
+ * A failed model call only skips the check (the review says so); a cost ceiling propagates.
+ */
+async function checkSuperseded(
+  spec: SpecDoc,
+  newRules: Rule[],
+  sets: RuleSet[],
+  llm: LlmClient,
+): Promise<{ proposals: SupersedeProposal[]; lines: string[]; problems: string[] }> {
+  const state = supersedeState(sets);
+  const older: Candidate[] = sets
+    .filter((s) => s.specId !== spec.specId && isOlderSpec(s.spec, spec.path))
+    .map((s) => ({ specId: s.specId, specPath: s.spec, rules: activeRules(s, state) }));
+  let found: Awaited<ReturnType<typeof detectSuperseded>> = { proposals: [], partial: [], problems: [] };
+  let notRun: string | undefined;
+  try {
+    found = await detectSuperseded(spec, newRules, older, llm);
+  } catch (e) {
+    if (!(e instanceof LlmError)) throw e;
+    notRun = e.message;
+  }
+  const statements = new Map<string, { statement: string; specPath: string }>([
+    ...older.flatMap((c) => c.rules.map((r) => [r.id, { statement: r.statement, specPath: c.specPath }] as const)),
+    ...newRules.map((r) => [r.id, { statement: r.statement, specPath: spec.path }] as const),
+  ]);
+  return {
+    proposals: found.proposals,
+    lines: renderSupersedeSection(found.proposals, found.partial, statements, notRun),
+    problems: found.problems,
+  };
+}
+
 export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: string }): Promise<CliResult> {
   const all = await deps.adapter.listSpecs(root);
   const want = opts.spec === undefined ? undefined : posix(opts.spec);
-  const specs = want === undefined ? all : all.filter((s) => s.path === want);
+  // oldest first, so a newer spec's superseded-rule check sees the rules drafted for older ones; undated specs last
+  const specs = (want === undefined ? all : all.filter((s) => s.path === want))
+    .map((s) => ({ s, date: specDate(s.path) }))
+    .sort((a, b) => (a.date === b.date ? 0 : a.date === null ? 1 : b.date === null ? -1 : a.date < b.date ? -1 : 1))
+    .map(({ s }) => s);
   if (specs.length === 0) {
     return fail(
       want === undefined
@@ -224,6 +267,8 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
     return fail(`lemmata: ${(e as Error).message}`);
   }
   const existing = new Map((await loadRuleSets(root)).map((s) => [s.specId, s]));
+  // candidates for the superseded-rule check: locked sets, each replaced by its draft once drafted in this run
+  const pool = new Map(existing);
   const done: string[] = [];
   const kept: string[] = [];
   const lines: string[] = [];
@@ -240,10 +285,14 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
       const ex = await extractRules(spec, deps.extractor, existing.get(spec.specId) ?? null, { suites });
       const rv = await reviewRules(spec, ex.set, deps.reviewers);
       skipped.push(...rv.skipped);
-      const md = renderReview(spec, existing.get(spec.specId), ex, rv, [...deps.skipped, ...rv.skipped], deps.meter.spentUsd - before);
+      pool.set(spec.specId, ex.set);
+      const sup = await checkSuperseded(spec, ex.set.rules, [...pool.values()], deps.extractor);
+      const md = renderReview(spec, existing.get(spec.specId), ex, rv, [...deps.skipped, ...rv.skipped], deps.meter.spentUsd - before, sup);
       await writeDraft(root, spec, ex, md);
+      await saveSupersedesDraft(root, spec.specId, sup.proposals);
+      const replaced = sup.proposals.length > 0 ? `, ${sup.proposals.length} replaced rules proposed` : '';
       lines.push(
-        `${spec.specId}: ${ex.set.rules.length} rules, ${ex.ambiguities.length} need a number -> .lemmata/drafts/${spec.specId}.rules.yaml`,
+        `${spec.specId}: ${ex.set.rules.length} rules, ${ex.ambiguities.length} need a number${replaced} -> .lemmata/drafts/${spec.specId}.rules.yaml`,
       );
     } catch (e) {
       if (!(e instanceof LlmError || e instanceof CostCeilingError)) throw e;
