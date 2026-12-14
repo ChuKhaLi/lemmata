@@ -410,6 +410,17 @@ describe('lockDraft: superseded rules', () => {
     expect(read('.lemmata/drafts/other.review.md')).toContain(msg);
   });
 
+  it('a fresh check removes a stale .supersedes.review.md left with no .supersedes.yaml', async () => {
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/other.supersedes.review.md'), '# earlier check: edit by hand only\n');
+    const d = deps(both);
+    const r = await lockDraft(root, d, {});
+    expect(r.exitCode).toBe(0);
+    expect(labels(d)).toContain('supersede:other');
+    expect(draftFiles()).not.toContain('other.supersedes.review.md');
+    expect(read('.lemmata/drafts/other.review.md')).toContain('## Rules this spec replaces');
+  });
+
   it('detection LlmError: exit 0, drafts written, review and summary say the check did not run', async () => {
     const r = await lockDraft(root, deps({ ...both, 'supersede:other': new LlmError('supersede:other: refused') }), {});
     expect(r.exitCode).toBe(0);

@@ -15,7 +15,7 @@ import { draftsDir, loadDraftSets, loadRuleSets, saveRuleSet } from '../rules/st
 import { activeRules, isOlderSpec, isSuperseded, specDate, supersedeState } from '../rules/supersede.js';
 import { detectSuperseded, type Candidate, type SupersedeProposal } from '../supersede/detect.js';
 import { renderSupersedeSection } from '../supersede/review.js';
-import { loadSupersedesDrafts, saveSupersedesDraft, supersedesDraftPath } from '../supersede/store.js';
+import { loadSupersedesDrafts, saveSupersedesDraft, supersedesDraftPath, supersedesReviewPath } from '../supersede/store.js';
 import { rulePrefix } from '../specs/superpowers.js';
 import type { SpecAdapter, SpecDoc } from '../specs/types.js';
 import { lockAccept, unguardedReminder, unguardedSuiteOf, type CliResult } from '../verify.js';
@@ -314,7 +314,11 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
         : await runSupersedeCheck(spec, newer, olderCandidates(spec.specId, spec.path, [...pool.values()]), deps.extractor);
       const md = renderReview(spec, existing.get(spec.specId), ex, rv, [...deps.skipped, ...rv.skipped], deps.meter.spentUsd - before, sup);
       await writeDraft(root, spec, ex, md);
-      if (!pending) await saveSupersedesDraft(root, spec.specId, sup.proposals);
+      if (!pending) {
+        await saveSupersedesDraft(root, spec.specId, sup.proposals);
+        // this run's check is in the review above; an earlier `lock --check-superseded` review is stale now
+        await rm(supersedesReviewPath(root, spec.specId), { force: true });
+      }
       const replaced = sup.proposals.length > 0 ? `, ${sup.proposals.length} replaced rules proposed` : '';
       lines.push(
         `${spec.specId}: ${ex.set.rules.length} rules, ${ex.ambiguities.length} need a number${replaced} -> .lemmata/drafts/${spec.specId}.rules.yaml`,

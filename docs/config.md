@@ -592,7 +592,9 @@ The review lists them under `## Rules this spec replaces` with every statement, 
 changes only part of an old rule, it is not a supersede: it is listed under `## Rules to edit by hand`, and you reword
 the old rule yourself (an ordinary locked-rule change). A spec whose `.supersedes.yaml` is still pending is not
 checked again, by `lock` or `--check-superseded`: the file and its `.supersedes.review.md` stay as they are (your
-edits are kept; `lock` still drafts the spec's rules) and the summary says so. Delete the file to re-check. When the model call fails, the review and the summary say
+edits are kept; `lock` still drafts the spec's rules) and the summary says so. Delete the file to re-check. When `lock`
+checks a spec afresh, it removes that spec's `.supersedes.review.md` left by an earlier `--check-superseded` (its
+review is now in `<specId>.review.md`). When the model call fails, the review and the summary say
 the superseded-rule check did not run, with the message (`--check-superseded` then exits 1); at the cost ceiling the command
 stops and lists the specs done and not done (exit 2).
 
