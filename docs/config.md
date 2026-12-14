@@ -578,7 +578,8 @@ with the same date, are never compared.
 
 **Proposals.** `lemmata lock` drafts specs oldest first. After drafting a spec it makes one more model call (through
 the same cost meter and `costCeilingUsd`) that compares the spec's rules with the active rules of older specs (locked
-ones and those drafted earlier in the same run). For specs already locked, `lemmata lock --check-superseded` makes
+ones and those drafted earlier in the same run; a rule whose marker dangles counts as active). Drafted rules that are
+themselves superseded are not offered as replacements. For specs already locked, `lemmata lock --check-superseded` makes
 only that call and drafts no rules:
 
 - without `--spec`: every locked spec against its older locked specs;
@@ -591,12 +592,13 @@ The review lists them under `## Rules this spec replaces` with every statement, 
 changes only part of an old rule, it is not a supersede: it is listed under `## Rules to edit by hand`, and you reword
 the old rule yourself (an ordinary locked-rule change). A spec whose `.supersedes.yaml` is still pending is not
 checked again, by `lock` or `--check-superseded`: the file and its `.supersedes.review.md` stay as they are (your
-edits are kept; `lock` still drafts the spec's rules) and the summary says so. Delete the file to re-check. When the model call fails, the review says
-`Superseded-rule check did not run: <message>` (`--check-superseded` then exits 1); at the cost ceiling the command
+edits are kept; `lock` still drafts the spec's rules) and the summary says so. Delete the file to re-check. When the model call fails, the review and the summary say
+the superseded-rule check did not run, with the message (`--check-superseded` then exits 1); at the cost ceiling the command
 stops and lists the specs done and not done (exit 2).
 
 **Confirm or reject.** Keep an entry in the `.supersedes.yaml` to confirm it, delete it to reject it. You may add an
-entry by hand; it is checked the same way.
+entry by hand; it is checked the same way. Every entry needs a non-empty `reason`: a file with an empty one is refused
+(exit 2, naming the file).
 
 **Accept.** `lock --accept --allow-changes` applies the kept entries: the old rule stays in its locked rule set and
 gains a marker,
@@ -609,9 +611,12 @@ supersededBy:
 
 and the summary lists each rule superseded. Without `--allow-changes` accept refuses, as for any other change to a
 locked rule. It refuses (exit 2, nothing written, `--allow-changes` cannot approve it) an entry whose old rule is
-neither locked nor being accepted, is already superseded, or whose id is used by more than one spec; and an entry
+neither locked nor being accepted, is already superseded (a rule whose marker dangles may be superseded again: the
+entry replaces the marker), or whose id is used by more than one spec; and an entry
 naming a newer rule that is neither locked nor being accepted, or whose spec is not dated later than the old rule's.
-Re-drafting the old spec keeps the marker, so the rule stays superseded. To undo a supersede, delete the marker in the
+Re-drafting the old spec keeps the marker, so the rule stays superseded. A marker enters only through a
+`.supersedes.yaml`: accept refuses (exit 2, nothing written, `--allow-changes` cannot approve it) a rules draft in which
+a rule's `supersededBy` differs from the same rule's marker in the locked set (a rule never locked has none). To undo a supersede, delete the marker in the
 locked rule set and accept with `--allow-changes`.
 
 **Verify.** A superseded rule is not graded: no level, no color, never red or yellow, never blocks, no mutation run.
