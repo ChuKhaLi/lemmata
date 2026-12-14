@@ -24,7 +24,7 @@ const older: Candidate[] = [
     rules: [rule('R-cap-001', 'Covers must be at most 36 per call', { pinned: { limit: 36 } }), rule('R-cap-002', 'Refunds must never exceed payment')],
   },
 ];
-const label = 'supersede:cap';
+const label = 'supersede:cap-v2';
 const ans = (o: Partial<{ oldId: string; newIds: string[]; kind: 'full' | 'partial'; reason: string }> = {}) => ({
   oldId: 'R-cap-001',
   newIds: ['R-cap-v2-001'],
@@ -69,6 +69,36 @@ describe('detectSuperseded', () => {
     const r = await detectSuperseded(spec, two, older, llm);
     expect(r.proposals).toHaveLength(1);
     expect(r.proposals[0]!.by).toEqual(['R-cap-v2-001', 'R-cap-v2-002']);
+    expect(r.proposals[0]!.reason).toBe('limit raised');
+  });
+
+  it('drops an answer mixing a valid and an unknown new id', async () => {
+    const llm = fakeLlm({ [label]: { answers: [ans({ newIds: ['R-cap-v2-001', 'R-cap-v2-077'] })] } });
+    const r = await detectSuperseded(spec, newRules, older, llm);
+    expect(r.proposals).toEqual([]);
+    expect(r.problems).toHaveLength(1);
+    expect(r.problems[0]).toContain('R-cap-v2-077');
+  });
+
+  it('lets full win over partial for the same old rule', async () => {
+    const llm = fakeLlm({ [label]: { answers: [ans({ kind: 'partial' }), ans()] } });
+    const r = await detectSuperseded(spec, newRules, older, llm);
+    expect(r.proposals).toHaveLength(1);
+    expect(r.partial).toEqual([]);
+  });
+
+  it('makes one call for several older specs', async () => {
+    const other: Candidate = { specId: 'pay', specPath: 'docs/specs/2026-01-05-pay-design.md', rules: [rule('R-pay-001', 'Pay within 5 days')] };
+    const llm = fakeLlm({ [label]: { answers: [ans({ oldId: 'R-pay-001' })] } });
+    const r = await detectSuperseded(spec, newRules, [older[0]!, other], llm);
+    expect(llm.calls).toHaveLength(1);
+    expect(llm.calls[0]!.label).toBe('supersede:cap-v2');
+    const user = llm.calls[0]!.user;
+    expect(user).toContain(older[0]!.specPath);
+    expect(user).toContain(other.specPath);
+    expect(user).toContain('R-cap-001');
+    expect(user).toContain('R-pay-001: Pay within 5 days');
+    expect(r.proposals.map((p) => p.rule)).toEqual(['R-pay-001']);
   });
 
   it('does not call the model without candidates', async () => {

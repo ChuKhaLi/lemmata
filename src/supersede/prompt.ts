@@ -17,6 +17,11 @@ function show(r: Rule): string {
   return `${r.id}: ${r.statement}${pins.length ? `\n  pinned: ${pins.join(', ')}` : ''}`;
 }
 
-export function supersedeUser(newSpecPath: string, newRules: Rule[], oldSpecPath: string, old: Rule[]): string {
-  return `Newer spec ${newSpecPath}, its rules:\n${newRules.map(show).join('\n')}\n\nOlder spec ${oldSpecPath}, its rules:\n${old.map(show).join('\n')}`;
+export function supersedeUser(
+  newSpecPath: string,
+  newRules: Rule[],
+  older: { specPath: string; rules: Rule[] }[],
+): string {
+  const olds = older.map((o) => `Older spec ${o.specPath}, its rules:\n${o.rules.map(show).join('\n')}`).join('\n\n');
+  return `Newer spec ${newSpecPath}, its rules:\n${newRules.map(show).join('\n')}\n\n${olds}`;
 }
