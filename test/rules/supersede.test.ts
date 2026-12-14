@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RuleSetSchema, type Rule, type RuleSet } from '../../src/rules/schema.js';
-import { activeRules, isOlderSpec, specDate, supersedeState } from '../../src/rules/supersede.js';
+import { activeRules, isOlderSpec, isSuperseded, specDate, supersedeState } from '../../src/rules/supersede.js';
 
 const rule = (id: string, extra: Partial<Rule> = {}): Rule => ({
   id,
@@ -40,7 +40,9 @@ describe('supersedeState', () => {
     const a = set('a', [rule('R-a-001', by('R-b-001'))]);
     const b = set('b', [rule('R-b-001')]);
     const st = supersedeState([a, b]);
-    expect([...st.superseded.keys()]).toEqual(['R-a-001']);
+    expect(st.superseded.size).toBe(1);
+    expect(isSuperseded(st, 'a', 'R-a-001')).toBe(true);
+    expect(isSuperseded(st, 'b', 'R-b-001')).toBe(false);
     expect(st.dangling.size).toBe(0);
     expect(activeRules(a, st)).toEqual([]);
     expect(activeRules(b, st).map((r) => r.id)).toEqual(['R-b-001']);
@@ -49,7 +51,8 @@ describe('supersedeState', () => {
   it('marks a rule dangling when a replacement is absent', () => {
     const a = set('a', [rule('R-a-001', by('R-b-001'))]);
     const st = supersedeState([a]);
-    expect([...st.dangling]).toEqual(['R-a-001']);
+    expect(st.dangling.size).toBe(1);
+    expect(isSuperseded(st, 'a', 'R-a-001')).toBe(false);
     expect(st.superseded.size).toBe(0);
     expect(activeRules(a, st).map((r) => r.id)).toEqual(['R-a-001']);
   });
@@ -61,7 +64,19 @@ describe('supersedeState', () => {
       set('c', [rule('R-c-001')]),
     ];
     const st = supersedeState(sets);
-    expect([...st.superseded.keys()].sort()).toEqual(['R-a-001', 'R-b-001']);
+    expect(st.superseded.size).toBe(2);
+    expect(isSuperseded(st, 'a', 'R-a-001') && isSuperseded(st, 'b', 'R-b-001')).toBe(true);
+  });
+
+  it('a marker affects only the rule in its own set, not a rule of another set with the same id', () => {
+    const locked = set('a', [rule('R-a-001')]);
+    const reuse = set('z', [rule('R-a-001', by('R-b-001'))]);
+    const b = set('b', [rule('R-b-001')]);
+    const st = supersedeState([locked, reuse, b]);
+    expect(isSuperseded(st, 'z', 'R-a-001')).toBe(true);
+    expect(isSuperseded(st, 'a', 'R-a-001')).toBe(false);
+    expect(activeRules(locked, st).map((r) => r.id)).toEqual(['R-a-001']);
+    expect(activeRules(reuse, st)).toEqual([]);
   });
 });
 

@@ -15,6 +15,9 @@ export function isOlderSpec(older: string, newer: string): boolean {
   return a !== null && b !== null && a < b;
 }
 
+/** Keys of `SupersedeState`: a marker belongs to the rule of its own set, never to a same-id rule of another set. */
+export const ruleKey = (specId: string, id: string): string => `${specId}\u0000${id}`;
+
 export type SupersedeState = { superseded: Map<string, SupersededBy>; dangling: Set<string> };
 
 /** A marked rule is superseded when every rule it names exists in some set; otherwise its marker dangles. */
@@ -25,14 +28,16 @@ export function supersedeState(sets: RuleSet[]): SupersedeState {
   for (const set of sets) {
     for (const r of set.rules) {
       if (!r.supersededBy) continue;
-      if (r.supersededBy.rules.every((id) => ids.has(id))) superseded.set(r.id, r.supersededBy);
-      else dangling.add(r.id);
+      if (r.supersededBy.rules.every((id) => ids.has(id))) superseded.set(ruleKey(set.specId, r.id), r.supersededBy);
+      else dangling.add(ruleKey(set.specId, r.id));
     }
   }
   return { superseded, dangling };
 }
 
+export const isSuperseded = (state: SupersedeState, specId: string, id: string): boolean => state.superseded.has(ruleKey(specId, id));
+
 /** The rules of a set that are still graded. */
 export function activeRules(set: RuleSet, state: SupersedeState): Rule[] {
-  return set.rules.filter((r) => !state.superseded.has(r.id));
+  return set.rules.filter((r) => !isSuperseded(state, set.specId, r.id));
 }

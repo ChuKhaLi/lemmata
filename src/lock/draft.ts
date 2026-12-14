@@ -604,13 +604,25 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   const merged = new Map(lockedById);
   for (const d of drafts) merged.set(d.specId, d);
   const ruleAt = new Map<string, { set: RuleSet; rule: Rule }>();
-  for (const set of merged.values()) for (const r of set.rules) ruleAt.set(r.id, { set, rule: r });
+  const specsOf = new Map<string, string[]>();
+  for (const set of merged.values()) {
+    for (const r of set.rules) {
+      ruleAt.set(r.id, { set, rule: r });
+      specsOf.set(r.id, [...(specsOf.get(r.id) ?? []), set.specId]);
+    }
+  }
   const superseding: { specId: string; rule: string; by: string[]; reason: string; file: string }[] = [];
   const badEntries: string[] = [];
   for (const s of supersedes) {
     const file = `${s.specId}.supersedes.yaml`;
     for (const e of s.entries) {
       const at = `${file}: ${e.rule}`;
+      // an id in two specs would leave it unclear which rule the entry means
+      const shared = [e.rule, ...e.by].filter((id) => (specsOf.get(id)?.length ?? 0) > 1);
+      if (shared.length > 0) {
+        badEntries.push(...shared.map((id) => `${at}: ${id} is a rule id of more than one spec (${[...specsOf.get(id)!].sort().join(', ')})`));
+        continue;
+      }
       const old = ruleAt.get(e.rule);
       if (!old) {
         badEntries.push(`${at} is not a locked rule or a rule being accepted`);

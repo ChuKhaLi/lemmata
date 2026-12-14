@@ -7,7 +7,8 @@ import { acceptDrafts, lockDraft, type LockDeps } from '../../src/lock/draft.js'
 import { CostMeter } from '../../src/llm/meter.js';
 import { LlmError } from '../../src/llm/types.js';
 import { RuleSetSchema, type Rule, type RuleSet } from '../../src/rules/schema.js';
-import { saveRuleSet } from '../../src/rules/store.js';
+import { loadRuleSets, saveRuleSet } from '../../src/rules/store.js';
+import { activeRules, supersedeState } from '../../src/rules/supersede.js';
 import { superpowersAdapter } from '../../src/specs/superpowers.js';
 import { lockAccept, verify } from '../../src/verify.js';
 import { fakeLlm } from '../helpers/fakeLlm.js';
@@ -1001,9 +1002,54 @@ describe('acceptDrafts: superseded rules', () => {
     expect(r.summary).toContain('R-cover-cap-001 is already superseded');
     expect(state()).toEqual(before);
     putSupersedes('other', [entry('R-cover-cap-002'), entry('R-cover-cap-002', ['R-later-001'])]);
+    const beforeTwice = state();
     const twice = await acceptDrafts(root, { allowChanges: true });
     expect(twice.exitCode).toBe(2);
     expect(twice.summary).toContain('R-cover-cap-002 is already superseded');
+    expect(state()).toEqual(beforeTwice);
+  });
+
+  describe('a rule id used by more than one spec', () => {
+    const SPECZ = specPath('2026-01-01-zz-design');
+    function putZz(rules: Rule[]) {
+      mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+      writeFileSync(join(root, '.lemmata/drafts/zz.rules.yaml'), stringify({ spec: SPECZ, specId: 'zz', rules }));
+    }
+    const zzRule = (o: Partial<Rule> = {}) => rule(1, { source: { file: SPECZ, line: 1 }, ...o });
+
+    it('a new draft reusing a locked old rule id cannot supersede it: exit 2 naming the id and specs, nothing written', async () => {
+      await lockAll();
+      putZz([zzRule()]);
+      putSupersedes('zz', [entry()]);
+      const before = state();
+      const r = await acceptDrafts(root, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('R-cover-cap-001');
+      expect(r.summary).toContain('cover-cap, zz');
+      expect(state()).toEqual(before);
+    });
+
+    it('a reused id among the newer rules is refused too', async () => {
+      await lockAll();
+      putZz([zzRule({ id: 'R-other-001' })]);
+      putSupersedes('other', [entry()]);
+      const before = state();
+      const r = await acceptDrafts(root, { allowChanges: true });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('R-other-001');
+      expect(r.summary).toContain('other, zz');
+      expect(state()).toEqual(before);
+    });
+
+    it('a hand-written marker on a reused id leaves the locked rule of the other spec active', async () => {
+      await lockAll();
+      putZz([zzRule({ supersededBy: { rules: ['R-other-001'], reason: 'by hand' } })]);
+      await acceptDrafts(root, { allowChanges: true });
+      const sets = await loadRuleSets(root);
+      const st = supersedeState(sets);
+      const coverCap = sets.find((s) => s.specId === 'cover-cap')!;
+      expect(activeRules(coverCap, st).map((x) => x.id)).toEqual(['R-cover-cap-001', 'R-cover-cap-002']);
+    });
   });
 
   it('a rule dropped by a draft of this run cannot be superseded', async () => {
