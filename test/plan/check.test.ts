@@ -280,6 +280,17 @@ describe('runCheckPlan guards', () => {
     expect(llm.calls).toHaveLength(0);
   });
 
+  it('a set whose locked rules are all superseded is skipped as such, with no LLM call', async () => {
+    const by = { rules: ['R-cover-cap-001'], reason: 'replaced' };
+    await lockRules(RULES.map((r) => ({ ...r, supersededBy: by })));
+    const llm = fakeLlm(empty);
+    const r = await runCheckPlan(root, { adapter: superpowersAdapter, llm }, {});
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('all locked rules of cover-cap are superseded');
+    expect(r.summary).not.toContain('no locked rules for cover-cap');
+    expect(llm.calls).toHaveLength(0);
+  });
+
   it('keeps one finding per rule, the most severe', async () => {
     await lockRules();
     const narrows = { ...contradicts, kind: 'narrows', explanation: 'milder' };

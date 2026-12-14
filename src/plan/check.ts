@@ -168,6 +168,7 @@ export async function runCheckPlan(
     const state = supersedeState(all);
     // Superseded rules are not the plan's job: the model never sees them.
     const sets = new Map(all.map((s) => [s.specId, { ...s, rules: activeRules(s, state) }]));
+    const locked = new Map(all.map((s) => [s.specId, s]));
 
     const explicit = wantPath !== undefined;
     const skipped: string[] = [];
@@ -200,7 +201,9 @@ export async function runCheckPlan(
         continue;
       }
       if (set.rules.length === 0) {
-        const r = skip(`no locked rules for ${specId}`);
+        const r = skip(
+          locked.get(specId)!.rules.length > 0 ? `all locked rules of ${specId} are superseded` : `no locked rules for ${specId}`,
+        );
         if (r) return r;
         continue;
       }
