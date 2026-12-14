@@ -12,6 +12,7 @@ import { checkLock } from '../lock/lock.js';
 import { specIdOfHeader } from '../plan/check.js';
 import type { Rule, RuleSet } from '../rules/schema.js';
 import { loadRuleSets } from '../rules/store.js';
+import { activeRules, isSuperseded, ruleKey, supersedeState } from '../rules/supersede.js';
 import type { PlanDoc, SpecAdapter } from '../specs/types.js';
 import { MAIN_SUITE, evidenceDraftsName, evidenceReviewName, listSuites, suiteOfRule, type Suite } from '../suites.js';
 import type { CliResult } from '../verify.js';
@@ -483,6 +484,12 @@ export async function runEvidence(
         `lemmata: unknown rule ${unknown.map((u) => `"${u}"`).join(', ')}${opts.spec === undefined ? '' : ` in spec ${opts.spec}`}; locked rules: ${[...known].sort().join(', ') || '(none)'}`,
       );
     }
+    // A superseded rule is never drafted; naming one is an error, not a silent no-op.
+    const state = supersedeState(sets);
+    for (const id of opts.rules ?? []) {
+      const set = chosen.find((s) => isSuperseded(state, s.specId, id));
+      if (set) return fail(`${id} is superseded by ${state.superseded.get(ruleKey(set.specId, id))!.rules.join(', ')}; no evidence drafted`);
+    }
     if (opts.survivors) {
       const off = chosen
         .flatMap((s) => s.rules)
@@ -502,8 +509,8 @@ export async function runEvidence(
     let leftOut = 0;
     for (const set of chosen) {
       const wanted = named
-        ? set.rules.filter((r) => opts.rules!.includes(r.id))
-        : set.rules.filter((r) => !tagged.get(suiteOfRule(config, r).name)!.has(r.id));
+        ? activeRules(set, state).filter((r) => opts.rules!.includes(r.id))
+        : activeRules(set, state).filter((r) => !tagged.get(suiteOfRule(config, r).name)!.has(r.id));
       const rules: Rule[] = [];
       for (const r of wanted) {
         const name = suiteOfRule(config, r).name;

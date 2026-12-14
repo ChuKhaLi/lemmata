@@ -51,8 +51,8 @@ const RULES: Rule[] = [
   rule(3, { statement: 'A refund must never exceed the amount the customer paid' }),
 ];
 
-async function lockRules(): Promise<void> {
-  const set: RuleSet = { spec: SPEC, specId: 'cover-cap', rules: RULES };
+async function lockRules(rules: Rule[] = RULES): Promise<void> {
+  const set: RuleSet = { spec: SPEC, specId: 'cover-cap', rules };
   mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
   writeFileSync(join(root, '.lemmata/drafts/cover-cap.rules.yaml'), stringify(set));
   expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
@@ -283,6 +283,34 @@ describe('runEvidence', () => {
     expect(r.summary).toContain('nothing to write');
     expect(llm.calls).toHaveLength(0);
   }, T);
+
+  describe('with a superseded rule', () => {
+    const SUPERSEDED = [RULES[0]!, RULES[1]!, { ...RULES[2]!, supersededBy: { rules: ['R-cover-cap-001', 'R-cover-cap-002'], reason: 'replaced' } }];
+
+    it('a plain run does not draft it', async () => {
+      await lockRules(SUPERSEDED);
+      const llm = fakeLlm({ [LABEL]: good });
+      expect((await run(llm)).exitCode).toBe(0);
+      expect(llm.calls[0]!.user).toContain('R-cover-cap-001');
+      expect(llm.calls[0]!.user).not.toContain('R-cover-cap-003');
+    }, T);
+
+    it('--rule naming it -> exit 2, no LLM call', async () => {
+      await lockRules(SUPERSEDED);
+      const llm = fakeLlm({});
+      const r = await run(llm, { rules: ['R-cover-cap-003'] });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain('R-cover-cap-003 is superseded by R-cover-cap-001, R-cover-cap-002; no evidence drafted');
+      expect(llm.calls).toHaveLength(0);
+    }, T);
+
+    it('a dangling marker is treated as active', async () => {
+      await lockRules([RULES[0]!, RULES[1]!, { ...RULES[2]!, supersededBy: { rules: ['R-nowhere-001'], reason: 'gone' } }]);
+      const llm = fakeLlm({ [LABEL]: good });
+      expect((await run(llm, { rules: ['R-cover-cap-003'] })).exitCode).toBe(0);
+      expect(llm.calls[0]!.user).toContain('R-cover-cap-003');
+    }, T);
+  });
 
   it('unknown rule or spec -> exit 2 naming it', async () => {
     await lockRules();

@@ -52,8 +52,8 @@ const RULES: Rule[] = [
   }),
 ];
 
-async function lockRules(): Promise<void> {
-  const set: RuleSet = { spec: SPEC, specId: 'cover-cap', rules: RULES };
+async function lockRules(rules: Rule[] = RULES): Promise<void> {
+  const set: RuleSet = { spec: SPEC, specId: 'cover-cap', rules };
   mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
   writeFileSync(join(root, '.lemmata/drafts/cover-cap.rules.yaml'), stringify(set));
   const r = await acceptDrafts(root, { allowChanges: false });
@@ -104,6 +104,15 @@ describe('runCheckPlan', () => {
     const r = await run({ [LABEL]: { findings: [], covered: [coverRefund, coverCents] } });
     expect(r.exitCode).toBe(1);
     expect(row('R-cover-cap-001')).toContain('| uncovered | — |');
+  });
+
+  it('a superseded rule is not sent to the model and not reported uncovered', async () => {
+    await lockRules([RULES[0]!, RULES[1]!, { ...RULES[2]!, supersededBy: { rules: ['R-cover-cap-001'], reason: 'replaced' } }]);
+    const llm = fakeLlm({ [LABEL]: { findings: [], covered: [cover36, coverCents] } });
+    const r = await runCheckPlan(root, { adapter: superpowersAdapter, llm }, { plan: PLAN });
+    expect(r.exitCode).toBe(0);
+    expect(llm.calls[0]!.user).not.toContain('R-cover-cap-003');
+    expect(report()).not.toContain('R-cover-cap-003');
   });
 
   it('covered with a quote not in the plan is unverified-coverage, red on a money rule', async () => {

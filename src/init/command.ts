@@ -8,6 +8,7 @@ import type { LlmClient } from '../llm/types.js';
 import { checkLock } from '../lock/lock.js';
 import type { RuleSet } from '../rules/schema.js';
 import { loadDraftSets, loadRuleSets } from '../rules/store.js';
+import { activeRules, supersedeState } from '../rules/supersede.js';
 import type { SpecAdapter, SpecDoc } from '../specs/types.js';
 import type { CliResult } from '../verify.js';
 import { auditSpec } from './audit.js';
@@ -59,6 +60,7 @@ export async function runInit(
     }
 
     const locked = await loadRuleSets(root);
+    const supersede = supersedeState(locked);
     const drafts = await loadDraftSets(root);
     const lock = await checkLock(root, config);
     const lockClean = lock !== 'missing' && lock.length === 0;
@@ -79,7 +81,7 @@ export async function runInit(
           set = (await extractRules(spec, llm, null)).set;
           source = 'extracted';
         }
-        const audit = await auditSpec({ root, spec, rules: set.rules, plans, llm, config });
+        const audit = await auditSpec({ root, spec, rules: source === 'locked' ? activeRules(set, supersede) : set.rules, plans, llm, config });
         const result: InitSpecResult = {
           spec,
           source,

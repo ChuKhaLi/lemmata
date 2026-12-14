@@ -98,6 +98,19 @@ describe('runInit', () => {
     expect(readFileSync(join(root, REPORT), 'utf8')).toContain('Rules: locked (lock not clean)');
   });
 
+  it('does not audit a superseded rule', async () => {
+    const set = setOf('cap', SPEC, 'R-cap-001');
+    set.rules.push({ ...rule('R-cap-002'), supersededBy: { rules: ['R-cap-001'], reason: 'replaced' } });
+    writeSet('rules', set);
+    await writeLock(root, await computeLock(root, await loadConfig(root)));
+    const llm = fakeLlm({ 'init-files:cap': { files: [] }, 'init-audit:cap': audited() });
+    expect((await runInit(root, deps(llm), {})).exitCode).toBe(0);
+    const audit = llm.calls.filter((c) => c.label === 'init-audit:cap');
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.user).toContain('R-cap-001');
+    expect(audit[0]!.user).not.toContain('R-cap-002');
+  });
+
   it('--spec unknown -> exit 2 listing known specs', async () => {
     const r = await runInit(root, deps(fakeLlm({})), { spec: 'nope' });
     expect(r.exitCode).toBe(2);

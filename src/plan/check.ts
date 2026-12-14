@@ -8,6 +8,7 @@ import { CostCeilingError, LlmError, type LlmClient } from '../llm/types.js';
 import { checkLock } from '../lock/lock.js';
 import type { Rule, RuleSet } from '../rules/schema.js';
 import { loadRuleSets } from '../rules/store.js';
+import { activeRules, supersedeState } from '../rules/supersede.js';
 import { locateQuote } from '../specs/quote.js';
 import { numbered, specIdFromPath } from '../specs/superpowers.js';
 import type { PlanDoc, SpecAdapter } from '../specs/types.js';
@@ -163,7 +164,10 @@ export async function runCheckPlan(
         ].join(NL),
       );
     }
-    const sets = new Map((await loadRuleSets(root)).map((s) => [s.specId, s]));
+    const all = await loadRuleSets(root);
+    const state = supersedeState(all);
+    // Superseded rules are not the plan's job: the model never sees them.
+    const sets = new Map(all.map((s) => [s.specId, { ...s, rules: activeRules(s, state) }]));
 
     const explicit = wantPath !== undefined;
     const skipped: string[] = [];
