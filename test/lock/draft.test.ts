@@ -864,6 +864,191 @@ describe('acceptDrafts', () => {
   });
 });
 
+describe('acceptDrafts: superseded rules', () => {
+  const REASON = 'the newer spec raises the cap';
+  const specPath = (name: string) => `docs/superpowers/specs/${name}.md`;
+  const other = (n: number, specId = 'other', spec = SPEC2): Rule =>
+    rule(n, { id: `R-${specId}-00${n}`, source: { file: spec, line: 5 } });
+  const extraSets: RuleSet[] = [
+    { spec: specPath('2026-01-02-same-design'), specId: 'same', rules: [other(1, 'same', specPath('2026-01-02-same-design'))] },
+    { spec: specPath('2025-12-01-old-design'), specId: 'old', rules: [other(1, 'old', specPath('2025-12-01-old-design'))] },
+    { spec: specPath('undated-design'), specId: 'undated', rules: [other(1, 'undated', specPath('undated-design'))] },
+    { spec: specPath('2026-02-01-later-design'), specId: 'later', rules: [other(1, 'later', specPath('2026-02-01-later-design'))] },
+  ];
+  async function lockAll(coverCap: Rule[] = [rule(1), rule(2)]) {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: coverCap });
+    await saveRuleSet(root, { spec: SPEC2, specId: 'other', rules: [other(1)] });
+    for (const s of extraSets) await saveRuleSet(root, s);
+    expect((await lockAccept(root)).exitCode).toBe(0);
+  }
+  const entry = (old = 'R-cover-cap-001', by = ['R-other-001']) => ({ rule: old, by, reason: REASON });
+  function putSupersedes(specId: string, entries: ReturnType<typeof entry>[]) {
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, `.lemmata/drafts/${specId}.supersedes.yaml`), stringify({ specId, entries }));
+  }
+  function putOtherDraft(rules: Rule[] = [other(1)]) {
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/other.rules.yaml'), stringify({ spec: SPEC2, specId: 'other', rules }));
+  }
+  const lockedRules = (specId = 'cover-cap') => (parse(read(`.lemmata/rules/${specId}.rules.yaml`)) as RuleSet).rules;
+  /** every file under .lemmata, to prove a refused accept wrote nothing */
+  const state = () => {
+    const files: Record<string, string> = {};
+    const walk = (rel: string) => {
+      for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+        const p = `${rel}/${e.name}`;
+        if (e.isDirectory()) walk(p);
+        else files[p] = read(p);
+      }
+    };
+    walk('.lemmata');
+    return files;
+  };
+
+  it('only a .supersedes.yaml pending, --allow-changes: marks the old rule, keeps its fields, removes the file, lists it', async () => {
+    await lockAll();
+    putSupersedes('other', [entry()]);
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain('R-cover-cap-001 superseded by R-other-001');
+    const [r1, r2] = lockedRules();
+    expect(r1).toEqual({ ...rule(1), supersededBy: { rules: ['R-other-001'], reason: REASON } });
+    expect(r2!.supersededBy).toBeUndefined();
+    expect(draftFiles()).toEqual([]);
+    // the lock covers the marked file
+    expect((await lockAccept(root)).exitCode).toBe(0);
+  });
+
+  it('several newer rules: all named in the marker and the summary', async () => {
+    await lockAll();
+    putSupersedes('later', [entry('R-cover-cap-002', ['R-other-001', 'R-later-001'])]);
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain('R-cover-cap-002 superseded by R-other-001, R-later-001');
+    expect(lockedRules()[1]!.supersededBy).toEqual({ rules: ['R-other-001', 'R-later-001'], reason: REASON });
+  });
+
+  it('a locked old rule without --allow-changes: exit 2 naming the entry and the flag, nothing written', async () => {
+    await lockAll();
+    putSupersedes('other', [entry()]);
+    const before = state();
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-001 superseded by R-other-001');
+    expect(r.summary).toContain('--allow-changes');
+    expect(state()).toEqual(before);
+  });
+
+  it('old and new rule both in drafts accepted in the same run (nothing locked): applied without the flag', async () => {
+    putDraft([rule(1), rule(2)]);
+    putOtherDraft();
+    putSupersedes('other', [entry()]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain('R-cover-cap-001 superseded by R-other-001');
+    expect(lockedRules()[0]!.supersededBy).toEqual({ rules: ['R-other-001'], reason: REASON });
+    expect(lockedRules('other')).toEqual([other(1)]);
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it('old rule locked and also in a draft of this run: the marker goes on the draft and needs the flag', async () => {
+    await lockAll();
+    putDraft([rule(1), rule(2), rule(3)]);
+    putSupersedes('other', [entry()]);
+    const refused = await acceptDrafts(root, { allowChanges: false });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain('R-cover-cap-001 superseded by R-other-001');
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(0);
+    expect(lockedRules().map((x) => x.id)).toEqual(['R-cover-cap-001', 'R-cover-cap-002', 'R-cover-cap-003']);
+    expect(lockedRules()[0]!.supersededBy).toEqual({ rules: ['R-other-001'], reason: REASON });
+  });
+
+  it('a new rule being accepted in this run may supersede a locked rule', async () => {
+    await lockAll();
+    putOtherDraft([other(1), other(2)]);
+    putSupersedes('other', [entry('R-cover-cap-001', ['R-other-002'])]);
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(0);
+    expect(lockedRules()[0]!.supersededBy).toEqual({ rules: ['R-other-002'], reason: REASON });
+  });
+
+  it.each([
+    ['the old rule is missing', entry('R-cover-cap-009'), 'R-cover-cap-009'],
+    ['a newer rule is missing', entry('R-cover-cap-001', ['R-other-009']), 'R-other-009'],
+    ['a newer rule has the same date', entry('R-cover-cap-001', ['R-same-001']), 'R-same-001'],
+    ['a newer rule is older', entry('R-cover-cap-001', ['R-old-001']), 'R-old-001'],
+    ['a newer rule is undated', entry('R-cover-cap-001', ['R-undated-001']), 'R-undated-001'],
+    ['a newer rule is in the same spec', entry('R-cover-cap-001', ['R-cover-cap-002']), 'R-cover-cap-002'],
+    ['the old rule is undated', entry('R-undated-001', ['R-other-001']), 'R-undated-001'],
+  ])('refused when %s: exit 2 even with --allow-changes, nothing written', async (_name, e, named) => {
+    await lockAll();
+    putSupersedes('other', [entry('R-cover-cap-002'), e]);
+    const before = state();
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('other.supersedes.yaml');
+    expect(r.summary).toContain(named);
+    expect(state()).toEqual(before);
+  });
+
+  it('refused when the old rule is already superseded, or named twice', async () => {
+    await lockAll([rule(1, { supersededBy: { rules: ['R-later-001'], reason: 'earlier' } }), rule(2)]);
+    putSupersedes('other', [entry()]);
+    const before = state();
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-001 is already superseded');
+    expect(state()).toEqual(before);
+    putSupersedes('other', [entry('R-cover-cap-002'), entry('R-cover-cap-002', ['R-later-001'])]);
+    const twice = await acceptDrafts(root, { allowChanges: true });
+    expect(twice.exitCode).toBe(2);
+    expect(twice.summary).toContain('R-cover-cap-002 is already superseded');
+  });
+
+  it('a rule dropped by a draft of this run cannot be superseded', async () => {
+    await lockAll();
+    putDraft([rule(2)]);
+    putSupersedes('other', [entry()]);
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-001');
+  });
+
+  it('--spec X applies only X.supersedes.yaml', async () => {
+    await lockAll();
+    putSupersedes('other', [entry()]);
+    putSupersedes('later', [entry('R-cover-cap-002', ['R-later-001'])]);
+    const r = await acceptDrafts(root, { allowChanges: true, spec: 'other' });
+    expect(r.exitCode).toBe(0);
+    expect(lockedRules()[0]!.supersededBy).toEqual({ rules: ['R-other-001'], reason: REASON });
+    expect(lockedRules()[1]!.supersededBy).toBeUndefined();
+    expect(draftFiles()).toEqual(['later.supersedes.yaml']);
+  });
+
+  it('a malformed .supersedes.yaml: exit 2 naming the file, nothing written', async () => {
+    await lockAll();
+    putDraft([rule(1), rule(2), rule(3)]);
+    writeFileSync(join(root, '.lemmata/drafts/other.supersedes.yaml'), 'specId: other\nentries: 5\n');
+    const before = state();
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('other.supersedes.yaml');
+    expect(state()).toEqual(before);
+  });
+
+  it('a marker added by hand to a locked rule in a rule draft is a change that needs --allow-changes', async () => {
+    await lockAll();
+    putDraft([rule(1, { supersededBy: { rules: ['R-other-001'], reason: 'by hand' } }), rule(2)]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-001: changed supersededBy');
+    expect(r.summary).toContain('--allow-changes');
+    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    expect(lockedRules()[0]!.supersededBy).toEqual({ rules: ['R-other-001'], reason: 'by hand' });
+  });
+});
+
 describe('acceptDrafts: evidence and contracts', () => {
   const FIXTURE = join(__dirname, '../fixtures/ev-repo');
   const SPEC_EV = 'docs/superpowers/specs/2026-01-02-cover-cap-design.md';

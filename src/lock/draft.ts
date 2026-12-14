@@ -15,7 +15,7 @@ import { draftsDir, loadDraftSets, loadRuleSets, saveRuleSet } from '../rules/st
 import { activeRules, isOlderSpec, specDate, supersedeState } from '../rules/supersede.js';
 import { detectSuperseded, type Candidate, type SupersedeProposal } from '../supersede/detect.js';
 import { renderSupersedeSection } from '../supersede/review.js';
-import { saveSupersedesDraft } from '../supersede/store.js';
+import { loadSupersedesDrafts, saveSupersedesDraft } from '../supersede/store.js';
 import { rulePrefix } from '../specs/superpowers.js';
 import type { SpecAdapter, SpecDoc } from '../specs/types.js';
 import { lockAccept, unguardedReminder, unguardedSuiteOf, type CliResult } from '../verify.js';
@@ -473,8 +473,10 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   let lockedContracts: (Contract | null)[];
   let suites: Suite[];
   let config: Config;
+  let supersedes: Awaited<ReturnType<typeof loadSupersedesDrafts>>;
   try {
     drafts = await loadDraftSets(root);
+    supersedes = await loadSupersedesDrafts(root);
     locked = await loadRuleSets(root);
     config = await loadConfig(root);
     suites = listSuites(config);
@@ -490,13 +492,16 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     drafts = drafts.filter((d) => d.specId === only);
     evidence = evidence.filter((f) => f.specId === only);
     contracts = contracts.filter((c) => c.specId === only);
+    supersedes = supersedes.filter((s) => s.specId === only);
     lockedContracts = await Promise.all(contracts.map((c) => loadContract(root, c.specId, 'locked')));
     ruleFiles = await draftRuleFiles(root, only);
-    if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0) {
+    if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0) {
       return fail(`lemmata: no drafts for spec "${only}" in .lemmata/drafts/ (give the specId written inside the draft, not a file name or path)`);
     }
   }
-  if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0) return relockOnly(root, opts.allowChanges);
+  if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0) {
+    return relockOnly(root, opts.allowChanges);
+  }
 
   // a rule of a suite that is not configured could never be run or graded: never approvable
   const known = suites.map((s) => s.name);
@@ -595,6 +600,46 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   }
 
   const lockedById = new Map(locked.map((s) => [s.specId, s]));
+  // superseded-rule entries, checked against the drafts of this run merged over the locked sets: never approvable
+  const merged = new Map(lockedById);
+  for (const d of drafts) merged.set(d.specId, d);
+  const ruleAt = new Map<string, { set: RuleSet; rule: Rule }>();
+  for (const set of merged.values()) for (const r of set.rules) ruleAt.set(r.id, { set, rule: r });
+  const superseding: { specId: string; rule: string; by: string[]; reason: string; file: string }[] = [];
+  const badEntries: string[] = [];
+  for (const s of supersedes) {
+    const file = `${s.specId}.supersedes.yaml`;
+    for (const e of s.entries) {
+      const at = `${file}: ${e.rule}`;
+      const old = ruleAt.get(e.rule);
+      if (!old) {
+        badEntries.push(`${at} is not a locked rule or a rule being accepted`);
+        continue;
+      }
+      if (old.rule.supersededBy || superseding.some((x) => x.rule === e.rule)) {
+        const by = old.rule.supersededBy ? `by ${old.rule.supersededBy.rules.join(', ')}` : 'by an earlier entry';
+        badEntries.push(`${at} is already superseded ${by}`);
+        continue;
+      }
+      const wrong = e.by.flatMap((id) => {
+        const now = ruleAt.get(id);
+        if (!now) return [`${at} superseded by ${id}: ${id} is not a locked rule or a rule being accepted`];
+        return isOlderSpec(old.set.spec, now.set.spec)
+          ? []
+          : [`${at} superseded by ${id}: ${id} is in ${now.set.spec}, which is not dated later than ${old.set.spec}`];
+      });
+      if (wrong.length > 0) badEntries.push(...wrong);
+      else superseding.push({ specId: old.set.specId, rule: e.rule, by: e.by, reason: e.reason, file });
+    }
+  }
+  if (badEntries.length > 0) {
+    return fail(['lemmata: refusing superseded-rule entries (--allow-changes cannot approve this):', ...badEntries.map((c) => `  ${c}`)].join(NL));
+  }
+  const supersededLine = (x: (typeof superseding)[number]): string => `${x.rule} superseded by ${x.by.join(', ')}`;
+  // superseding a locked rule changes a locked rule set, like any other change to it
+  const supersedeApprovals = superseding
+    .filter((x) => lockedById.get(x.specId)?.rules.some((r) => r.id === x.rule))
+    .map((x) => `${supersededLine(x)} (${x.file})`);
   const changes = drafts.flatMap((d) => changesAgainst(lockedById.get(d.specId), d));
   const evidenceChanged: string[] = [];
   const toWrite: EvidenceFile[] = [];
@@ -619,6 +664,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   const contractDiffs = contracts.map((c, i) => contractChanges(lockedContracts[i]!, c));
   const contractNotes = contractDiffs.flatMap((d) => d.notes);
   const approvals = [...changes.flatMap(changeLines), ...evidenceChanged, ...contractDiffs.flatMap((d) => d.approvals)];
+  const needsApproval = [...approvals, ...supersedeApprovals];
   // Hand edits to a non-main suite's evidence, setup files or test target run with no runtime import guard:
   // name the suite with the edits.
   let suiteOfEdit: (path: string) => string | null;
@@ -640,20 +686,32 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
       )
       .filter((n): n is string => n !== null),
   );
-  if ((approvals.length > 0 || tampered.length > 0) && !opts.allowChanges) {
+  if ((needsApproval.length > 0 || tampered.length > 0) && !opts.allowChanges) {
     return fail(
       [
         'lemmata: refusing to change locked rules, evidence, contracts or config without approval; review each, then re-run with --allow-changes:',
         ...tampered.map((t) => `  edited since lock: ${shownViolation(t)}`),
-        ...approvals.map((c) => `  ${c}`),
+        ...needsApproval.map((c) => `  ${c}`),
         ...suites.filter((s) => tamperedSuites.has(s.name)).map((s) => unguardedReminder(s.name)),
       ].join(NL),
     );
   }
 
+  // Mark each superseded rule in its set before anything is written and hashed: a draft of this run when its spec
+  // has one, otherwise the locked set, which is then written back.
+  const marked = new Map<string, RuleSet>();
+  for (const x of superseding) {
+    const set = marked.get(x.specId) ?? merged.get(x.specId)!;
+    const supersededBy = { rules: x.by, reason: x.reason };
+    marked.set(x.specId, { ...set, rules: set.rules.map((r) => (r.id === x.rule ? { ...r, supersededBy } : r)) });
+  }
+  drafts = drafts.map((d) => marked.get(d.specId) ?? d);
+  const relocked = [...marked.values()].filter((s) => !drafts.some((d) => d.specId === s.specId));
+  const relockedPaths = relocked.map((s) => `.lemmata/rules/${s.specId}.rules.yaml`);
+
   // Promote transactionally: any failure restores every file touched and keeps the drafts.
   const targets = [
-    ...drafts.map((d) => join(root, '.lemmata', 'rules', `${d.specId}.rules.yaml`)),
+    ...[...drafts, ...relocked].map((d) => join(root, '.lemmata', 'rules', `${d.specId}.rules.yaml`)),
     ...contracts.map((c) => join(root, '.lemmata', 'contracts', `${c.specId}.contract.yaml`)),
     ...toWrite.map((f) => f.target),
   ];
@@ -684,14 +742,14 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   };
   let locked2: CliResult;
   try {
-    for (const d of drafts) await saveRuleSet(root, d);
+    for (const d of [...drafts, ...relocked]) await saveRuleSet(root, d);
     for (const f of toWrite) {
       await mkdir(dirname(f.target), { recursive: true });
       await writeFile(f.target, f.content);
     }
     for (const c of contracts) await saveContract(root, c, 'locked');
     // promoted drafts and approved edits are listed here; anything else unguarded still needs the flag
-    locked2 = await lockAccept(root, { allowChanges: opts.allowChanges, approved: new Set([...creating, ...tampered.map((t) => t.path)]) });
+    locked2 = await lockAccept(root, { allowChanges: opts.allowChanges, approved: new Set([...creating, ...relockedPaths, ...tampered.map((t) => t.path)]) });
   } catch (e) {
     return rollback(`lemmata: ${(e as Error).message}`);
   }
@@ -704,7 +762,9 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     const dd = draftsDir(root);
     // exact names only: ids may contain dots, so "foo" must never match the drafts of "foo.bar"
     const reviews = suites.map((s) => evidenceReviewName(only, s.name));
-    for (const n of [...ruleFiles, `${only}.review.md`, ...reviews, `${only}.contract.yaml`]) await rm(join(dd, n), { force: true });
+    for (const n of [...ruleFiles, `${only}.review.md`, ...reviews, `${only}.contract.yaml`, `${only}.supersedes.yaml`]) {
+      await rm(join(dd, n), { force: true });
+    }
     for (const s of suites) {
       await rm(join(dd, evidenceDraftsName(s.name), only), { recursive: true, force: true });
       await rmdir(join(dd, evidenceDraftsName(s.name))).catch(() => undefined);
@@ -721,6 +781,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
           ...contracts.map((c) => `  .lemmata/contracts/${c.specId}.contract.yaml`),
         ].join(NL)
       : '',
+    superseding.length > 0 ? [`Superseded ${superseding.length} rule(s):`, ...superseding.map((x) => `  ${supersededLine(x)}`)].join(NL) : '',
   ].filter(Boolean);
   // Angular suites run without the runtime import guard: say so whenever their files are accepted.
   const unguardedSuites = new Set([...evidence.filter((f) => angularSuites.has(f.suite)).map((f) => f.suite), ...tamperedSuites]);
