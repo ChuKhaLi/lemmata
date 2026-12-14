@@ -1566,3 +1566,139 @@ describe('judge witness', () => {
     expect(statuses?.get('R-demo-001')?.color).toBe('green');
   });
 });
+
+describe('verifyRun superseded rules', () => {
+  /** Passes every test of every file it gets, witnessed and with a property, from the [R-...] tags in the file. */
+  const fake = () => {
+    const log = { runs: [] as string[][], mutations: 0 };
+    const adapter: LanguageAdapter = {
+      name: 'fake',
+      runTests: async (root, files) => {
+        log.runs.push([...files].sort());
+        const outcomes = [];
+        const witnessed = new Map<string, Set<string>>();
+        const properties = new Map<string, Map<string, { numRuns: number; numSkips: number }>>();
+        for (const file of files) {
+          const ids = [...readFileSync(path.join(root, file), 'utf8').matchAll(/\[(R-[a-z]+-\d+)\]/g)].map((m) => m[1]!);
+          for (const id of ids) {
+            outcomes.push({ file, name: `t ${id}`, status: 'pass' as const, ruleIds: [id] });
+            witnessed.set(id, new Set([file]));
+            properties.set(id, new Map([[file, { numRuns: 100, numSkips: 0 }]]));
+          }
+        }
+        return { outcomes, witnessed, runErrors: [], loadFailures: [], properties };
+      },
+      runMutation: async () => {
+        log.mutations++;
+        return [];
+      },
+      typecheck: async () => [],
+    };
+    return { adapter, log };
+  };
+  const ruleYaml = (id: string, level: string, by?: string[]) =>
+    [
+      `  - id: ${id}`,
+      '    statement: s',
+      '    source:',
+      '      file: spec.md',
+      '      line: 1',
+      '    kind: behavior',
+      '    criticality: money',
+      '    pinned: {}',
+      `    target_level: ${level}`,
+      '    witness: null',
+      ...(by ? ['    supersededBy:', `      rules: [${by.join(', ')}]`, '      reason: the cap is now 48'] : []),
+    ].join(NL);
+  const testFile = (ids: string[], extra = '') =>
+    [
+      "import { it, expect } from 'vitest';",
+      "import { pickCovers } from '../../src/cap';",
+      ...ids.map((id) => `it${extra}('t [${id}]', () => { expect(pickCovers(['a']).length).toBe(1); });`),
+      ...(ids.length === 0 ? ["it('untagged', () => { expect(pickCovers(['a']).length).toBe(1); });"] : []),
+      '',
+    ].join(NL);
+  /** R-demo-001 (L3) is superseded by `by` (default R-new-001); R-demo-002 and R-new-001 are active. */
+  const setup = async (o: { by?: string[]; newSpec?: string; oldSkip?: boolean; otherSet?: boolean } = {}) => {
+    const dir = copyFixture('sample-app');
+    rmSync(path.join(dir, 'tests/lemmata/cap.test.ts'));
+    writeFileSync(path.join(dir, 'tests/lemmata/old.test.ts'), testFile(['R-demo-001'], o.oldSkip ? '.skip' : ''));
+    writeFileSync(path.join(dir, 'tests/lemmata/mixed.test.ts'), testFile(['R-demo-001', 'R-demo-002']));
+    writeFileSync(path.join(dir, 'tests/lemmata/plain.test.ts'), testFile([]));
+    writeFileSync(path.join(dir, 'tests/lemmata/new.test.ts'), testFile(['R-new-001']));
+    writeFileSync(
+      path.join(dir, '.lemmata/rules/demo.rules.yaml'),
+      ['spec: docs/2026-12-01-demo.md', 'specId: demo', 'rules:', ruleYaml('R-demo-001', 'L3', o.by ?? ['R-new-001']), ruleYaml('R-demo-002', 'L2'), ''].join(NL),
+    );
+    writeFileSync(
+      path.join(dir, '.lemmata/rules/new.rules.yaml'),
+      [`spec: ${o.newSpec ?? 'docs/2026-12-10-new.md'}`, 'specId: new', 'rules:', ruleYaml('R-new-001', 'L2'), ''].join(NL),
+    );
+    if (o.otherSet) {
+      writeFileSync(
+        path.join(dir, '.lemmata/rules/other.rules.yaml'),
+        ['spec: docs/2026-12-05-other.md', 'specId: other', 'rules:', ruleYaml('R-demo-001', 'L2'), ''].join(NL),
+      );
+    }
+    await lockAccept(dir, { allowChanges: true });
+    return { dir, ...fake() };
+  };
+  const md = (dir: string) => readFileSync(path.join(dir, '.lemmata/reports/demo.md'), 'utf8');
+
+  it('a file tagging only superseded rules is not run; a mixed file and an untagged file are', { timeout: 120_000 }, async () => {
+    const { dir, adapter, log } = await setup();
+    await verifyRun(dir, adapter, { mutation: false });
+    expect(log.runs).toEqual([['tests/lemmata/mixed.test.ts', 'tests/lemmata/new.test.ts', 'tests/lemmata/plain.test.ts']]);
+  });
+
+  it('a superseded rule gets no status, does not make the run red and gets no mutation run', { timeout: 120_000 }, async () => {
+    const { dir, adapter, log } = await setup();
+    const { result, statuses } = await verifyRun(dir, adapter);
+    expect(statuses?.has('R-demo-001')).toBe(false);
+    expect(statuses?.get('R-demo-002')?.color).toBe('green');
+    expect(statuses?.get('R-new-001')?.color).toBe('green');
+    expect(result.exitCode).toBe(0);
+    // R-demo-001 is the only L3 rule: a mutation run would be its.
+    expect(log.mutations).toBe(0);
+    expect(md(dir)).not.toContain('| R-demo-001 ');
+  });
+
+  it('the report lists the superseded rule and the summary counts it', { timeout: 120_000 }, async () => {
+    const { dir, adapter } = await setup();
+    const { result } = await verifyRun(dir, adapter, { mutation: false });
+    const lines = md(dir).trimEnd().split('\n');
+    expect(lines.slice(lines.indexOf('## Superseded'))).toEqual(['## Superseded', '', '- R-demo-001 — superseded by R-new-001: the cap is now 48']);
+    expect(result.summary).toContain(`demo: 🔴 0 🟡 0 🟢 1 · 1 superseded${NL}`);
+    expect(result.summary).toContain(`new: 🔴 0 🟡 0 🟢 1${NL}`);
+  });
+
+  it('a renamed newer spec (date changed) keeps the old rule superseded', { timeout: 120_000 }, async () => {
+    const { dir, adapter, log } = await setup({ newSpec: 'docs/2026-12-20-new-renamed.md' });
+    const { statuses } = await verifyRun(dir, adapter, { mutation: false });
+    expect(statuses?.has('R-demo-001')).toBe(false);
+    expect(log.runs[0]).not.toContain('tests/lemmata/old.test.ts');
+  });
+
+  it('a dangling marker grades the rule again with superseded-by-missing and runs its file', { timeout: 120_000 }, async () => {
+    const { dir, adapter, log } = await setup({ by: ['R-new-001', 'R-new-009'] });
+    const { statuses } = await verifyRun(dir, adapter, { mutation: false });
+    expect(statuses?.get('R-demo-001')?.reasons).toContain('superseded-by-missing');
+    expect(statuses?.get('R-demo-002')?.reasons).not.toContain('superseded-by-missing');
+    expect(log.runs[0]).toContain('tests/lemmata/old.test.ts');
+    expect(md(dir)).not.toContain('## Superseded');
+    expect(md(dir)).toContain('| R-demo-001 ');
+  });
+
+  it('a file whose id is active in another set still runs', { timeout: 120_000 }, async () => {
+    const { dir, adapter, log } = await setup({ otherSet: true });
+    await verifyRun(dir, adapter, { mutation: false });
+    expect(log.runs[0]).toContain('tests/lemmata/old.test.ts');
+  });
+
+  it('the static cheat scan still covers a file that is not run', { timeout: 120_000 }, async () => {
+    const { dir, adapter, log } = await setup({ oldSkip: true });
+    const { result } = await verifyRun(dir, adapter, { mutation: false });
+    expect(log.runs[0]).not.toContain('tests/lemmata/old.test.ts');
+    expect(result.summary).toMatch(/cheat skip at tests\/lemmata\/old\.test\.ts:3/);
+  });
+});

@@ -238,6 +238,42 @@ describe('renderSummary', () => {
     const out = renderSummary([{ set: set(), statuses: [st('R-a-001', 'yellow')] }]);
     expect(out.trimEnd().split('\n').at(-1)).toBe('OK');
   });
+  it('shows the count of superseded rules when there are any', () => {
+    const out = renderSummary([
+      { set: set(), statuses: [st('R-a-001', 'green')], superseded: 2 },
+      { set: { ...set(), specId: 'other' }, statuses: [st('R-b-001', 'green')], superseded: 0 },
+    ]);
+    const lines = out.trimEnd().split('\n');
+    expect(lines[0]).toBe('checkout: 🔴 0 🟡 0 🟢 1 · 2 superseded');
+    expect(lines[1]).toBe('other: 🔴 0 🟡 0 🟢 1');
+    expect(lines.at(-1)).toBe('OK');
+  });
+});
+
+describe('renderMarkdown superseded rules', () => {
+  it('lists them under ## Superseded with the newer rule ids and the reason, outside the table and counts', () => {
+    const BS = String.fromCharCode(92);
+    const md = renderMarkdown(set(), [st('R-a-001', 'green')], {
+      superseded: [
+        { rule: rule('R-old-007'), by: { rules: ['R-new-003'], reason: 'the cap is now 48' } },
+        { rule: rule('R-old-002'), by: { rules: ['R-new-001', 'R-new-002'], reason: 'split | in two' } },
+      ],
+    });
+    const lines = md.trimEnd().split('\n');
+    const at = lines.indexOf('## Superseded');
+    expect(at).toBeGreaterThan(0);
+    expect(lines.slice(at + 1)).toEqual([
+      '',
+      '- R-old-002 — superseded by R-new-001, R-new-002: split ' + BS + '| in two',
+      '- R-old-007 — superseded by R-new-003: the cap is now 48',
+    ]);
+    expect(md).toContain('🔴 0 · 🟡 0 · 🟢 1');
+    expect(md).not.toContain('| R-old-007 ');
+  });
+  it('has no Superseded section when none are superseded', () => {
+    expect(renderMarkdown(set(), [st('R-a-001', 'green')], { superseded: [] })).not.toContain('Superseded');
+    expect(renderMarkdown(set(), [st('R-a-001', 'green')])).not.toContain('Superseded');
+  });
 });
 
 describe('renderMarkdown property and mutation columns', () => {

@@ -18,13 +18,14 @@ import { brokenFromLoadFailures, brokenFromTypeErrors, mutationCandidates, mutat
 import type { BrokenFile } from './grade/grade.js';
 import { allowBuiltinsViolation, checkLock, permissionsViolation, computeLock, packageNameViolations, readLock, testTargetViolations, writeLock } from './lock/lock.js';
 import type { Color, RuleStatus } from './grade/grade.js';
-import type { Level, Rule } from './rules/schema.js';
+import type { Level, Rule, RuleSet } from './rules/schema.js';
 import { listSuites, MAIN_SUITE, suiteOfPath, suiteOfRule, type Suite } from './suites.js';
 import { emptyRun, gradeSuites } from './verify/suites.js';
 import { fold, scanReach } from './verify/reach.js';
 import { prepareFailed, runAllPrepares } from './verify/prepare.js';
 import { byPlace, cheatLine, META_WITNESS_LINE, renderMarkdown, renderSummary, suiteWitnessLine } from './report/render.js';
 import { loadRuleSets } from './rules/store.js';
+import { activeRules, isSuperseded, ruleKey, supersedeState } from './rules/supersede.js';
 
 export type CliResult = { exitCode: 0 | 1 | 2; summary: string };
 
@@ -111,6 +112,14 @@ export async function verifyRun(
     if (sets.length === 0) {
       return failRun(`lemmata: no rule sets found in ${join(root, '.lemmata', 'rules')}; nothing to verify.`);
     }
+    const state = supersedeState(sets);
+    // Evidence tags bare ids: one counts as superseded only when every set that has it has it superseded.
+    const supersededId = (id: string): boolean => {
+      const owners = sets.filter((set) => set.rules.some((r) => r.id === id));
+      return owners.length > 0 && owners.every((set) => isSuperseded(state, set.specId, id));
+    };
+    const superseded = (set: RuleSet) =>
+      set.rules.filter((r) => isSuperseded(state, set.specId, r.id)).map((rule) => ({ rule, by: state.superseded.get(ruleKey(set.specId, rule.id))! }));
     const suites = listSuites(config);
     const mainSuite = suites[0]!;
     const adapters = new Map<string, LanguageAdapter>(
@@ -154,7 +163,13 @@ export async function verifyRun(
       (f) => !brokenPaths.has(f) && ![...(reach.get(f) ?? [])].some((r) => brokenHelperKeys.has(fold(r))),
     );
     const only = opts.only === undefined ? null : new Set(opts.only);
-    const selected = only === null ? runnable : runnable.filter((f) => ruleIdsInSource(texts.get(f)!).some((id) => only.has(id)));
+    // A file whose rule ids are all superseded is not run; a file that also names an active rule, or names none, is.
+    const selected = runnable
+      .filter((f) => only === null || ruleIdsInSource(texts.get(f)!).some((id) => only.has(id)))
+      .filter((f) => {
+        const ids = ruleIdsInSource(texts.get(f)!);
+        return ids.length === 0 || !ids.every(supersededId);
+      });
     // Each suite runs its own selected files with its own adapter; a suite with nothing selected is not run.
     const runs = new Map<string, RunResult>();
     const testsStart = Date.now();
@@ -208,7 +223,7 @@ export async function verifyRun(
       sets.map((set) => ({
         set,
         statuses: gradeSuites({
-          rules: set.rules,
+          rules: activeRules(set, state),
           suites,
           runs,
           suiteOf,
@@ -218,7 +233,10 @@ export async function verifyRun(
           broken,
           mutation,
           mutationRequested: opts.mutation !== false,
-        }),
+        }).map((s) =>
+          // A marker naming a rule that no longer exists silences nothing: the rule is graded, and says why.
+          state.dangling.has(ruleKey(set.specId, s.rule.id)) ? { ...s, reasons: [...s.reasons, 'superseded-by-missing'] } : s,
+        ),
       }));
     let graded = gradeAll(null);
     const meta = config.verify.witness === 'meta';
@@ -250,10 +268,10 @@ export async function verifyRun(
     const guardedSuites = new Set(suites.filter((s) => s.name !== MAIN_SUITE && s.runner === 'vitest').map((s) => s.name));
     await mkdir(join(root, '.lemmata', 'reports'), { recursive: true });
     for (const [i, { set, statuses }] of graded.entries()) {
-      await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites }));
+      await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites, superseded: superseded(set) }));
     }
     const red = graded.some(({ statuses }) => statuses.some((s) => s.color === 'red'));
-    let summary = renderSummary(graded);
+    let summary = renderSummary(graded.map((g) => ({ ...g, superseded: superseded(g.set).length })));
     if (cacheWarning) summary += cacheWarning + String.fromCharCode(10);
     if (opts.mutation === false && !meta) summary += 'mutation: skipped (--no-mutation); L3 needs a run with mutation' + String.fromCharCode(10);
     if (meta) {
@@ -261,7 +279,7 @@ export async function verifyRun(
       if (opts.mutation !== false) summary += 'mutation: not available in the Workers pool (verify.witness: meta)' + String.fromCharCode(10);
     }
     // Whenever a set has rules of a non-main suite (run or not), say how that suite's evidence is witnessed and guarded.
-    const withRules = new Set(sets.flatMap((set) => set.rules.map((r) => suiteOf(r).name)));
+    const withRules = new Set(sets.flatMap((set) => activeRules(set, state).map((r) => suiteOf(r).name)));
     for (const s of suites) if (s.name !== MAIN_SUITE && withRules.has(s.name)) summary += suiteWitnessLine(s.name, guardedSuites.has(s.name)) + String.fromCharCode(10);
     if (refusals.length > 0) {
       summary += `import guard refused ${refusals.length} import(s):` + String.fromCharCode(10);

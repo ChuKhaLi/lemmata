@@ -2,7 +2,7 @@ import type { Color, RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
 import type { Cheat } from '../evidence/cheats.js';
 import { normalizeFindingText } from '../evidence/findings.js';
-import type { Level, RuleSet } from '../rules/schema.js';
+import type { Level, Rule, RuleSet, SupersededBy } from '../rules/schema.js';
 import { MAIN_SUITE } from '../suites.js';
 
 /**
@@ -81,8 +81,15 @@ const mutationCell = (s: RuleStatus): string =>
       (s.mutation.cached ? ' (cached)' : '')
     : DASH;
 
-/** guardedSuites: names of the non-main suites that run under the import guard (runner: vitest). */
-export function renderMarkdown(set: RuleSet, statuses: RuleStatus[], opts: { witness?: WitnessMode; guardedSuites?: ReadonlySet<string> } = {}): string {
+/**
+ * guardedSuites: names of the non-main suites that run under the import guard (runner: vitest).
+ * superseded: the set's rules that newer rules replace; not graded, listed under `## Superseded`.
+ */
+export function renderMarkdown(
+  set: RuleSet,
+  statuses: RuleStatus[],
+  opts: { witness?: WitnessMode; guardedSuites?: ReadonlySet<string>; superseded?: { rule: Rule; by: SupersededBy }[] } = {},
+): string {
   const c = count(statuses);
   const sorted = [...statuses].sort(
     (a, b) => COLOR_ORDER[a.color] - COLOR_ORDER[b.color] || cmp(a.rule.id, b.rule.id),
@@ -132,13 +139,21 @@ export function renderMarkdown(set: RuleSet, statuses: RuleStatus[], opts: { wit
       lines.push(`+ ${s.mutation.outOfScope} outside the rule's scope`);
     }
   }
+  const superseded = [...(opts.superseded ?? [])].sort((a, b) => cmp(a.rule.id, b.rule.id));
+  if (superseded.length > 0) {
+    lines.push('', '## Superseded', '');
+    for (const { rule, by } of superseded) {
+      lines.push(`- ${esc(rule.id)} — superseded by ${esc(by.rules.join(', '))}: ${esc(by.reason)}`);
+    }
+  }
   return lines.join('\n') + '\n';
 }
 
-export function renderSummary(all: { set: RuleSet; statuses: RuleStatus[] }[]): string {
-  const lines = all.map(({ set, statuses }) => {
+/** superseded: how many of the set's rules newer rules replace (shown only when there are any). */
+export function renderSummary(all: { set: RuleSet; statuses: RuleStatus[]; superseded?: number }[]): string {
+  const lines = all.map(({ set, statuses, superseded = 0 }) => {
     const c = count(statuses);
-    return `${esc(set.specId)}: 🔴 ${c.red} 🟡 ${c.yellow} 🟢 ${c.green}`;
+    return `${esc(set.specId)}: 🔴 ${c.red} 🟡 ${c.yellow} 🟢 ${c.green}${superseded > 0 ? ` · ${superseded} superseded` : ''}`;
   });
   const blocked = all.some(({ statuses }) => statuses.some((s) => s.color === 'red'));
   lines.push(blocked ? 'BLOCKED' : 'OK');
