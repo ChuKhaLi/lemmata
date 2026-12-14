@@ -1722,4 +1722,18 @@ describe('verifyRun superseded rules', () => {
     expect(statuses?.get('R-new-001')?.color).toBe('green');
     expect(result.exitCode).toBe(0);
   });
+
+  it('a cheat naming no rule in a superseded-only file that a run test imports still taints every rule', { timeout: 120_000 }, async () => {
+    const { dir, adapter, log } = await setup({ oldExtra: 'export const loose = 1 as any;' + NL });
+    // The active test imports old.test.ts, so old.test.ts runs inside its run: its rule-less cheat is an orphan again.
+    writeFileSync(path.join(dir, 'tests/lemmata/new.test.ts'), "import { loose } from './old.test';" + NL + testFile(['R-new-001']) + 'void loose;' + NL);
+    await lockAccept(dir, { allowChanges: true });
+    const { result, statuses } = await verifyRun(dir, adapter, { mutation: false });
+    expect(log.runs[0]).not.toContain('tests/lemmata/old.test.ts');
+    expect(result.summary).toMatch(/cheat any-cast at tests\/lemmata\/old\.test\.ts:4/);
+    expect(statuses?.get('R-new-001')?.color).toBe('red');
+    expect(statuses?.get('R-new-001')?.reasons).toContain('cheat:any-cast');
+    expect(statuses?.get('R-demo-002')?.color).toBe('red');
+    expect(result.exitCode).toBe(1);
+  });
 });

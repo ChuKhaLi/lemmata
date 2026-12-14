@@ -168,11 +168,15 @@ export async function verifyRun(
       const ids = ruleIdsInSource(texts.get(f)!);
       return ids.length > 0 && ids.every(supersededId);
     };
-    // Known to grading, so a cheat naming no rule in one of them is that file's alone (no orphan tainting every rule).
-    const skipped = new Set(files.filter(supersededOnly));
     const selected = runnable
       .filter((f) => only === null || ruleIdsInSource(texts.get(f)!).some((id) => only.has(id)))
       .filter((f) => !supersededOnly(f));
+    // Known to grading, so a cheat naming no rule in one of them is that file's alone (no orphan tainting every rule).
+    // A superseded-only file that a run test reaches still executes inside that run: its rule-less cheats stay orphans.
+    const selectedSet = new Set(selected);
+    const skipped = new Set(
+      files.filter((f) => supersededOnly(f) && ![...(importers.get(fold(f)) ?? [])].some((t) => t !== f && selectedSet.has(t))),
+    );
     // Each suite runs its own selected files with its own adapter; a suite with nothing selected is not run.
     const runs = new Map<string, RunResult>();
     const testsStart = Date.now();
