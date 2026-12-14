@@ -23,6 +23,11 @@ describe('specDate', () => {
   it('is null without a date', () => {
     expect(specDate('docs/x-design.md')).toBeNull();
   });
+  it('reads only a date at the start of the file name', () => {
+    expect(specDate('docs/superpowers/specs/fix-2026-01-01-design.md')).toBeNull();
+    expect(specDate('docs/2026-01-01/x-design.md')).toBeNull();
+    expect(specDate('docs\\specs\\2026-01-01-x-design.md')).toBe('2026-01-01');
+  });
 });
 
 describe('isOlderSpec', () => {

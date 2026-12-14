@@ -1,8 +1,8 @@
 import type { Rule, RuleSet, SupersededBy } from './schema.js';
 
-const DATE_IN_NAME = /(\d{4}-\d{2}-\d{2})/;
+const DATE_IN_NAME = /^(\d{4}-\d{2}-\d{2})/;
 
-/** The `YYYY-MM-DD` in a spec's file name, or null when it has none. */
+/** The `YYYY-MM-DD` at the start of a spec's file name, or null when it has none. */
 export function specDate(specPath: string): string | null {
   const name = specPath.split(/[\\/]/).pop() ?? specPath;
   return DATE_IN_NAME.exec(name)?.[1] ?? null;
