@@ -231,6 +231,10 @@ describe('renderSummary', () => {
     expect(lines[1]).toBe('other: 🔴 0 🟡 1 🟢 0');
     expect(lines.at(-1)).toBe('BLOCKED');
   });
+  it('a blocking line blocks even with no red rule, shown above BLOCKED', () => {
+    const out = renderSummary([{ set: set(), statuses: [] }], { blocking: ['lock broken: lock:modified:x'] });
+    expect(out).toBe('checkout: 🔴 0 🟡 0 🟢 0\nlock broken: lock:modified:x\nBLOCKED\n');
+  });
   it('is just OK for no specs', () => {
     expect(renderSummary([])).toBe('OK\n');
   });

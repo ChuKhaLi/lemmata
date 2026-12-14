@@ -626,7 +626,9 @@ supersede, delete the marker in the locked rule set and accept with `--allow-cha
 **Verify.** A superseded rule is not graded: no level, no color, never red or yellow, never blocks, no mutation run.
 The report lists it under `## Superseded` with the newer rule ids and the reason. If a rule named in `supersededBy`
 no longer exists (removed, renumbered, its spec's set gone), the marker dangles and the old rule is graded again, with
-the reason `superseded-by-missing`.
+the reason `superseded-by-missing`. A broken or missing lock blocks the run on its own (exit 1, `BLOCKED`, one
+`lock broken: lock:<change>:<path>, ...` or `lock missing: ...` line in the summary), even when every rule is superseded
+and nothing is graded.
 
 **Evidence.** An evidence file whose rule ids are all superseded is not run: its tests are about behaviour the code
 has left. A file that also tags an active rule runs as before, fail-closed (its run errors, broken files and cheats

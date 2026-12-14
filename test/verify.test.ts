@@ -1688,6 +1688,52 @@ describe('verifyRun superseded rules', () => {
     expect(result.exitCode).toBe(0);
   });
 
+  /** Marks every rule superseded by a hand edit of the locked rules files (each names a rule that exists). */
+  const supersedeAll = (dir: string) => {
+    writeFileSync(
+      path.join(dir, '.lemmata/rules/demo.rules.yaml'),
+      ['spec: docs/2026-12-01-demo.md', 'specId: demo', 'rules:', ruleYaml('R-demo-001', 'L3', ['R-new-001']), ruleYaml('R-demo-002', 'L2', ['R-new-001']), ''].join(NL),
+    );
+    writeFileSync(
+      path.join(dir, '.lemmata/rules/new.rules.yaml'),
+      ['spec: docs/2026-12-10-new.md', 'specId: new', 'rules:', ruleYaml('R-new-001', 'L2', ['R-demo-002']), ''].join(NL),
+    );
+  };
+
+  it('every rule superseded by a hand edit not re-locked: nothing is graded, still exit 1 naming the lock violations', { timeout: 120_000 }, async () => {
+    const { dir, adapter } = await setup();
+    supersedeAll(dir);
+    const { result, statuses } = await verifyRun(dir, adapter, { mutation: false });
+    expect(statuses?.size).toBe(0);
+    expect(result.exitCode).toBe(1);
+    expect(result.summary).toContain(
+      `lock broken: lock:modified:.lemmata/rules/demo.rules.yaml, lock:modified:.lemmata/rules/new.rules.yaml; restore the files or run lemmata lock --accept --allow-changes${NL}`,
+    );
+    expect(result.summary).toContain(`BLOCKED${NL}`);
+    expect(result.summary).not.toContain(`OK${NL}`);
+  });
+
+  it('every rule superseded and accepted with --allow-changes: a clean lock, exit 0', { timeout: 120_000 }, async () => {
+    const { dir, adapter } = await setup();
+    supersedeAll(dir);
+    expect((await lockAccept(dir, { allowChanges: true })).exitCode).toBe(0);
+    const { result, statuses } = await verifyRun(dir, adapter, { mutation: false });
+    expect(statuses?.size).toBe(0);
+    expect(result.exitCode).toBe(0);
+    expect(result.summary).not.toContain('lock broken');
+    expect(result.summary).toContain(`OK${NL}`);
+  });
+
+  it('every rule superseded and lock.json deleted: exit 1 saying the rules are not locked', { timeout: 120_000 }, async () => {
+    const { dir, adapter } = await setup();
+    supersedeAll(dir);
+    rmSync(path.join(dir, '.lemmata/lock.json'));
+    const { result } = await verifyRun(dir, adapter, { mutation: false });
+    expect(result.exitCode).toBe(1);
+    expect(result.summary).toContain(`lock missing: not-locked (no .lemmata/lock.json); run lemmata lock --accept${NL}`);
+    expect(result.summary).toContain(`BLOCKED${NL}`);
+  });
+
   it('a dangling marker grades the rule again with superseded-by-missing and runs its file', { timeout: 120_000 }, async () => {
     const { dir, adapter, log } = await setup({ by: ['R-new-001', 'R-new-009'] });
     const { statuses } = await verifyRun(dir, adapter, { mutation: false });

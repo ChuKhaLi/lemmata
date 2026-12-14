@@ -278,8 +278,19 @@ export async function verifyRun(
     for (const [i, { set, statuses }] of graded.entries()) {
       await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites, superseded: superseded(set) }));
     }
-    const red = graded.some(({ statuses }) => statuses.some((s) => s.color === 'red'));
-    let summary = renderSummary(graded.map((g) => ({ ...g, superseded: superseded(g.set).length })));
+    // A broken or missing lock fails the run on its own: with every rule superseded or removed by a hand edit,
+    // nothing is graded to turn red.
+    const lockLine =
+      lock === 'missing'
+        ? 'lock missing: not-locked (no .lemmata/lock.json); run lemmata lock --accept'
+        : lock.length > 0
+          ? `lock broken: ${[...new Set(lock.map((v) => `lock:${v.change}:${v.path}`))].sort().join(', ')}; restore the files or run lemmata lock --accept --allow-changes`
+          : null;
+    const red = lockLine !== null || graded.some(({ statuses }) => statuses.some((s) => s.color === 'red'));
+    let summary = renderSummary(
+      graded.map((g) => ({ ...g, superseded: superseded(g.set).length })),
+      { blocking: lockLine === null ? [] : [lockLine] },
+    );
     if (cacheWarning) summary += cacheWarning + String.fromCharCode(10);
     if (opts.mutation === false && !meta) summary += 'mutation: skipped (--no-mutation); L3 needs a run with mutation' + String.fromCharCode(10);
     if (meta) {

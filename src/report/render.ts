@@ -149,13 +149,21 @@ export function renderMarkdown(
   return lines.join('\n') + '\n';
 }
 
-/** superseded: how many of the set's rules newer rules replace (shown only when there are any). */
-export function renderSummary(all: { set: RuleSet; statuses: RuleStatus[]; superseded?: number }[]): string {
+/**
+ * superseded: how many of the set's rules newer rules replace (shown only when there are any).
+ * blocking: run-wide problems that block on their own, even when no rule is graded red (e.g. a broken lock).
+ */
+export function renderSummary(
+  all: { set: RuleSet; statuses: RuleStatus[]; superseded?: number }[],
+  opts: { blocking?: string[] } = {},
+): string {
   const lines = all.map(({ set, statuses, superseded = 0 }) => {
     const c = count(statuses);
     return `${esc(set.specId)}: 🔴 ${c.red} 🟡 ${c.yellow} 🟢 ${c.green}${superseded > 0 ? ` · ${superseded} superseded` : ''}`;
   });
-  const blocked = all.some(({ statuses }) => statuses.some((s) => s.color === 'red'));
+  const blocking = opts.blocking ?? [];
+  lines.push(...blocking);
+  const blocked = blocking.length > 0 || all.some(({ statuses }) => statuses.some((s) => s.color === 'red'));
   lines.push(blocked ? 'BLOCKED' : 'OK');
   return lines.join('\n') + '\n';
 }
