@@ -111,15 +111,33 @@ describe('detectSuperseded', () => {
     expect(llm.calls.length).toBe(0);
   });
 
-  it('shows statements and pinned values, never a superseded rule', async () => {
-    const dead = rule('R-cap-003', 'Dead rule', { supersededBy: { rules: ['R-cap-v2-001'], reason: 'r' } });
+  it('shows statements and pinned values', async () => {
     const llm = fakeLlm({ [label]: { answers: [] } });
-    await detectSuperseded(spec, newRules, [{ ...older[0]!, rules: [...older[0]!.rules, dead] }], llm);
+    await detectSuperseded(spec, newRules, older, llm);
     const user = llm.calls[0]!.user;
     expect(user).toContain('R-cap-001: Covers must be at most 36 per call');
     expect(user).toContain('limit=36');
     expect(user).toContain('R-cap-v2-001: Covers must be at most 50 per call');
     expect(user).toContain('limit=50');
-    expect(user).not.toContain('R-cap-003');
+  });
+
+  it('sends every candidate rule: a rule whose marker dangles is active and may be proposed again', async () => {
+    const dangling = rule('R-cap-003', 'Dangling rule', { supersededBy: { rules: ['R-gone-001'], reason: 'r' } });
+    const llm = fakeLlm({ [label]: { answers: [ans({ oldId: 'R-cap-003' })] } });
+    const r = await detectSuperseded(spec, newRules, [{ ...older[0]!, rules: [...older[0]!.rules, dangling] }], llm);
+    expect(llm.calls[0]!.user).toContain('R-cap-003: Dangling rule');
+    expect(r.proposals).toEqual([{ rule: 'R-cap-003', by: ['R-cap-v2-001'], reason: 'limit raised' }]);
+    expect(r.problems).toEqual([]);
+  });
+
+  it.each([[''], ['  ']])('drops an answer with an empty reason (%j), naming it', async (reason) => {
+    const llm = fakeLlm({ [label]: { answers: [ans({ reason }), ans({ oldId: 'R-cap-002', kind: 'partial', reason })] } });
+    const r = await detectSuperseded(spec, newRules, older, llm);
+    expect(r.proposals).toEqual([]);
+    expect(r.partial).toEqual([]);
+    expect(r.problems).toHaveLength(2);
+    expect(r.problems[0]).toContain('R-cap-001');
+    expect(r.problems[0]).toContain('no reason');
+    expect(r.problems[1]).toContain('R-cap-002');
   });
 });

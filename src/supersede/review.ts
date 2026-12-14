@@ -9,6 +9,7 @@ const describe = (id: string, statements: Statements): string => {
 
 /** Review-file lines for the superseded-rule check; empty when there is nothing to say. */
 export function renderSupersedeSection(
+  specId: string,
   proposals: SupersedeProposal[],
   partial: PartialNote[],
   statements: Statements,
@@ -19,7 +20,7 @@ export function renderSupersedeSection(
   if (proposals.length > 0) {
     lines.push('## Rules this spec replaces', '');
     lines.push(
-      'Keep an entry in .lemmata/drafts/<specId>.supersedes.yaml to confirm it, delete it to reject it; accepting needs --allow-changes.',
+      `Keep an entry in .lemmata/drafts/${specId}.supersedes.yaml to confirm it, delete it to reject it; accepting needs --allow-changes.`,
       '',
     );
     for (const p of proposals) {

@@ -35,9 +35,8 @@ export async function detectSuperseded(
   older: Candidate[],
   llm: LlmClient,
 ): Promise<{ proposals: SupersedeProposal[]; partial: PartialNote[]; problems: string[] }> {
-  const groups = older
-    .map((c) => ({ specPath: c.specPath, rules: c.rules.filter((r) => r.supersededBy === undefined) }))
-    .filter((g) => g.rules.length > 0);
+  // candidates are already the active rules (a rule whose marker dangles is active): never re-filter on the raw marker
+  const groups = older.map((c) => ({ specPath: c.specPath, rules: c.rules })).filter((g) => g.rules.length > 0);
   if (groups.length === 0 || newRules.length === 0) return { proposals: [], partial: [], problems: [] };
 
   const full = new Map<string, SupersedeProposal>();
@@ -63,6 +62,10 @@ export async function detectSuperseded(
     }
     if (a.newIds.length === 0) {
       problems.push(`${a.oldId}: the model gave no replacing rule; ignored`);
+      continue;
+    }
+    if (a.reason.trim() === '') {
+      problems.push(`${a.oldId}: the model gave no reason; ignored`);
       continue;
     }
     merge(a.kind === 'full' ? full : part, a.oldId, a.newIds, a.reason);

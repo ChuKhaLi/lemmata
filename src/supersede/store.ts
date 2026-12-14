@@ -9,7 +9,7 @@ const SUFFIX = '.supersedes.yaml';
 
 export const SupersedesFileSchema = z.object({
   specId: z.string().min(1),
-  entries: z.array(z.object({ rule: z.string().min(1), by: z.array(z.string().min(1)).min(1), reason: z.string() })),
+  entries: z.array(z.object({ rule: z.string().min(1), by: z.array(z.string().min(1)).min(1), reason: z.string().trim().min(1) })),
 });
 
 export const supersedesDraftPath = (root: string, specId: string): string => join(draftsDir(root), `${specId}${SUFFIX}`);

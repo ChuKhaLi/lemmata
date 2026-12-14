@@ -10,9 +10,9 @@ import { extractRules, type Extraction } from '../extract/extract.js';
 import type { CostMeter } from '../llm/meter.js';
 import { CostCeilingError, LlmError, type LlmClient } from '../llm/types.js';
 import { reviewRules, type ReviewResult } from '../review/review.js';
-import { NO_EVIDENCE_KINDS, SPEC_ID_PATTERN, isUnpinned, type Rule, type RuleSet } from '../rules/schema.js';
+import { NO_EVIDENCE_KINDS, RuleSetSchema, SPEC_ID_PATTERN, isUnpinned, type Rule, type RuleSet } from '../rules/schema.js';
 import { draftsDir, loadDraftSets, loadRuleSets, saveRuleSet } from '../rules/store.js';
-import { activeRules, isOlderSpec, specDate, supersedeState } from '../rules/supersede.js';
+import { activeRules, isOlderSpec, isSuperseded, specDate, supersedeState } from '../rules/supersede.js';
 import { detectSuperseded, type Candidate, type SupersedeProposal } from '../supersede/detect.js';
 import { renderSupersedeSection } from '../supersede/review.js';
 import { loadSupersedesDrafts, saveSupersedesDraft, supersedesDraftPath } from '../supersede/store.js';
@@ -219,7 +219,7 @@ export async function runSupersedeCheck(
   return {
     proposals: found.proposals,
     partial: found.partial.length,
-    lines: renderSupersedeSection(found.proposals, found.partial, statements, notRun),
+    lines: renderSupersedeSection(spec.specId, found.proposals, found.partial, statements, notRun),
     problems: found.problems,
     ...(notRun === undefined ? {} : { notRun }),
   };
@@ -307,9 +307,11 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
       skipped.push(...rv.skipped);
       pool.set(spec.specId, ex.set);
       const pending = await pendingSupersedes(root, spec.specId);
-      const sup = pending
+      // only the drafted rules still graded can replace an older rule (a carried marker keeps a rule superseded)
+      const newer = activeRules(ex.set, supersedeState([...pool.values()]));
+      const sup: { proposals: SupersedeProposal[]; lines: string[]; problems: string[]; notRun?: string } = pending
         ? { proposals: [], lines: [pending, ''], problems: [] }
-        : await runSupersedeCheck(spec, ex.set.rules, olderCandidates(spec.specId, spec.path, [...pool.values()]), deps.extractor);
+        : await runSupersedeCheck(spec, newer, olderCandidates(spec.specId, spec.path, [...pool.values()]), deps.extractor);
       const md = renderReview(spec, existing.get(spec.specId), ex, rv, [...deps.skipped, ...rv.skipped], deps.meter.spentUsd - before, sup);
       await writeDraft(root, spec, ex, md);
       if (!pending) await saveSupersedesDraft(root, spec.specId, sup.proposals);
@@ -317,6 +319,7 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
       lines.push(
         `${spec.specId}: ${ex.set.rules.length} rules, ${ex.ambiguities.length} need a number${replaced} -> .lemmata/drafts/${spec.specId}.rules.yaml`,
         ...(pending ? [`  ${pending}`] : []),
+        ...(sup.notRun !== undefined ? [`  superseded-rule check did not run: ${sup.notRun}`] : []),
       );
     } catch (e) {
       if (!(e instanceof LlmError || e instanceof CostCeilingError)) throw e;
@@ -538,6 +541,27 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     );
   }
 
+  // supersededBy enters only through .supersedes.yaml, where every check runs; a re-draft carries the locked marker
+  // unchanged. A marker added, changed or removed in a rules draft is never approvable.
+  const lockedMarkers = new Map<string, Map<string, Rule['supersededBy']>>();
+  for (const s of locked) {
+    lockedMarkers.set(s.specId, new Map(s.rules.map((r) => [r.id, r.supersededBy])));
+  }
+  const markerEdits = drafts.flatMap((d) =>
+    d.rules
+      .filter((r) => canon(r.supersededBy) !== canon(lockedMarkers.get(d.specId)?.get(r.id)))
+      .map((r) => `${r.id} (${d.specId} draft): supersededBy ${shown('supersededBy', lockedMarkers.get(d.specId)?.get(r.id))} → ${shown('supersededBy', r.supersededBy)}`),
+  );
+  if (markerEdits.length > 0) {
+    return fail(
+      [
+        'lemmata: refusing supersededBy edits in rule drafts (--allow-changes cannot approve this):',
+        ...markerEdits.map((c) => `  ${c}`),
+        'Mark a rule superseded with an entry in .lemmata/drafts/<specId>.supersedes.yaml; to remove a marker, delete it in the locked rules file and run `lemmata lock --accept --allow-changes`.',
+      ].join(NL),
+    );
+  }
+
   const rel = (abs: string): string => posix(abs.slice(root.length + 1));
   const creating = new Set<string>([
     ...drafts.map((d) => `.lemmata/rules/${d.specId}.rules.yaml`),
@@ -635,6 +659,8 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
       specsOf.set(r.id, [...(specsOf.get(r.id) ?? []), set.specId]);
     }
   }
+  // a rule whose marker dangles is active again, so an entry may replace its marker
+  const mergedState = supersedeState([...merged.values()]);
   const superseding: { specId: string; rule: string; by: string[]; reason: string; file: string }[] = [];
   const badEntries: string[] = [];
   for (const s of supersedes) {
@@ -652,8 +678,9 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
         badEntries.push(`${at} is not a locked rule or a rule being accepted`);
         continue;
       }
-      if (old.rule.supersededBy || superseding.some((x) => x.rule === e.rule)) {
-        const by = old.rule.supersededBy ? `by ${old.rule.supersededBy.rules.join(', ')}` : 'by an earlier entry';
+      const live = isSuperseded(mergedState, old.set.specId, e.rule);
+      if (live || superseding.some((x) => x.rule === e.rule)) {
+        const by = live ? `by ${old.rule.supersededBy!.rules.join(', ')}` : 'by an earlier entry';
         badEntries.push(`${at} is already superseded ${by}`);
         continue;
       }
@@ -744,6 +771,14 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   drafts = drafts.map((d) => marked.get(d.specId) ?? d);
   const relocked = [...marked.values()].filter((s) => !drafts.some((d) => d.specId === s.specId));
   const relockedPaths = relocked.map((s) => `.lemmata/rules/${s.specId}.rules.yaml`);
+  // every set about to be written must load again, or no command could read the lock afterwards
+  const invalid = [...drafts, ...relocked].flatMap((s) => {
+    const r = RuleSetSchema.safeParse(s);
+    return r.success ? [] : r.error.issues.map((i) => `${s.specId}: ${i.path.join('.')}: ${i.message}`);
+  });
+  if (invalid.length > 0) {
+    return fail(['lemmata: refusing to write rule sets that would not load:', ...invalid.map((c) => `  ${c}`)].join(NL));
+  }
 
   // Promote transactionally: any failure restores every file touched and keeps the drafts.
   const targets = [

@@ -58,6 +58,13 @@ describe('supersedes draft file', () => {
     await expect(loadSupersedesDrafts(root)).rejects.toThrow(path);
   });
 
+  it.each([[''], ['   ']])('names the file on an entry with an empty reason (%j)', async (reason) => {
+    const path = supersedesDraftPath(root, 'cap-v2');
+    await mkdir(join(root, '.lemmata', 'drafts'), { recursive: true });
+    await writeFile(path, `specId: cap-v2\nentries:\n  - rule: R-cap-001\n    by: [R-cap-v2-001]\n    reason: '${reason}'\n`, 'utf8');
+    await expect(loadSupersedesDrafts(root)).rejects.toThrow(path);
+  });
+
   it('rejects a specId that differs from the file name', async () => {
     const path = supersedesDraftPath(root, 'cap-v2');
     await saveSupersedesDraft(root, 'other', [entry]);
@@ -74,7 +81,7 @@ describe('renderSupersedeSection', () => {
   ]);
 
   it('lists old and new statements with spec paths and how to confirm', () => {
-    const text = renderSupersedeSection([entry], [], statements).join('\n');
+    const text = renderSupersedeSection('cap-v2', [entry], [], statements).join('\n');
     expect(text).toContain('## Rules this spec replaces');
     expect(text).toContain('R-cap-001');
     expect(text).toContain('Covers must be at most 36 per call');
@@ -84,12 +91,12 @@ describe('renderSupersedeSection', () => {
     expect(text).toContain('specs/2026-02-01-cap-v2-design.md');
     expect(text).toContain('limit raised');
     expect(text).toContain(
-      'Keep an entry in .lemmata/drafts/<specId>.supersedes.yaml to confirm it, delete it to reject it; accepting needs --allow-changes.',
+      'Keep an entry in .lemmata/drafts/cap-v2.supersedes.yaml to confirm it, delete it to reject it; accepting needs --allow-changes.',
     );
   });
 
   it('lists partial notes under their own heading', () => {
-    const text = renderSupersedeSection([], [{ rule: 'R-cap-002', by: ['R-cap-v2-001'], reason: 'only half covered' }], statements).join('\n');
+    const text = renderSupersedeSection('cap-v2', [], [{ rule: 'R-cap-002', by: ['R-cap-v2-001'], reason: 'only half covered' }], statements).join('\n');
     expect(text).toContain('## Rules to edit by hand');
     expect(text).toContain('R-cap-002');
     expect(text).toContain('only half covered');
@@ -98,11 +105,11 @@ describe('renderSupersedeSection', () => {
   });
 
   it('says when the check did not run', () => {
-    const lines = renderSupersedeSection([], [], statements, 'model unavailable');
+    const lines = renderSupersedeSection('cap-v2', [], [], statements, 'model unavailable');
     expect(lines.join('\n')).toContain('Superseded-rule check did not run: model unavailable');
   });
 
   it('is empty when there is nothing to say', () => {
-    expect(renderSupersedeSection([], [], statements)).toEqual([]);
+    expect(renderSupersedeSection('cap-v2', [], [], statements)).toEqual([]);
   });
 });
