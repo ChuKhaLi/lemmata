@@ -1,0 +1,38 @@
+import type { Rule, RuleSet, SupersededBy } from './schema.js';
+
+const DATE_IN_NAME = /(\d{4}-\d{2}-\d{2})/;
+
+/** The `YYYY-MM-DD` in a spec's file name, or null when it has none. */
+export function specDate(specPath: string): string | null {
+  const name = specPath.split(/[\\/]/).pop() ?? specPath;
+  return DATE_IN_NAME.exec(name)?.[1] ?? null;
+}
+
+/** Both specs are dated and `older` is strictly earlier. */
+export function isOlderSpec(older: string, newer: string): boolean {
+  const a = specDate(older);
+  const b = specDate(newer);
+  return a !== null && b !== null && a < b;
+}
+
+export type SupersedeState = { superseded: Map<string, SupersededBy>; dangling: Set<string> };
+
+/** A marked rule is superseded when every rule it names exists in some set; otherwise its marker dangles. */
+export function supersedeState(sets: RuleSet[]): SupersedeState {
+  const ids = new Set(sets.flatMap((s) => s.rules.map((r) => r.id)));
+  const superseded = new Map<string, SupersededBy>();
+  const dangling = new Set<string>();
+  for (const set of sets) {
+    for (const r of set.rules) {
+      if (!r.supersededBy) continue;
+      if (r.supersededBy.rules.every((id) => ids.has(id))) superseded.set(r.id, r.supersededBy);
+      else dangling.add(r.id);
+    }
+  }
+  return { superseded, dangling };
+}
+
+/** The rules of a set that are still graded. */
+export function activeRules(set: RuleSet, state: SupersedeState): Rule[] {
+  return set.rules.filter((r) => !state.superseded.has(r.id));
+}

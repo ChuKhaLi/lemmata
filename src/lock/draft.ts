@@ -59,7 +59,7 @@ function fastCheckWarning(root: string, rules: readonly Rule[]): string | null {
   }
 }
 
-const CHANGE_FIELDS = ['statement', 'criticality', 'target_level', 'pinned', 'kind', 'witness', 'suite'] as const;
+const CHANGE_FIELDS = ['statement', 'criticality', 'target_level', 'pinned', 'kind', 'witness', 'suite', 'supersededBy'] as const;
 type ChangeField = (typeof CHANGE_FIELDS)[number];
 const canon = (v: unknown): string =>
   JSON.stringify(v, (_k, x) =>
@@ -68,7 +68,7 @@ const canon = (v: unknown): string =>
       : x,
   );
 const shown = (f: ChangeField, v: unknown): string =>
-  f === 'suite' ? String(v ?? MAIN_SUITE) : f === 'statement' || f === 'witness' ? JSON.stringify(v ?? null) : f === 'pinned' ? canon(v) : String(v);
+  f === 'suite' ? String(v ?? MAIN_SUITE) : f === 'statement' || f === 'witness' ? JSON.stringify(v ?? null) : f === 'pinned' ? canon(v) : f === 'supersededBy' ? (v === undefined ? 'none' : canon(v)) : String(v);
 
 type FieldChange = { field: ChangeField; from: string; to: string };
 type RuleChange = { id: string; fields: FieldChange[] | 'dropped' };

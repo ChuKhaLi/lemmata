@@ -131,6 +131,7 @@ export async function extractRules(
       target_level: higherLevel(prior?.target_level, named && !named.mutation ? 'L2' : defaultTargetLevel(e.criticality)),
       witness: e.witness.trim() || null,
       ...(named ? { suite: named.name } : {}),
+      ...(prior?.supersededBy ? { supersededBy: prior.supersededBy } : {}),
     });
   }
 

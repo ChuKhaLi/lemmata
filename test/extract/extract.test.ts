@@ -69,6 +69,12 @@ describe('extractRules', () => {
     expect(r.set.specId).toBe('cover-cap');
   });
 
+  it('carries a supersededBy marker onto the rule built from its prior', async () => {
+    const supersededBy = { rules: ['R-other-001'], reason: 'replaced by the newer spec' };
+    const r = await run([cap({ existingId: 'R-cover-cap-001' })], existingSet([oldRule(1, { supersededBy })]));
+    expect(r.set.rules[0]!.supersededBy).toEqual(supersededBy);
+  });
+
   it('fixes a line that is off by 2', async () => {
     const r = await run([refund({ line: 26 })]);
     expect(r.set.rules[0]!.source).toEqual({ file: path, line: 28 });

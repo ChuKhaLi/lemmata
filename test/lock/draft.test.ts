@@ -641,6 +641,28 @@ describe('acceptDrafts', () => {
       expect(lockedYaml()).toContain('an easier input');
     });
 
+    describe('with a supersededBy marker', () => {
+      const marker = { rules: ['R-other-001'], reason: 'replaced' };
+      beforeEach(async () => {
+        await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1, { supersededBy: marker }), rule(2)] });
+      });
+
+      it('a draft rule that lost its marker -> exit 2 listing supersededBy', async () => {
+        putDraft([rule(1), rule(2)]);
+        const r = await acceptDrafts(root, { allowChanges: false });
+        expect(r.exitCode).toBe(2);
+        expect(r.summary).toContain('supersededBy');
+        expect(r.summary).toContain('R-other-001');
+      });
+
+      it('an unchanged marker lists no change', async () => {
+        putDraft([rule(1, { supersededBy: marker }), rule(2)]);
+        const r = await acceptDrafts(root, { allowChanges: false });
+        expect(r.exitCode).toBe(0);
+        expect(r.summary).not.toContain('supersededBy');
+      });
+    });
+
     it('new rules are allowed', async () => {
       putDraft([rule(1), rule(2), rule(3)]);
       const r = await acceptDrafts(root, { allowChanges: false });

@@ -42,6 +42,9 @@ const RuleBase = z.object({
     .optional(),
   witness: z.string().nullable(),
   suite: z.string().min(1).optional(),
+  supersededBy: z
+    .object({ rules: z.array(z.string().regex(RULE_ID_PATTERN)).min(1), reason: z.string().min(1) })
+    .optional(),
 });
 
 /** `suite: main` and an absent suite are the same rule: the key is kept only for another suite. */
@@ -77,6 +80,9 @@ export const RuleSetSchema = z
     });
   });
 
+/** A newer rule (or rules) took over this one: the rule stays in the lock but is no longer graded. */
+export type SupersededBy = { rules: string[]; reason: string };
+
 export type Rule = {
   id: string;
   statement: string;
@@ -88,6 +94,7 @@ export type Rule = {
   witness: string | null;
   /** Evidence suite; absent means `main`. */
   suite?: string;
+  supersededBy?: SupersededBy;
 };
 
 export type RuleSet = { spec: string; specId: string; rules: Rule[]; idHighWater?: number };
