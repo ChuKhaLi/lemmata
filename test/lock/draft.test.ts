@@ -799,15 +799,13 @@ describe('acceptDrafts', () => {
         await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1, { supersededBy: marker }), rule(2)] });
       });
 
-      it('a draft rule that lost its marker -> exit 2 even with --allow-changes, pointing at .supersedes.yaml', async () => {
+      it('a draft rule that lost its marker keeps the locked marker; the summary says the draft was ignored', async () => {
         putDraft([rule(1), rule(2)]);
-        const r = await acceptDrafts(root, { allowChanges: true });
-        expect(r.exitCode).toBe(2);
-        expect(r.summary).toContain('R-cover-cap-001');
-        expect(r.summary).toContain('supersededBy');
-        expect(r.summary).toContain('.supersedes.yaml');
-        expect(lockedYaml()).toContain('R-other-001');
-        expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml']);
+        const r = await acceptDrafts(root, { allowChanges: false });
+        expect(r.exitCode).toBe(0);
+        expect(r.summary).toContain('R-cover-cap-001 (cover-cap draft): supersededBy in the draft ignored; markers change only through .supersedes.yaml or the locked rules file');
+        expect(r.summary).not.toContain('changed supersededBy');
+        expect((parse(lockedYaml()) as RuleSet).rules[0]!.supersededBy).toEqual(marker);
       });
 
       it('an unchanged marker lists no change', async () => {
@@ -1093,14 +1091,13 @@ describe('acceptDrafts: superseded rules', () => {
       expect(state()).toEqual(before);
     });
 
-    it('a hand-written marker on a reused id in a new draft is refused; the locked rule of the other spec stays active', async () => {
+    it('a hand-written marker on a reused id in a new draft is ignored; the locked rule of the other spec stays active', async () => {
       await lockAll();
       putZz([zzRule({ supersededBy: { rules: ['R-other-001'], reason: 'by hand' } })]);
-      const before = state();
       const r = await acceptDrafts(root, { allowChanges: true });
-      expect(r.exitCode).toBe(2);
-      expect(r.summary).toContain('R-cover-cap-001 (zz draft)');
-      expect(state()).toEqual(before);
+      expect(r.exitCode).toBe(0);
+      expect(r.summary).toContain('R-cover-cap-001 (zz draft): supersededBy in the draft ignored');
+      expect(lockedRules('zz')[0]!.supersededBy).toBeUndefined();
       const sets = await loadRuleSets(root);
       const coverCap = sets.find((s) => s.specId === 'cover-cap')!;
       expect(activeRules(coverCap, supersedeState(sets)).map((x) => x.id)).toEqual(['R-cover-cap-001', 'R-cover-cap-002']);
@@ -1138,26 +1135,51 @@ describe('acceptDrafts: superseded rules', () => {
     expect(state()).toEqual(before);
   });
 
-  it('a marker added by hand to a locked rule in a rule draft: exit 2 even with --allow-changes, nothing written', async () => {
+  it('a marker added by hand to a locked rule in a rule draft is ignored: the rule stays active, the summary says so', async () => {
     await lockAll();
     putDraft([rule(1, { supersededBy: { rules: ['R-other-001'], reason: 'by hand' } }), rule(2)]);
-    const before = state();
-    const r = await acceptDrafts(root, { allowChanges: true });
-    expect(r.exitCode).toBe(2);
-    expect(r.summary).toContain('R-cover-cap-001 (cover-cap draft)');
-    expect(r.summary).toContain('.lemmata/drafts/<specId>.supersedes.yaml');
-    expect(r.summary).toContain('--allow-changes cannot approve this');
-    expect(state()).toEqual(before);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain('R-cover-cap-001 (cover-cap draft): supersededBy in the draft ignored; markers change only through .supersedes.yaml or the locked rules file');
     expect(lockedRules()[0]!.supersededBy).toBeUndefined();
   });
 
-  it('a marker on a never-locked rule in a rule draft is refused too', async () => {
+  it('a marker on a never-locked rule in a rule draft is ignored too: the rule is active', async () => {
     putDraft([rule(1), rule(2)]);
-    putOtherDraft([{ ...other(1), supersededBy: undefined }, rule(2, { id: 'R-other-002', source: { file: SPEC2, line: 5 }, supersededBy: { rules: ['R-other-001'], reason: 'by hand' } })]);
+    putOtherDraft([other(1), rule(2, { id: 'R-other-002', source: { file: SPEC2, line: 5 }, supersededBy: { rules: ['R-other-001'], reason: 'by hand' } })]);
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain('R-other-002 (other draft): supersededBy in the draft ignored; markers change only through .supersedes.yaml or the locked rules file');
+    expect(lockedRules('other')[1]!.supersededBy).toBeUndefined();
+    const sets = await loadRuleSets(root);
+    expect(activeRules(sets.find((x) => x.specId === 'other')!, supersedeState(sets)).map((x) => x.id)).toEqual(['R-other-001', 'R-other-002']);
+  });
+
+  it('a re-draft written before a supersede was accepted still accepts afterwards: marker kept, new rule locked', async () => {
+    await lockAll([rule(1)]);
+    putDraft([rule(1), rule(2)]);
+    putSupersedes('other', [entry()]);
+    expect((await acceptDrafts(root, { allowChanges: true, spec: 'other' })).exitCode).toBe(0);
+    expect(lockedRules()[0]!.supersededBy).toEqual({ rules: ['R-other-001'], reason: REASON });
+    const r = await acceptDrafts(root, { allowChanges: true, spec: 'cover-cap' });
+    expect(r.exitCode).toBe(0);
+    expect(lockedRules().map((x) => x.id)).toEqual(['R-cover-cap-001', 'R-cover-cap-002']);
+    expect(lockedRules()[0]!.supersededBy).toEqual({ rules: ['R-other-001'], reason: REASON });
+    expect((await lockAccept(root)).exitCode).toBe(0);
+  });
+
+  it('a re-draft carrying a marker removed from the locked file since: accepts, the marker stays removed', async () => {
+    const marker = { rules: ['R-other-001'], reason: 'earlier' };
+    await lockAll([rule(1, { supersededBy: marker }), rule(2)]);
+    putDraft([rule(1, { supersededBy: marker }), rule(2), rule(3)]);
+    const path = join(root, '.lemmata/rules/cover-cap.rules.yaml');
+    const set = parse(read('.lemmata/rules/cover-cap.rules.yaml')) as RuleSet;
+    writeFileSync(path, stringify({ ...set, rules: set.rules.map(({ supersededBy: _drop, ...r }) => r) }));
     const r = await acceptDrafts(root, { allowChanges: true });
-    expect(r.exitCode).toBe(2);
-    expect(r.summary).toContain('R-other-002 (other draft)');
-    expect(existsSync(join(root, '.lemmata/rules'))).toBe(false);
+    expect(r.exitCode).toBe(0);
+    expect(lockedRules().map((x) => x.id)).toEqual(['R-cover-cap-001', 'R-cover-cap-002', 'R-cover-cap-003']);
+    expect(lockedRules()[0]!.supersededBy).toBeUndefined();
+    expect(r.summary).toContain('R-cover-cap-001 (cover-cap draft): supersededBy in the draft ignored');
   });
 
   it('a re-draft carrying the locked marker unchanged is accepted without the flag', async () => {

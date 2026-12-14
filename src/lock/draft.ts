@@ -541,26 +541,22 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     );
   }
 
-  // supersededBy enters only through .supersedes.yaml, where every check runs; a re-draft carries the locked marker
-  // unchanged. A marker added, changed or removed in a rules draft is never approvable.
+  // A marker enters only through .supersedes.yaml (where every check runs) and leaves only by editing the locked rules
+  // file: a rules draft never adds, changes or removes one. Each drafted rule takes the marker of the same locked rule
+  // (none when it is not locked), as a re-draft carries it; a draft written before a marker changed still accepts.
   const lockedMarkers = new Map<string, Map<string, Rule['supersededBy']>>();
-  for (const s of locked) {
-    lockedMarkers.set(s.specId, new Map(s.rules.map((r) => [r.id, r.supersededBy])));
-  }
-  const markerEdits = drafts.flatMap((d) =>
-    d.rules
-      .filter((r) => canon(r.supersededBy) !== canon(lockedMarkers.get(d.specId)?.get(r.id)))
-      .map((r) => `${r.id} (${d.specId} draft): supersededBy ${shown('supersededBy', lockedMarkers.get(d.specId)?.get(r.id))} → ${shown('supersededBy', r.supersededBy)}`),
-  );
-  if (markerEdits.length > 0) {
-    return fail(
-      [
-        'lemmata: refusing supersededBy edits in rule drafts (--allow-changes cannot approve this):',
-        ...markerEdits.map((c) => `  ${c}`),
-        'Mark a rule superseded with an entry in .lemmata/drafts/<specId>.supersedes.yaml; to remove a marker, delete it in the locked rules file and run `lemmata lock --accept --allow-changes`.',
-      ].join(NL),
-    );
-  }
+  for (const s of locked) lockedMarkers.set(s.specId, new Map(s.rules.map((r) => [r.id, r.supersededBy])));
+  const markerNotes: string[] = [];
+  drafts = drafts.map((d) => ({
+    ...d,
+    rules: d.rules.map((r) => {
+      const keep = lockedMarkers.get(d.specId)?.get(r.id);
+      if (canon(r.supersededBy) === canon(keep)) return r;
+      markerNotes.push(`${r.id} (${d.specId} draft): supersededBy in the draft ignored; markers change only through .supersedes.yaml or the locked rules file`);
+      const { supersededBy: _ignored, ...rest } = r;
+      return keep === undefined ? rest : { ...rest, supersededBy: keep };
+    }),
+  }));
 
   const rel = (abs: string): string => posix(abs.slice(root.length + 1));
   const creating = new Set<string>([
@@ -861,7 +857,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   const approvedLines = [...tampered.map((t) => `edited since lock: ${shownViolation(t)}`), ...approvals];
   const approved =
     approvedLines.length > 0 ? `Changes approved:${NL}${approvedLines.map((c) => `  ${c}${NL}`).join('')}` : '';
-  const noted = contractNotes.map((n) => `${n}${NL}`).join('');
+  const noted = [...markerNotes, ...contractNotes].map((n) => `${n}${NL}`).join('');
   const l3 = fastCheckWarning(root, drafts.flatMap((d) => d.rules));
   return { exitCode: 0, summary: accepted + approved + noted + (l3 ? l3 + NL : '') + locked2.summary };
 }

@@ -615,9 +615,11 @@ neither locked nor being accepted, is already superseded (a rule whose marker da
 entry replaces the marker), or whose id is used by more than one spec; and an entry
 naming a newer rule that is neither locked nor being accepted, or whose spec is not dated later than the old rule's.
 Re-drafting the old spec keeps the marker, so the rule stays superseded. A marker enters only through a
-`.supersedes.yaml`: accept refuses (exit 2, nothing written, `--allow-changes` cannot approve it) a rules draft in which
-a rule's `supersededBy` differs from the same rule's marker in the locked set (a rule never locked has none). To undo a supersede, delete the marker in the
-locked rule set and accept with `--allow-changes`.
+`.supersedes.yaml` and leaves only by an edit of the locked rule set. A rules draft never changes one: at accept each
+drafted rule takes the marker of the same rule in the locked set as it is then (none for a rule never locked), and any
+`supersededBy` written in the draft is ignored; the summary names each rule where they differed. So a re-draft that was
+pending when a supersede (or an un-supersede) was accepted still accepts afterwards and keeps the new state. To undo a
+supersede, delete the marker in the locked rule set and accept with `--allow-changes`.
 
 **Verify.** A superseded rule is not graded: no level, no color, never red or yellow, never blocks, no mutation run.
 The report lists it under `## Superseded` with the newer rule ids and the reason. If a rule named in `supersededBy`
