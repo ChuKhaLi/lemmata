@@ -393,9 +393,24 @@ describe('lockDraft: superseded rules', () => {
     expect(call.user).toContain('The covers endpoint must create at most 36 covers per call');
   });
 
-  it('detection LlmError: exit 0, drafts written, review says the check did not run, stale file removed', async () => {
+  it('a pending .supersedes.yaml with hand edits survives a plain lock byte-for-byte; no check for its spec', async () => {
     mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
-    writeFileSync(join(root, '.lemmata/drafts/other.supersedes.yaml'), 'specId: other\nentries: []\n');
+    const yaml = 'specId: other\nentries:\n  - rule: R-cover-cap-001\n    by: [R-other-001]\n    reason: kept by hand # edited\n';
+    writeFileSync(join(root, '.lemmata/drafts/other.supersedes.yaml'), yaml);
+    writeFileSync(join(root, '.lemmata/drafts/other.supersedes.review.md'), '# earlier check\n');
+    const d = deps(both);
+    const r = await lockDraft(root, d, {});
+    expect(r.exitCode).toBe(0);
+    expect(labels(d)).toEqual(['extract:cover-cap', 'extract:other']);
+    expect(read('.lemmata/drafts/other.supersedes.yaml')).toBe(yaml);
+    expect(read('.lemmata/drafts/other.supersedes.review.md')).toBe('# earlier check\n');
+    expect(draftFiles()).toContain('other.rules.yaml');
+    const msg = 'kept: .lemmata/drafts/other.supersedes.yaml pending (superseded-rule check not run; delete it to check other again)';
+    expect(r.summary).toContain(msg);
+    expect(read('.lemmata/drafts/other.review.md')).toContain(msg);
+  });
+
+  it('detection LlmError: exit 0, drafts written, review says the check did not run', async () => {
     const r = await lockDraft(root, deps({ ...both, 'supersede:other': new LlmError('supersede:other: refused') }), {});
     expect(r.exitCode).toBe(0);
     expect(draftFiles()).toEqual(['cover-cap.review.md', 'cover-cap.rules.yaml', 'other.review.md', 'other.rules.yaml']);

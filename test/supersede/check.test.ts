@@ -99,6 +99,28 @@ describe('checkSuperseded', () => {
     expect(userOf(d, 'supersede:third')).not.toContain('R-cover-cap-001');
   });
 
+  it('--spec on the oldest spec: only each newer spec against it', async () => {
+    await lockAll();
+    const d = deps(script);
+    expect((await checkSuperseded(root, d, { spec: 'cover-cap' })).exitCode).toBe(0);
+    expect(labels(d)).toEqual(['supersede:other', 'supersede:third']);
+    expect(userOf(d, 'supersede:other')).toContain('R-cover-cap-001');
+    expect(userOf(d, 'supersede:third')).toContain('R-cover-cap-001');
+    expect(userOf(d, 'supersede:third')).not.toContain('R-other-001');
+  });
+
+  it('--spec X with a newer spec pending: that spec is kept, not checked', async () => {
+    await lockAll();
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts/third.supersedes.yaml'), 'specId: third\nentries: []\n');
+    const d = deps(script);
+    const r = await checkSuperseded(root, d, { spec: 'cover-cap' });
+    expect(r.exitCode).toBe(0);
+    expect(labels(d)).toEqual(['supersede:other']);
+    expect(r.summary).toContain('third: kept: .lemmata/drafts/third.supersedes.yaml pending');
+    expect(read('.lemmata/drafts/third.supersedes.yaml')).toBe('specId: third\nentries: []\n');
+  });
+
   it('--spec takes a spec path as well', async () => {
     await lockAll();
     const d = deps(script);
@@ -181,7 +203,7 @@ describe('checkSuperseded', () => {
     const r = await checkSuperseded(root, d, {});
     expect(r.exitCode).toBe(0);
     expect(labels(d)).toEqual(['supersede:third']);
-    expect(r.summary).toContain('kept: .lemmata/drafts/other.supersedes.yaml (delete it to check other again)');
+    expect(r.summary).toContain('other: kept: .lemmata/drafts/other.supersedes.yaml pending (superseded-rule check not run; delete it to check other again)');
   });
 
   it('nothing found: no files written, a stale review file is removed', async () => {

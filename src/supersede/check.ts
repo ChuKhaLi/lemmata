@@ -1,17 +1,16 @@
-import { access, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { CostCeilingError } from '../llm/types.js';
-import { olderCandidates, runSupersedeCheck, tamperRefusal, type LockDeps } from '../lock/draft.js';
+import { olderCandidates, pendingSupersedes, runSupersedeCheck, tamperRefusal, type LockDeps } from '../lock/draft.js';
 import type { RuleSet } from '../rules/schema.js';
 import { draftsDir, loadRuleSets } from '../rules/store.js';
 import { activeRules, isOlderSpec, specDate, supersedeState } from '../rules/supersede.js';
 import type { SpecDoc } from '../specs/types.js';
 import type { CliResult } from '../verify.js';
 import type { Candidate } from './detect.js';
-import { saveSupersedesDraft, supersedesDraftPath, supersedesReviewPath } from './store.js';
+import { saveSupersedesDraft, supersedesReviewPath } from './store.js';
 
 const NL = '\n';
 const fail = (msg: string): CliResult => ({ exitCode: 2, summary: msg.endsWith(NL) ? msg : msg + NL });
-const exists = (p: string): Promise<boolean> => access(p).then(() => true, () => false);
 const posix = (p: string): string => p.split('\\').join('/').replace(/^\.\//, '');
 
 type Pair = { newer: RuleSet; older: Candidate[] };
@@ -66,9 +65,10 @@ export async function checkSuperseded(root: string, deps: LockDeps, opts: { spec
   let found = 0;
   for (const [i, { newer, older }] of pairs.entries()) {
     const id = newer.specId;
-    if (await exists(supersedesDraftPath(root, id))) {
+    const pending = await pendingSupersedes(root, id);
+    if (pending) {
       kept.push(newer.spec);
-      lines.push(`kept: .lemmata/drafts/${id}.supersedes.yaml (delete it to check ${id} again)`);
+      lines.push(`${id}: ${pending}`);
       continue;
     }
     const doc: SpecDoc = docs.find((d) => d.specId === id) ?? { path: newer.spec, specId: id, lines: [] };
@@ -79,7 +79,7 @@ export async function checkSuperseded(root: string, deps: LockDeps, opts: { spec
     } catch (e) {
       if (!(e instanceof CostCeilingError)) throw e;
       const notDone = [newer.spec];
-      for (const p of pairs.slice(i + 1)) (await exists(supersedesDraftPath(root, p.newer.specId)) ? kept : notDone).push(p.newer.spec);
+      for (const p of pairs.slice(i + 1)) ((await pendingSupersedes(root, p.newer.specId)) ? kept : notDone).push(p.newer.spec);
       return fail(
         [
           `lemmata: ${e.message}`,

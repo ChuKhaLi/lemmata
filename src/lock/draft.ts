@@ -15,7 +15,7 @@ import { draftsDir, loadDraftSets, loadRuleSets, saveRuleSet } from '../rules/st
 import { activeRules, isOlderSpec, specDate, supersedeState } from '../rules/supersede.js';
 import { detectSuperseded, type Candidate, type SupersedeProposal } from '../supersede/detect.js';
 import { renderSupersedeSection } from '../supersede/review.js';
-import { loadSupersedesDrafts, saveSupersedesDraft } from '../supersede/store.js';
+import { loadSupersedesDrafts, saveSupersedesDraft, supersedesDraftPath } from '../supersede/store.js';
 import { rulePrefix } from '../specs/superpowers.js';
 import type { SpecAdapter, SpecDoc } from '../specs/types.js';
 import { lockAccept, unguardedReminder, unguardedSuiteOf, type CliResult } from '../verify.js';
@@ -225,6 +225,15 @@ export async function runSupersedeCheck(
   };
 }
 
+/**
+ * A pending `.supersedes.yaml` may hold a person's confirm/reject edits: the check is not run again for its spec and
+ * the file (and its review) stay as they are. Returns the line saying so, or null when none is pending.
+ */
+export async function pendingSupersedes(root: string, specId: string): Promise<string | null> {
+  if (!(await exists(supersedesDraftPath(root, specId)))) return null;
+  return `kept: .lemmata/drafts/${specId}.supersedes.yaml pending (superseded-rule check not run; delete it to check ${specId} again)`;
+}
+
 /** Refusal when locked rules, contracts or config changed since the last lock; null when they did not. */
 export async function tamperRefusal(root: string): Promise<CliResult | null> {
   let tampered: LockViolation[];
@@ -297,13 +306,17 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
       const rv = await reviewRules(spec, ex.set, deps.reviewers);
       skipped.push(...rv.skipped);
       pool.set(spec.specId, ex.set);
-      const sup = await runSupersedeCheck(spec, ex.set.rules, olderCandidates(spec.specId, spec.path, [...pool.values()]), deps.extractor);
+      const pending = await pendingSupersedes(root, spec.specId);
+      const sup = pending
+        ? { proposals: [], lines: [pending, ''], problems: [] }
+        : await runSupersedeCheck(spec, ex.set.rules, olderCandidates(spec.specId, spec.path, [...pool.values()]), deps.extractor);
       const md = renderReview(spec, existing.get(spec.specId), ex, rv, [...deps.skipped, ...rv.skipped], deps.meter.spentUsd - before, sup);
       await writeDraft(root, spec, ex, md);
-      await saveSupersedesDraft(root, spec.specId, sup.proposals);
+      if (!pending) await saveSupersedesDraft(root, spec.specId, sup.proposals);
       const replaced = sup.proposals.length > 0 ? `, ${sup.proposals.length} replaced rules proposed` : '';
       lines.push(
         `${spec.specId}: ${ex.set.rules.length} rules, ${ex.ambiguities.length} need a number${replaced} -> .lemmata/drafts/${spec.specId}.rules.yaml`,
+        ...(pending ? [`  ${pending}`] : []),
       );
     } catch (e) {
       if (!(e instanceof LlmError || e instanceof CostCeilingError)) throw e;
