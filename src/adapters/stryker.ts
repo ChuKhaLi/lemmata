@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { AdapterError, MutationUnavailableError, StrykerRunError, type FirstRun, type Mutant } from './types.js';
 
@@ -252,9 +253,21 @@ export function forwardSignals(
   return dispose;
 }
 
-/** A run's temp names: `lemmata-stryker-<pid>-<random>`, so a later run can tell a dead run's leftovers from a live one's. */
-const RUN_STAMP = /lemmata-stryker-(\d+)-[^.]+/;
-const LEFTOVER = /^(\.stryker-tmp-lemmata-lemmata-stryker-\d+-[^.]+|\.lemmata-vitest-lemmata-stryker-\d+-[^.]+\.config\.mjs|\.lemmata-stryker-lemmata-stryker-\d+-[^.]+\.conf\.json)$/;
+/**
+ * A run's temp names are `lemmata-stryker-<host>-<pid>-<random>`: <host> tells this machine and OS from another one
+ * sharing the checkout (Windows and WSL, a container and its host), whose pids are not in our process table.
+ */
+const RUN_STAMP = /lemmata-stryker-([0-9a-f]{8})-(\d+)-[^.]+/;
+const LEFTOVER = new RegExp(
+  `^(\\.stryker-tmp-lemmata-${RUN_STAMP.source}|\\.lemmata-vitest-${RUN_STAMP.source}\\.config\\.mjs|\\.lemmata-stryker-${RUN_STAMP.source}\\.conf\\.json)$`,
+);
+/** Younger leftovers are kept even when their pid looks dead: a pid namespace the host token cannot tell apart. */
+const STALE_AFTER_MS = 3 * 60_000;
+
+/** This machine and OS, as 8 hex digits. */
+export function hostToken(): string {
+  return createHash('sha1').update(`${hostname()}\u0000${process.platform}`).digest('hex').slice(0, 8);
+}
 
 function isAlive(pid: number): boolean {
   try {
@@ -268,9 +281,16 @@ function isAlive(pid: number): boolean {
 
 /**
  * Removes the sandbox and config files that a Stryker run killed too hard to clean up (Ctrl+C on Windows, SIGKILL,
- * power loss) left in the repo root; a live run's files are kept. Returns the names it removed.
+ * power loss) left in the repo root. Only this host's runs are judged; a live run's files, and any younger than a few
+ * minutes, are kept. Returns the names it removed.
  */
-export function removeStaleStrykerFiles(root: string, alive: (pid: number) => boolean = isAlive): string[] {
+export function removeStaleStrykerFiles(
+  root: string,
+  deps: { alive?: (pid: number) => boolean; host?: string; now?: () => number } = {},
+): string[] {
+  const alive = deps.alive ?? isAlive;
+  const host = deps.host ?? hostToken();
+  const now = (deps.now ?? Date.now)();
   const removed: string[] = [];
   let names: string[];
   try {
@@ -280,9 +300,18 @@ export function removeStaleStrykerFiles(root: string, alive: (pid: number) => bo
   }
   for (const name of names) {
     if (!LEFTOVER.test(name)) continue;
-    const pid = Number(RUN_STAMP.exec(name)![1]);
-    if (pid === process.pid || alive(pid)) continue;
-    if (removeAll([path.join(root, name)]).length === 0) removed.push(name);
+    const [, token, pidText] = RUN_STAMP.exec(name)!;
+    const pid = Number(pidText);
+    if (token !== host || pid === process.pid || alive(pid)) continue;
+    const p = path.join(root, name);
+    let mtime: number;
+    try {
+      mtime = statSync(p).mtimeMs;
+    } catch {
+      continue;
+    }
+    if (now - mtime < STALE_AFTER_MS) continue;
+    if (removeAll([p]).length === 0) removed.push(name);
   }
   return removed;
 }
@@ -388,7 +417,7 @@ export async function runStryker(
   const skipTsconfigRewrite = tsMajor !== undefined && tsMajor >= 7 ? { tsconfigFile: NO_TSCONFIG } : {};
   // Leftovers of earlier runs that were killed too hard to clean up; a live run's are kept.
   removeStaleStrykerFiles(root);
-  const tmp = mkdtempSync(path.join(tmpdir(), `lemmata-stryker-${process.pid}-`));
+  const tmp = mkdtempSync(path.join(tmpdir(), `lemmata-stryker-${hostToken()}-${process.pid}-`));
   const stamp = path.basename(tmp);
   const tempDirName = `.stryker-tmp-lemmata-${stamp}`;
   const reportFile = path.join(tmp, 'report.json');

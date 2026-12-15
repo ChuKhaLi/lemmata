@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,7 @@ import {
   removeAll,
   removeAllPatiently,
   removeStaleStrykerFiles,
+  hostToken,
   runStryker,
   strykerPoolOption,
   TASKKILL_TIMEOUT_MS,
@@ -625,19 +626,27 @@ describe('killTree', () => {
 });
 
 describe('removeStaleStrykerFiles', () => {
+  const HOST = 'a1b2c3d4';
+  const OLD = Date.now() - 10 * 60_000;
+  const make = (dir: string, stamp: string, mtime = OLD): void => {
+    const names = [`.stryker-tmp-lemmata-${stamp}`, `.lemmata-vitest-${stamp}.config.mjs`, `.lemmata-stryker-${stamp}.conf.json`];
+    mkdirSync(path.join(dir, names[0]!, 'sandbox-1'), { recursive: true });
+    writeFileSync(path.join(dir, names[1]!), '');
+    writeFileSync(path.join(dir, names[2]!), '{}');
+    for (const n of names) utimesSync(path.join(dir, n), mtime / 1000, mtime / 1000);
+  };
+  const sweep = (dir: string, alive: (pid: number) => boolean) => removeStaleStrykerFiles(dir, { alive, host: HOST });
+
   it("removes a dead run's sandbox and configs, keeps a live run's and anything else", () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-st-stale-'));
     try {
-      const dead = 'lemmata-stryker-4001-AbC123';
-      const live = 'lemmata-stryker-4002-XyZ789';
-      for (const s of [dead, live]) {
-        mkdirSync(path.join(dir, `.stryker-tmp-lemmata-${s}`, 'sandbox-1'), { recursive: true });
-        writeFileSync(path.join(dir, `.lemmata-vitest-${s}.config.mjs`), '');
-        writeFileSync(path.join(dir, `.lemmata-stryker-${s}.conf.json`), '{}');
-      }
+      const dead = `lemmata-stryker-${HOST}-4001-AbC123`;
+      const live = `lemmata-stryker-${HOST}-4002-XyZ789`;
+      make(dir, dead);
+      make(dir, live);
       writeFileSync(path.join(dir, '.lemmata-vitest-lemmata-run-Q1w2e3.config.mjs'), ''); // a test run's wrapper: not ours
       writeFileSync(path.join(dir, 'keep.ts'), '');
-      const removed = removeStaleStrykerFiles(dir, (pid) => pid === 4002);
+      const removed = sweep(dir, (pid) => pid === 4002);
       expect(removed.sort()).toEqual([`.lemmata-stryker-${dead}.conf.json`, `.lemmata-vitest-${dead}.config.mjs`, `.stryker-tmp-lemmata-${dead}`]);
       expect(readdirSync(dir).sort()).toEqual(
         [`.lemmata-stryker-${live}.conf.json`, `.lemmata-vitest-${live}.config.mjs`, '.lemmata-vitest-lemmata-run-Q1w2e3.config.mjs', `.stryker-tmp-lemmata-${live}`, 'keep.ts'].sort(),
@@ -647,12 +656,37 @@ describe('removeStaleStrykerFiles', () => {
     }
   });
 
-  it("a run's temp names carry this process's pid, so a later run can tell them from a live run's", async () => {
+  it('keeps the files of a run on another host or OS (its pids are not ours to judge), however old', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-st-host-'));
+    try {
+      make(dir, 'lemmata-stryker-ffff0000-4001-AbC123');
+      expect(sweep(dir, () => false)).toEqual([]);
+      expect(readdirSync(dir)).toHaveLength(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps files younger than a few minutes even when their pid looks dead', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-st-young-'));
+    try {
+      make(dir, `lemmata-stryker-${HOST}-4001-AbC123`, Date.now());
+      expect(sweep(dir, () => false)).toEqual([]);
+      expect(readdirSync(dir)).toHaveLength(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a run's temp names carry this host's token and this process's pid", async () => {
     const marker = "require('node:fs').writeFileSync('ran.txt', process.argv[3]); process.exit(2);\n";
     const dir = stubRepo('lemmata-st-pid-', marker);
     try {
       await expect(runStryker(dir, { mutate: ['a.ts'], testFiles: ['a.test.ts'] })).rejects.toThrow(/exit 2/);
-      expect(readFileSync(path.join(dir, 'ran.txt'), 'utf8')).toMatch(new RegExp(`^\\.lemmata-stryker-lemmata-stryker-${process.pid}-[^.]+\\.conf\\.json$`));
+      expect(readFileSync(path.join(dir, 'ran.txt'), 'utf8')).toMatch(
+        new RegExp(`^\\.lemmata-stryker-lemmata-stryker-${hostToken()}-${process.pid}-[^.]+\\.conf\\.json$`),
+      );
+      expect(hostToken()).toMatch(/^[0-9a-f]{8}$/);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
     }

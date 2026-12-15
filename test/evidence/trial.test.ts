@@ -266,6 +266,12 @@ describe('removeStaleTrialFiles', () => {
     expect(readdirSync(root).sort()).toEqual(['.lemmata-setup-notes.txt', '.lemmata-vitest-notes.txt', 'tests']);
   });
 
+  it("never removes a Stryker run's wrapper config (verify may be mutating in the same repo)", async () => {
+    writeFileSync(join(root, '.lemmata-vitest-lemmata-stryker-a1b2c3d4-4001-AbC123.config.mjs'), 'x');
+    expect(await removeStaleTrialFiles(root, ['tests/lemmata'])).toEqual([]);
+    expect(existsSync(join(root, '.lemmata-vitest-lemmata-stryker-a1b2c3d4-4001-AbC123.config.mjs'))).toBe(true);
+  });
+
   it('an evidence dir at the root level looks for trial dirs in the root', async () => {
     mkdirSync(join(root, 'lemmata-trial-abcdef'), { recursive: true });
     expect(await removeStaleTrialFiles(root, ['./lemmata/'])).toEqual([]);

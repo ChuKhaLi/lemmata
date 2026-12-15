@@ -191,7 +191,9 @@ export async function removeStaleTrialFiles(root: string, evidenceDirs: string[]
     }
   }
   for (const e of await readdir(root, { withFileTypes: true }).catch(() => [])) {
-    if (e.isFile() && /^\.lemmata-(vitest-.+\.config|setup-.+)\.mjs$/.test(e.name)) stale.push(path.join(root, e.name));
+    // A Stryker run's wrapper (`.lemmata-vitest-lemmata-stryker-*`) is not ours: verify may be mutating right now, and
+    // runStryker sweeps its own dead runs' leftovers.
+    if (e.isFile() && /^\.lemmata-(vitest-(?!lemmata-stryker-).+\.config|setup-.+)\.mjs$/.test(e.name)) stale.push(path.join(root, e.name));
   }
   const left: string[] = [];
   for (const p of stale) {
