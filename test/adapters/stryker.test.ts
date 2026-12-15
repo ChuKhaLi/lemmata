@@ -110,13 +110,13 @@ describe('parseFirstRun', () => {
   });
 
   it('a run with no time takes 0 and 0', () => {
-    const r = parseFirstRun('Initial test run succeeded. Ran 0 tests in 0 seconds (net 0 ms, overhead 0 ms).');
+    const r = parseFirstRun('INFO DryRunExecutor Initial test run succeeded. Ran 0 tests in 0 seconds (net 0 ms, overhead 0 ms).');
     expect(r).toMatchObject({ tests: 0, netMs: 0, overheadMs: 0 });
   });
 
   it('watchFirstRun: a line split across chunks is reported once, later repeats are ignored', () => {
     const seen: FirstRun[] = [];
-    const feed = watchFirstRun((r) => seen.push(r));
+    const feed = watchFirstRun((r) => seen.push(r)).stream();
     feed(`${inst}\n${dry.slice(0, 70)}`);
     expect(seen).toHaveLength(0);
     feed(`${dry.slice(70)}\n`);
@@ -128,12 +128,37 @@ describe('parseFirstRun', () => {
   it('watchFirstRun: a throwing callback never breaks the run (report only)', () => {
     const feed = watchFirstRun(() => {
       throw new Error('broken progress sink');
-    });
+    }).stream();
     expect(() => feed(`${dry}\n`)).not.toThrow();
   });
 
+  it('only Stryker\'s own log lines count: the same text printed by a test is ignored', () => {
+    expect(parseFirstRun('Initial test run succeeded. Ran 1 tests in 1 seconds (net 1 ms, overhead 1 ms).')).toBeNull();
+    expect(parseFirstRun(`console.log Instrumented 1 source file(s) with 9 mutant(s)\n${dry}`)!.mutants).toBeNull();
+  });
+
+  it('watchFirstRun: each stream keeps its own partial line, so stderr between two halves of a stdout line does not hide it', () => {
+    const seen: FirstRun[] = [];
+    const w = watchFirstRun((r) => seen.push(r));
+    const out = w.stream();
+    const err = w.stream();
+    out(`${inst}\n${dry.slice(0, 70)}`);
+    err('07:09:19 (25556) WARN Something unrelated\n');
+    out(`${dry.slice(70)}\n`);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ mutants: 56, tests: 21 });
+  });
+
+  it('watchFirstRun: finds the line after many unrelated lines', () => {
+    const seen: FirstRun[] = [];
+    const feed = watchFirstRun((r) => seen.push(r)).stream();
+    for (let i = 0; i < 20_000; i++) feed(`07:09:10 (25556) DEBUG Something line ${i}\n`);
+    feed(`${dry}\n`);
+    expect(seen).toHaveLength(1);
+  });
+
   it('sums the mutants of several instrument lines', () => {
-    expect(parseFirstRun(`${inst}\nInstrumented 2 source file(s) with 4 mutant(s)\n${dry}`)!.mutants).toBe(60);
+    expect(parseFirstRun(`${inst}\nINFO Instrumenter Instrumented 2 source file(s) with 4 mutant(s)\n${dry}`)!.mutants).toBe(60);
   });
 });
 

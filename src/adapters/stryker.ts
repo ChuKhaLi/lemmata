@@ -102,37 +102,64 @@ export function strykerPoolOption(root: string): { pool?: 'forks' } {
   }
 }
 
-const DRY_RUN = /Initial test run succeeded\. Ran (\d+) tests? in [^(]*\(net ([\d.]+) ms, overhead ([\d.]+) ms\)/;
-const INSTRUMENTED = /Instrumented \d+ source file\(s\) with (\d+) mutant\(s\)/g;
+// Anchored on Stryker's logger names, so a test printing the same words does not count.
+const DRY_RUN = /\bDryRunExecutor\b.*?Initial test run succeeded\. Ran (\d+) tests? in [^(]*\(net ([\d.]+) ms, overhead ([\d.]+) ms\)/;
+const INSTRUMENTED = /\bInstrumenter\b.*?Instrumented \d+ source file\(s\) with (\d+) mutant\(s\)/;
+/** A partial line longer than this is not a Stryker log line: dropped, so the buffer stays bounded. */
+const MAX_PENDING = 64 * 1024;
 
-/** The first run from Stryker's log so far; null until its dry-run line is complete. */
-export function parseFirstRun(text: string): FirstRun | null {
-  const m = DRY_RUN.exec(text);
-  if (!m) return null;
-  const counts = [...text.matchAll(INSTRUMENTED)].map((x) => Number(x[1]));
+/** Reads Stryker's log line by line; `line` returns the first run once its dry-run line is seen. */
+function firstRunReader(): { line: (l: string) => FirstRun | null } {
+  let mutants: number | null = null;
   return {
-    mutants: counts.length === 0 ? null : counts.reduce((a, b) => a + b, 0),
-    tests: Number(m[1]),
-    netMs: Number(m[2]),
-    overheadMs: Number(m[3]),
+    line: (l) => {
+      const inst = INSTRUMENTED.exec(l);
+      if (inst) mutants = (mutants ?? 0) + Number(inst[1]);
+      const m = DRY_RUN.exec(l);
+      return m ? { mutants, tests: Number(m[1]), netMs: Number(m[2]), overheadMs: Number(m[3]) } : null;
+    },
   };
 }
 
-/** A sink for Stryker's output chunks that calls `onFirstRun` once, as soon as the dry-run line is complete. */
-export function watchFirstRun(onFirstRun: (r: FirstRun) => void): (chunk: string) => void {
-  let text = '';
+/** The first run from Stryker's log so far; null until its dry-run line is complete. */
+export function parseFirstRun(text: string): FirstRun | null {
+  const reader = firstRunReader();
+  for (const l of text.split('\n')) {
+    const r = reader.line(l);
+    if (r) return r;
+  }
+  return null;
+}
+
+/**
+ * Watches Stryker's output and calls `onFirstRun` once, as soon as the dry-run line is complete. Each output stream
+ * gets its own `stream()` sink (its own partial line), so stderr written between two halves of a stdout line does not
+ * hide it. Only the current partial line is kept, and nothing once the line was seen.
+ */
+export function watchFirstRun(onFirstRun: (r: FirstRun) => void): { stream: () => (chunk: string) => void } {
+  const reader = firstRunReader();
   let done = false;
-  return (chunk) => {
-    if (done) return;
-    text += chunk;
-    const r = parseFirstRun(text);
-    if (r === null) return;
-    done = true;
-    try {
-      onFirstRun(r);
-    } catch {
-      // Report only: a failing progress sink must never break (or orphan) the Stryker run it reports on.
-    }
+  return {
+    stream: () => {
+      let pending = '';
+      return (chunk) => {
+        if (done) return;
+        const lines = (pending + chunk).split('\n');
+        pending = lines.pop()!;
+        if (pending.length > MAX_PENDING) pending = '';
+        for (const l of lines) {
+          const r = reader.line(l);
+          if (r === null) continue;
+          done = true;
+          try {
+            onFirstRun(r);
+          } catch {
+            // Report only: a failing progress sink must never break (or orphan) the Stryker run it reports on.
+          }
+          return;
+        }
+      };
+    },
   };
 }
 
@@ -392,13 +419,13 @@ export async function runStryker(
         graceTimer = setTimeout(() => settle(() => reject(timeoutError())), grace);
       }, limit);
       const firstRun = opts.onFirstRun ? watchFirstRun(opts.onFirstRun) : null;
-      const take = (d: unknown): void => {
+      const take = (watch: ((chunk: string) => void) | undefined) => (d: unknown): void => {
         const s = String(d);
         buf += s;
-        firstRun?.(s);
+        watch?.(s);
       };
-      child.stdout.on('data', take);
-      child.stderr.on('data', take);
+      child.stdout.on('data', take(firstRun?.stream()));
+      child.stderr.on('data', take(firstRun?.stream()));
       child.on('error', (e) => settle(() => reject(new AdapterError(`failed to start stryker: ${e.message}`))));
       child.on('exit', () => {
         if (timedOut) settle(() => reject(timeoutError()));
