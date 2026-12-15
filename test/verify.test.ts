@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { vitestAdapter } from '../src/adapters/vitest.js';
-import { AdapterError, type LanguageAdapter, type RunOpts } from '../src/adapters/types.js';
+import { AdapterError, StrykerRunError, type LanguageAdapter, type RunOpts } from '../src/adapters/types.js';
 import { mutationCacheFile } from '../src/evidence/mutationCache.js';
 import { lockAccept, reportPath, unguardedSuiteOf, verify, verifyRun } from '../src/verify.js';
 import { loadConfig } from '../src/config.js';
@@ -611,6 +611,49 @@ describe('verifyRun', () => {
     expect(r.exitCode).not.toBe(2);
     expect(r.summary).toContain('mutation: skipped (--no-mutation); L3 needs a run with mutation');
     expect(rowOf(dir, 'money', 'R-money-001')).toContain('L2 / L3');
+  });
+
+  describe('first-run setup share in the summary', () => {
+    const splitAdapter = (netMs: number, overheadMs: number, fail = false): LanguageAdapter => ({
+      ...vitestAdapter,
+      runMutation: async (_root, o) => {
+        o.onFirstRun?.({ mutants: 5, tests: 1, netMs, overheadMs });
+        if (fail) throw new StrykerRunError('stryker failed (exit 1): boom');
+        return [];
+      },
+    });
+    const SETUP = 'mostly test-file setup (each mutant pays it again):';
+
+    it('a rule whose first run is mostly setup is listed with its share', { timeout: 300_000 }, async () => {
+      const dir = copyFixture('l3-app');
+      await lockAccept(dir);
+      const r = await verify(dir, splitAdapter(8100, 8800));
+      expect(r.summary).toContain(`${SETUP} R-money-001 52%`);
+      expect(r.summary.split(SETUP)).toHaveLength(2);
+    });
+
+    it('no line when setup is under half', { timeout: 300_000 }, async () => {
+      const dir = copyFixture('l3-app');
+      await lockAccept(dir);
+      const r = await verify(dir, splitAdapter(8800, 1000));
+      expect(r.summary).not.toContain(SETUP);
+    });
+
+    it('a run that fails after its first run is listed once and verify goes on', { timeout: 300_000 }, async () => {
+      const dir = copyFixture('l3-app');
+      await lockAccept(dir);
+      const r = await verify(dir, splitAdapter(1000, 9000, true));
+      expect(r.exitCode).not.toBe(2);
+      expect(r.summary.split(SETUP)).toHaveLength(2);
+      expect(r.summary).toContain(`${SETUP} R-money-001 90%`);
+    });
+
+    it('--no-mutation: no line', { timeout: 300_000 }, async () => {
+      const dir = copyFixture('l3-app');
+      await lockAccept(dir);
+      const r = await verify(dir, splitAdapter(1000, 9000), { mutation: false });
+      expect(r.summary).not.toContain(SETUP);
+    });
   });
 
   it('a cache that cannot be saved warns in the summary and keeps the result', { timeout: 300_000 }, async () => {

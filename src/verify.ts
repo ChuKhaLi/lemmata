@@ -14,7 +14,7 @@ import { matchFindings, normalizeFindingText, toBaseline } from './evidence/find
 import { ruleIdsInSource } from './evidence/ruleIds.js';
 import type { MutationScore } from './evidence/mutation.js';
 import { openMutationCache } from './evidence/mutationCache.js';
-import { brokenFromLoadFailures, brokenFromTypeErrors, mutationCandidates, mutationPhase, posix } from './verify/phases.js';
+import { brokenFromLoadFailures, brokenFromTypeErrors, mutationCandidates, mutationPhase, posix, SETUP_HINT_SHARE, setupShare } from './verify/phases.js';
 import type { BrokenFile } from './grade/grade.js';
 import { allowBuiltinsViolation, checkLock, permissionsViolation, computeLock, packageNameViolations, readLock, testTargetViolations, writeLock } from './lock/lock.js';
 import type { Color, RuleStatus } from './grade/grade.js';
@@ -253,6 +253,8 @@ export async function verifyRun(
     // Meta mode: no mutation runner in the Workers pool, so each L3 candidate carries the reason instead.
     const cache = opts.cache === true ? openMutationCache(root) : null;
     const mutationStart = Date.now();
+    // Rules whose Stryker first run went mostly to test-file setup (imports, beforeAll, fixtures): one entry per rule.
+    const setupHeavy = new Map<string, number>();
     const scores =
       opts.mutation === false
         ? null
@@ -262,6 +264,10 @@ export async function verifyRun(
               onProgress: opts.onProgress,
               acceptTimeouts: opts.acceptTimeouts === true,
               scopes: await lockedScopes(root, graded.map(({ set }) => set)),
+              onFirstRun: (id, r) => {
+                const share = setupShare(r);
+                if (share >= SETUP_HINT_SHARE) setupHeavy.set(id, share);
+              },
             });
     const mutationMs = scores === null ? null : Date.now() - mutationStart;
     let cacheWarning = '';
@@ -292,6 +298,10 @@ export async function verifyRun(
       { blocking: lockLine === null ? [] : [lockLine] },
     );
     if (cacheWarning) summary += cacheWarning + String.fromCharCode(10);
+    if (setupHeavy.size > 0) {
+      const list = [...setupHeavy].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, s]) => `${id} ${Math.round(s * 100)}%`);
+      summary += `mostly test-file setup (each mutant pays it again): ${list.join(', ')}` + String.fromCharCode(10);
+    }
     if (opts.mutation === false && !meta) summary += 'mutation: skipped (--no-mutation); L3 needs a run with mutation' + String.fromCharCode(10);
     if (meta) {
       summary += META_WITNESS_LINE + String.fromCharCode(10);

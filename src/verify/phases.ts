@@ -1,4 +1,4 @@
-import { MutationUnavailableError, StrykerRunError, type LanguageAdapter, type Mutant, type RunResult, type TypeErrorEntry } from '../adapters/types.js';
+import { MutationUnavailableError, StrykerRunError, type FirstRun, type LanguageAdapter, type Mutant, type RunResult, type TypeErrorEntry } from '../adapters/types.js';
 import type { Config } from '../config.js';
 import { ruleIdsInSource } from '../evidence/ruleIds.js';
 import type { BrokenFile, RuleStatus } from '../grade/grade.js';
@@ -89,9 +89,15 @@ export async function mutationPhase(
   /**
    * onProgress: one line per rule that ran (or was skipped by the budget). now: clock, for tests. scopes: each rule's
    * locked scope entries; a rule without one is scored on its whole targets. acceptTimeouts: serve a cached timeout
-   * from its first strike.
+   * from its first strike. onFirstRun: each rule's Stryker first-run split (test time vs setup), once per rule.
    */
-  opts: { onProgress?: (line: string) => void; now?: () => number; scopes?: ReadonlyMap<string, string[]>; acceptTimeouts?: boolean } = {},
+  opts: {
+    onProgress?: (line: string) => void;
+    now?: () => number;
+    scopes?: ReadonlyMap<string, string[]>;
+    acceptTimeouts?: boolean;
+    onFirstRun?: (id: string, r: FirstRun) => void;
+  } = {},
 ): Promise<Map<string, MutationScore> | null> {
   const now = opts.now ?? Date.now;
   const candidates = mutationCandidates(statuses);
@@ -196,7 +202,17 @@ export async function mutationPhase(
       };
       const workers = config.verify.mutationConcurrency;
       const mutate = mutateOf.get(id) ?? [...targets].sort();
-      mutants = await adapter.runMutation(root, { mutate, ...base, ...(workers === null ? {} : { concurrency: workers }) });
+      // Only the first run reports its split; the Timeout re-check below does not.
+      const report =
+        opts.onProgress || opts.onFirstRun
+          ? {
+              onFirstRun: (r: FirstRun) => {
+                opts.onProgress?.(`${tag}: ${firstRunLine(r)}`);
+                opts.onFirstRun?.(id, r);
+              },
+            }
+          : {};
+      mutants = await adapter.runMutation(root, { mutate, ...base, ...(workers === null ? {} : { concurrency: workers }), ...report });
       // Timeouts the rule would be credited with run again alone (one worker, longer per-mutant limit): only those that
       // time out again count. The re-check has its own time limit; running out of it makes the rule `timeout`.
       const suspects = countedTimeouts(id, mutants, targets);
@@ -260,4 +276,21 @@ export async function mutationPhase(
     }
   }
   return scores;
+}
+
+/** Share of Stryker's first run spent outside the tests themselves (0 when the run took no time). */
+export function setupShare(r: FirstRun): number {
+  const total = r.netMs + r.overheadMs;
+  return total === 0 ? 0 : r.overheadMs / total;
+}
+
+/** From this share on, each mutant mostly pays test-file setup: the progress line says what helps, verify lists the rule. */
+export const SETUP_HINT_SHARE = 0.5;
+
+function firstRunLine(r: FirstRun): string {
+  const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+  const share = setupShare(r);
+  const count = r.mutants === null ? '' : `${r.mutants} mutants; `;
+  const hint = share >= SETUP_HINT_SHARE ? '; each mutant pays the setup again; cheaper fixtures or fewer test files for this rule speed it up' : '';
+  return `${count}first run: tests ${secs(r.netMs)}, setup ${secs(r.overheadMs)} (${Math.round(share * 100)}% setup)${hint}`;
 }

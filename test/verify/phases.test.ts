@@ -2,12 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { AdapterError, MutationUnavailableError, StrykerRunError, type LanguageAdapter, type Mutant, type RunResult } from '../../src/adapters/types.js';
+import { AdapterError, MutationUnavailableError, StrykerRunError, type FirstRun, type LanguageAdapter, type Mutant, type RunResult } from '../../src/adapters/types.js';
 import type { Config } from '../../src/config.js';
 import type { RuleStatus } from '../../src/grade/grade.js';
 import type { Rule } from '../../src/rules/schema.js';
 import { openMutationCache, ruleCacheKey } from '../../src/evidence/mutationCache.js';
-import { MAX_RECHECK_TIMEOUTS, mutationPhase, scopedCacheKey } from '../../src/verify/phases.js';
+import { MAX_RECHECK_TIMEOUTS, mutationPhase, scopedCacheKey, setupShare } from '../../src/verify/phases.js';
 
 const root = path.resolve(__dirname, '../fixtures/l3-app');
 const config: Config = {
@@ -214,6 +214,70 @@ describe('mutationPhase', () => {
         const sv = scores?.get('R-1')?.survivors ?? [];
         expect(sv).toHaveLength(1);
         expect(sv[0]).toMatchObject({ line: 3 });
+      });
+
+      describe('first-run split', () => {
+        const splitRun = (r: FirstRun, first: Mutant[] = [k], second: Mutant[] = []) => {
+          const calls: Parameters<LanguageAdapter['runMutation']>[1][] = [];
+          const a = adapter(async (_r, o) => {
+            calls.push(o);
+            o.onFirstRun?.(r);
+            return calls.length === 1 ? first : second;
+          });
+          return { a, calls };
+        };
+        const heavy: FirstRun = { mutants: 56, tests: 21, netMs: 8100, overheadMs: 8800 };
+
+        it('prints the split with a hint when setup is at least half, before the score line', async () => {
+          const lines: string[] = [];
+          const { a } = splitRun(heavy);
+          await mutationPhase(tmp, a, runOf('R-1'), [st('R-1')], config, null, { onProgress: (l) => lines.push(l), now: () => 0 });
+          expect(lines[0]).toBe(
+            'mutation 1/1 R-1: 56 mutants; first run: tests 8.1s, setup 8.8s (52% setup); each mutant pays the setup again; cheaper fixtures or fewer test files for this rule speed it up',
+          );
+          expect(lines[1]).toMatch(/^mutation 1\/1 R-1: 1\/1/);
+        });
+
+        it('no hint below half', async () => {
+          const lines: string[] = [];
+          const { a } = splitRun({ mutants: 9, tests: 3, netMs: 8800, overheadMs: 1000 });
+          await mutationPhase(tmp, a, runOf('R-1'), [st('R-1')], config, null, { onProgress: (l) => lines.push(l), now: () => 0 });
+          expect(lines[0]).toBe('mutation 1/1 R-1: 9 mutants; first run: tests 8.8s, setup 1.0s (10% setup)');
+        });
+
+        it('no mutant count when Stryker printed none', async () => {
+          const lines: string[] = [];
+          const { a } = splitRun({ ...heavy, mutants: null });
+          await mutationPhase(tmp, a, runOf('R-1'), [st('R-1')], config, null, { onProgress: (l) => lines.push(l), now: () => 0 });
+          expect(lines[0]).toMatch(/^mutation 1\/1 R-1: first run: tests 8\.1s, setup 8\.8s \(52% setup\)/);
+        });
+
+        it('the Timeout re-check run reports no split', async () => {
+          const lines: string[] = [];
+          const seen: string[] = [];
+          const { a, calls } = splitRun(heavy, [t1, k], [{ ...t1 }]);
+          await mutationPhase(tmp, a, runOf('R-1'), [st('R-1')], config, null, {
+            onProgress: (l) => lines.push(l),
+            onFirstRun: (id) => seen.push(id),
+            now: () => 0,
+          });
+          expect(calls).toHaveLength(2);
+          expect(calls[1]!.onFirstRun).toBeUndefined();
+          expect(lines.filter((l) => l.includes('first run:'))).toHaveLength(1);
+          expect(seen).toEqual(['R-1']);
+        });
+
+        it('passes the rule id and the split to onFirstRun', async () => {
+          const seen: [string, FirstRun][] = [];
+          const { a } = splitRun(heavy);
+          await mutationPhase(tmp, a, runOf('R-1'), [st('R-1')], config, null, { onFirstRun: (id, r) => seen.push([id, r]) });
+          expect(seen).toEqual([['R-1', heavy]]);
+        });
+
+        it('setupShare is 0 for a run with no time', () => {
+          expect(setupShare({ mutants: 0, tests: 0, netMs: 0, overheadMs: 0 })).toBe(0);
+          expect(setupShare(heavy)).toBeCloseTo(8800 / 16900);
+        });
       });
 
       it('no re-check when no Timeout would count for the rule (none, or another test covers it too)', async () => {
