@@ -12,6 +12,7 @@ import {
   parseStrykerReport,
   removeAll,
   removeAllPatiently,
+  removeStaleStrykerFiles,
   runStryker,
   strykerPoolOption,
   TASKKILL_TIMEOUT_MS,
@@ -524,24 +525,27 @@ function stubRepo(prefix: string, binJs: string, tsVersion?: string): string {
 }
 
 describe('runStryker on TypeScript 7', () => {
-  const marker = "require('node:fs').writeFileSync('ran.txt', 'x'); process.exit(2);\n";
-  it('does not run Stryker and throws MutationUnavailableError(typescript-7)', async () => {
+  // The stub Stryker copies the config it was given into ran.txt, then exits 2.
+  const marker = "const fs = require('node:fs'); fs.writeFileSync('ran.txt', fs.readFileSync(process.argv[3], 'utf8')); process.exit(2);\n";
+  const ranConfig = (dir: string): Record<string, unknown> => JSON.parse(readFileSync(path.join(dir, 'ran.txt'), 'utf8'));
+  // Stryker (9.6 and 10.1) rewrites the repo's tsconfig into its sandbox with ts.parseConfigFileTextToJson, which TS 7
+  // removed; pointing tsconfigFile at a file that does not exist skips that rewrite (live check 2026-12-15: TS 7.0.2).
+  it('runs Stryker with the tsconfig rewrite skipped', { timeout: 15_000 }, async () => {
     const dir = stubRepo('lemmata-st-ts7-', marker, '7.0.1');
     try {
-      const err = await runStryker(dir, { mutate: ['a.ts'], testFiles: ['a.test.ts'] }).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(MutationUnavailableError);
-      expect((err as MutationUnavailableError).reason).toBe('typescript-7');
-      expect(existsSync(path.join(dir, 'ran.txt'))).toBe(false);
-      expect(readdirSync(dir).sort()).toEqual(['node_modules', 'package.json']);
+      await expect(runStryker(dir, { mutate: ['a.ts'], testFiles: ['a.test.ts'] })).rejects.toThrow(/exit 2/);
+      const cfg = ranConfig(dir);
+      expect(cfg.tsconfigFile).toBe('.lemmata-no-tsconfig.json');
+      expect(existsSync(path.join(dir, '.lemmata-no-tsconfig.json'))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
     }
   });
-  it('TypeScript 5 still runs Stryker', { timeout: 15_000 }, async () => {
+  it('TypeScript 5 runs Stryker with its own tsconfig handling', { timeout: 15_000 }, async () => {
     const dir = stubRepo('lemmata-st-ts5-', marker, '5.9.3');
     try {
       await expect(runStryker(dir, { mutate: ['a.ts'], testFiles: ['a.test.ts'] })).rejects.toThrow(/exit 2/);
-      expect(existsSync(path.join(dir, 'ran.txt'))).toBe(true);
+      expect(ranConfig(dir).tsconfigFile).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
     }
@@ -620,6 +624,41 @@ describe('killTree', () => {
   });
 });
 
+describe('removeStaleStrykerFiles', () => {
+  it("removes a dead run's sandbox and configs, keeps a live run's and anything else", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-st-stale-'));
+    try {
+      const dead = 'lemmata-stryker-4001-AbC123';
+      const live = 'lemmata-stryker-4002-XyZ789';
+      for (const s of [dead, live]) {
+        mkdirSync(path.join(dir, `.stryker-tmp-lemmata-${s}`, 'sandbox-1'), { recursive: true });
+        writeFileSync(path.join(dir, `.lemmata-vitest-${s}.config.mjs`), '');
+        writeFileSync(path.join(dir, `.lemmata-stryker-${s}.conf.json`), '{}');
+      }
+      writeFileSync(path.join(dir, '.lemmata-vitest-lemmata-run-Q1w2e3.config.mjs'), ''); // a test run's wrapper: not ours
+      writeFileSync(path.join(dir, 'keep.ts'), '');
+      const removed = removeStaleStrykerFiles(dir, (pid) => pid === 4002);
+      expect(removed.sort()).toEqual([`.lemmata-stryker-${dead}.conf.json`, `.lemmata-vitest-${dead}.config.mjs`, `.stryker-tmp-lemmata-${dead}`]);
+      expect(readdirSync(dir).sort()).toEqual(
+        [`.lemmata-stryker-${live}.conf.json`, `.lemmata-vitest-${live}.config.mjs`, '.lemmata-vitest-lemmata-run-Q1w2e3.config.mjs', `.stryker-tmp-lemmata-${live}`, 'keep.ts'].sort(),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a run's temp names carry this process's pid, so a later run can tell them from a live run's", async () => {
+    const marker = "require('node:fs').writeFileSync('ran.txt', process.argv[3]); process.exit(2);\n";
+    const dir = stubRepo('lemmata-st-pid-', marker);
+    try {
+      await expect(runStryker(dir, { mutate: ['a.ts'], testFiles: ['a.test.ts'] })).rejects.toThrow(/exit 2/);
+      expect(readFileSync(path.join(dir, 'ran.txt'), 'utf8')).toMatch(new RegExp(`^\\.lemmata-stryker-lemmata-stryker-${process.pid}-[^.]+\\.conf\\.json$`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
+    }
+  });
+});
+
 describe('forwardSignals', () => {
   const fakeProc = () => Object.assign(new EventEmitter(), { pid: 99, kill: vi.fn(), platform: 'linux' as NodeJS.Platform });
   for (const sig of ['SIGINT', 'SIGTERM'] as const) {
@@ -637,6 +676,21 @@ describe('forwardSignals', () => {
       expect(proc.kill).toHaveBeenCalledWith(99, sig);
     });
   }
+  it('POSIX: removes the run\'s leftovers after killing the tree and before re-raising, even when the kill throws', () => {
+    const proc = fakeProc();
+    const order: string[] = [];
+    forwardSignals(fakeChild() as never, {
+      proc: proc as never,
+      killTree: () => {
+        order.push('kill');
+        throw new Error('kill failed');
+      },
+      cleanup: () => order.push('cleanup'),
+    });
+    proc.kill.mockImplementation(() => order.push('raise'));
+    expect(() => proc.emit('SIGINT', 'SIGINT')).toThrow('kill failed');
+    expect(order).toEqual(['kill', 'cleanup', 'raise']);
+  });
   it('dispose removes the handlers without killing anything', () => {
     const proc = fakeProc();
     const killTreeFn = vi.fn();

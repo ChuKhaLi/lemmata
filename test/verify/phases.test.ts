@@ -40,13 +40,13 @@ describe('mutationPhase', () => {
     const scores = await mutationPhase(
       root,
       adapter(async () => {
-        throw new MutationUnavailableError('typescript-7', 'TypeScript 7 is not supported by Stryker');
+        throw new MutationUnavailableError('web-suite', 'no mutation runner for ng test');
       }),
       run,
       [status],
       config,
     );
-    expect(scores?.get('R-money-001')).toEqual({ covered: 0, killed: 0, score: 0, unavailable: 'typescript-7' });
+    expect(scores?.get('R-money-001')).toEqual({ covered: 0, killed: 0, score: 0, unavailable: 'web-suite' });
   });
   it('a failed Stryker run (non-zero exit) costs only that rule: stryker-failed, the next rule still runs', async () => {
     let calls = 0;
@@ -357,21 +357,21 @@ describe('mutationPhase', () => {
       expect(scores?.get('R-1')).toEqual({ covered: 0, killed: 0, score: 0, unavailable: 'timeout' });
       expect(scores?.get('R-2')).toEqual({ covered: 1, killed: 1, score: 1, targets: 1, survivors: [] });
     });
-    it('a repo-wide reason (typescript-7) on the first run skips the rest without calling runMutation', async () => {
+    it('a repo-wide reason (web-suite) on the first run skips the rest without calling runMutation', async () => {
       let calls = 0;
       const scores = await mutationPhase(
         tmp,
         adapter(async () => {
           calls++;
-          throw new MutationUnavailableError('typescript-7', 'no');
+          throw new MutationUnavailableError('web-suite', 'no');
         }),
         runOf('R-1', 'R-2'),
         [st('R-1'), st('R-2')],
         config,
       );
       expect(calls).toBe(1);
-      expect(scores?.get('R-1')?.unavailable).toBe('typescript-7');
-      expect(scores?.get('R-2')?.unavailable).toBe('typescript-7');
+      expect(scores?.get('R-1')?.unavailable).toBe('web-suite');
+      expect(scores?.get('R-2')?.unavailable).toBe('web-suite');
     });
     it('mutationTotalMinutes: once the cap is reached, later rules are budget and not started', async () => {
       let t = 0;

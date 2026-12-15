@@ -165,7 +165,7 @@ export async function mutationPhase(
   }
   if (live.length === 0) return scores;
   // One Stryker run per rule: its own targets, its own tests, its own time limit. A `timeout` only costs that rule;
-  // any other unavailable reason (typescript-7, web-suite, ...) is about the repo, so the remaining rules take it too.
+  // any other unavailable reason (web-suite, ...) is about the repo, so the remaining rules take it too.
   const started = now();
   const capMs = config.verify.mutationTotalMinutes === null ? null : config.verify.mutationTotalMinutes * 60_000;
   let repoWide: string | null = null;

@@ -119,7 +119,7 @@ export class StrykerRunError extends AdapterError {
 
 /**
  * Thrown by runMutation when mutation testing cannot run in this repo for a known reason (e.g.
- * `typescript-7`: Stryker needs a TypeScript API that TS 7 removed). Candidates get
+ * `web-suite`: an Angular suite has no mutation runner). Candidates get
  * `mutation-unavailable:<reason>` and stay below L3 instead of failing the whole run.
  */
 export class MutationUnavailableError extends AdapterError {

@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AdapterError, MutationUnavailableError, StrykerRunError, type FirstRun, type Mutant } from './types.js';
@@ -70,8 +70,8 @@ export const STRYKER_KILL_GRACE_MS = 3000;
 export const TASKKILL_TIMEOUT_MS = 10_000;
 
 /**
- * Major version of the `typescript` the repo resolves, or undefined when it has none. Stryker 9.6.1
- * calls `ts.parseConfigFileTextToJson`, which TypeScript 7 removed, so it exits 2 on such repos.
+ * Major version of the `typescript` the repo resolves, or undefined when it has none. From 7 on, runStryker skips
+ * Stryker's tsconfig rewrite (it calls `ts.parseConfigFileTextToJson`, which TypeScript 7 removed).
  */
 export function typescriptMajor(root: string): number | undefined {
   try {
@@ -101,6 +101,9 @@ export function strykerPoolOption(root: string): { pool?: 'forks' } {
     return {};
   }
 }
+
+/** A tsconfig name no repo has: Stryker finds no such file and leaves the repo's tsconfig alone (TypeScript 7). */
+const NO_TSCONFIG = '.lemmata-no-tsconfig.json';
 
 // Anchored on Stryker's logger names, so a test printing the same words does not count.
 const DRY_RUN = /\bDryRunExecutor\b.*?Initial test run succeeded\. Ran (\d+) tests? in [^(]*\(net ([\d.]+) ms, overhead ([\d.]+) ms\)/;
@@ -224,7 +227,7 @@ const FORWARDED = ['SIGINT', 'SIGTERM'] as const;
  */
 export function forwardSignals(
   child: ChildProcess,
-  deps: { proc?: SignalProc; killTree?: (c: ChildProcess) => void } = {},
+  deps: { proc?: SignalProc; killTree?: (c: ChildProcess) => void; cleanup?: () => void } = {},
 ): () => void {
   const proc = deps.proc ?? process;
   const kill = deps.killTree ?? ((c: ChildProcess) => killTree(c));
@@ -237,11 +240,51 @@ export function forwardSignals(
     try {
       kill(child);
     } finally {
-      proc.kill(proc.pid, sig);
+      // The run's sandbox and configs: re-raising ends this process before runStryker's own cleanup would run.
+      try {
+        deps.cleanup?.();
+      } finally {
+        proc.kill(proc.pid, sig);
+      }
     }
   };
   for (const sig of FORWARDED) proc.on(sig, handler);
   return dispose;
+}
+
+/** A run's temp names: `lemmata-stryker-<pid>-<random>`, so a later run can tell a dead run's leftovers from a live one's. */
+const RUN_STAMP = /lemmata-stryker-(\d+)-[^.]+/;
+const LEFTOVER = /^(\.stryker-tmp-lemmata-lemmata-stryker-\d+-[^.]+|\.lemmata-vitest-lemmata-stryker-\d+-[^.]+\.config\.mjs|\.lemmata-stryker-lemmata-stryker-\d+-[^.]+\.conf\.json)$/;
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    // EPERM: it exists but belongs to someone else.
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Removes the sandbox and config files that a Stryker run killed too hard to clean up (Ctrl+C on Windows, SIGKILL,
+ * power loss) left in the repo root; a live run's files are kept. Returns the names it removed.
+ */
+export function removeStaleStrykerFiles(root: string, alive: (pid: number) => boolean = isAlive): string[] {
+  const removed: string[] = [];
+  let names: string[];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return removed;
+  }
+  for (const name of names) {
+    if (!LEFTOVER.test(name)) continue;
+    const pid = Number(RUN_STAMP.exec(name)![1]);
+    if (pid === process.pid || alive(pid)) continue;
+    if (removeAll([path.join(root, name)]).length === 0) removed.push(name);
+  }
+  return removed;
 }
 
 type Remove = (p: string, opts: { recursive: true; force: true; maxRetries: number; retryDelay: number }) => void;
@@ -339,14 +382,13 @@ export async function runStryker(
 ): Promise<Mutant[]> {
   if (opts.mutate.length === 0 || opts.testFiles.length === 0) return [];
   const entry = resolveStryker(root);
+  // Stryker (9.6, 10.1) rewrites the repo's tsconfig into its sandbox with ts.parseConfigFileTextToJson, which TS 7
+  // removed. A tsconfigFile that does not exist makes it skip that rewrite; vitest does not need the rewritten file.
   const tsMajor = typescriptMajor(root);
-  if (tsMajor !== undefined && tsMajor >= 7) {
-    throw new MutationUnavailableError(
-      'typescript-7',
-      `Stryker cannot run on TypeScript ${tsMajor} (it needs ts.parseConfigFileTextToJson, removed in TS 7)`,
-    );
-  }
-  const tmp = mkdtempSync(path.join(tmpdir(), 'lemmata-stryker-'));
+  const skipTsconfigRewrite = tsMajor !== undefined && tsMajor >= 7 ? { tsconfigFile: NO_TSCONFIG } : {};
+  // Leftovers of earlier runs that were killed too hard to clean up; a live run's are kept.
+  removeStaleStrykerFiles(root);
+  const tmp = mkdtempSync(path.join(tmpdir(), `lemmata-stryker-${process.pid}-`));
   const stamp = path.basename(tmp);
   const tempDirName = `.stryker-tmp-lemmata-${stamp}`;
   const reportFile = path.join(tmp, 'report.json');
@@ -384,6 +426,7 @@ export async function runStryker(
         // our overall limit below is the one that applies.
         dryRunTimeoutMinutes: Math.max(1, Math.ceil(limit / 60_000)),
         jsonReporter: { fileName: reportFile },
+        ...skipTsconfigRewrite,
       }),
     );
     const env: NodeJS.ProcessEnv = snapshotSafeEnv({ ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' });
@@ -396,7 +439,7 @@ export async function runStryker(
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       // Removed in settle, which every outcome (close, spawn error, timeout) goes through.
-      const unforward = forwardSignals(child);
+      const unforward = forwardSignals(child, { cleanup: () => void removeAll([path.join(root, tempDirName), vitestCfg, strykerCfg, tmp]) });
       let buf = '';
       const grace = opts.killGraceMs ?? STRYKER_KILL_GRACE_MS;
       let timedOut = false;

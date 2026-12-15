@@ -384,11 +384,11 @@ describe('gradeRules', () => {
       expect(s.achieved).toBe('L2');
       expect(s.reasons).toContain('mutation-no-covered-mutants');
     });
-    it('mutation unavailable (typescript-7) -> L2, not green, mutation-unavailable:typescript-7 only', () => {
-      const unavailable = new Map([['R-a-001', { covered: 0, killed: 0, score: 0, unavailable: 'typescript-7' }]]);
+    it('mutation unavailable (web-suite) -> L2, not green, mutation-unavailable:web-suite only', () => {
+      const unavailable = new Map([['R-a-001', { covered: 0, killed: 0, score: 0, unavailable: 'web-suite' }]]);
       const [s] = grade([money()], { ...base, properties: props(100, 0) }, { mutation: unavailable });
       expect(s).toMatchObject({ achieved: 'L2', color: 'red' });
-      expect(s.reasons.filter((r) => r.startsWith('mutation'))).toEqual(['mutation-unavailable:typescript-7']);
+      expect(s.reasons.filter((r) => r.startsWith('mutation'))).toEqual(['mutation-unavailable:web-suite']);
       const normalL3 = rule({ target_level: 'L3' });
       const [n] = grade([normalL3], { ...base, properties: props(100, 0) }, { mutation: unavailable });
       expect(n).toMatchObject({ achieved: 'L2', color: 'yellow' });
