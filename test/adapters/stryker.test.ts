@@ -6,6 +6,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   forwardSignals,
   killTree,
+  parseFirstRun,
+  watchFirstRun,
+  type FirstRun,
   parseStrykerReport,
   removeAll,
   removeAllPatiently,
@@ -45,6 +48,25 @@ describe('runStryker', () => {
     }
   });
 
+  it('reports the first run once, with its test and setup time and the mutant count', { timeout: 300_000 }, async () => {
+    const dir = l3Copy();
+    try {
+      const seen: FirstRun[] = [];
+      await runStryker(dir, {
+        mutate: ['src/refund.ts'],
+        testFiles: ['tests/lemmata/money/R-money-001.test.ts'],
+        onFirstRun: (r) => seen.push(r),
+      });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.tests).toBeGreaterThanOrEqual(1);
+      expect(seen[0]!.netMs).toBeGreaterThanOrEqual(0);
+      expect(seen[0]!.overheadMs).toBeGreaterThanOrEqual(0);
+      expect(seen[0]!.mutants).toBeGreaterThanOrEqual(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('missing Stryker -> AdapterError naming the package', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-st-'));
     try {
@@ -56,6 +78,55 @@ describe('runStryker', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('parseFirstRun', () => {
+  const dry =
+    '07:09:20 (25556) INFO DryRunExecutor Initial test run succeeded. Ran 21 tests in 16 seconds (net 8098.725100000003 ms, overhead 8816.274899999997 ms).';
+  const inst = '07:09:04 (25556) INFO Instrumenter Instrumented 1 source file(s) with 56 mutant(s)';
+
+  it('reads tests, net and overhead from the dry-run line and the mutant count from the instrument line', () => {
+    const r = parseFirstRun(`${inst}\n07:09:05 (25556) INFO DryRunExecutor Starting initial test run.\n${dry}\n`);
+    expect(r).not.toBeNull();
+    expect(r!.mutants).toBe(56);
+    expect(r!.tests).toBe(21);
+    expect(r!.netMs).toBeCloseTo(8098.7251, 3);
+    expect(r!.overheadMs).toBeCloseTo(8816.2749, 3);
+  });
+
+  it('reads lines that carry ANSI colour codes', () => {
+    const r = parseFirstRun(`\u001b[32m${inst}\u001b[39m\n\u001b[32m07:09:20 (25556) INFO DryRunExecutor\u001b[39m ${dry.slice(dry.indexOf('Initial'))}`);
+    expect(r).toMatchObject({ mutants: 56, tests: 21 });
+  });
+
+  it('mutants is null without an instrument line', () => {
+    expect(parseFirstRun(dry)!.mutants).toBeNull();
+  });
+
+  it('null until the dry-run line is there', () => {
+    expect(parseFirstRun(`${inst}\n07:09:05 (25556) INFO DryRunExecutor Starting initial test run.`)).toBeNull();
+    expect(parseFirstRun(dry.slice(0, 120))).toBeNull();
+  });
+
+  it('a run with no time takes 0 and 0', () => {
+    const r = parseFirstRun('Initial test run succeeded. Ran 0 tests in 0 seconds (net 0 ms, overhead 0 ms).');
+    expect(r).toMatchObject({ tests: 0, netMs: 0, overheadMs: 0 });
+  });
+
+  it('watchFirstRun: a line split across chunks is reported once, later repeats are ignored', () => {
+    const seen: FirstRun[] = [];
+    const feed = watchFirstRun((r) => seen.push(r));
+    feed(`${inst}\n${dry.slice(0, 70)}`);
+    expect(seen).toHaveLength(0);
+    feed(`${dry.slice(70)}\n`);
+    feed(`${dry}\n`);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ mutants: 56, tests: 21 });
+  });
+
+  it('sums the mutants of several instrument lines', () => {
+    expect(parseFirstRun(`${inst}\nInstrumented 2 source file(s) with 4 mutant(s)\n${dry}`)!.mutants).toBe(60);
   });
 });
 

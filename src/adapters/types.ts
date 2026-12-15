@@ -23,6 +23,12 @@ export type TestOutcome = {
 
 export type TypeErrorEntry = { file: string; line: number; message: string };
 
+/**
+ * Stryker's first (dry) run: its tests' own time (net) and the rest (overhead: starting the runner, loading test files,
+ * their imports, beforeAll and fixtures). Every mutant pays that setup again for each test file that covers it.
+ */
+export type FirstRun = { mutants: number | null; tests: number; netMs: number; overheadMs: number };
+
 export type Mutant = {
   file: string;
   line: number;
@@ -77,7 +83,17 @@ export interface LanguageAdapter {
    */
   runMutation(
     root: string,
-    opts: { mutate: string[]; testFiles: string[]; vitestConfig?: string | null; timeoutMs?: number; concurrency?: number; timeoutFactor?: number; ignore?: string[] },
+    opts: {
+      mutate: string[];
+      testFiles: string[];
+      vitestConfig?: string | null;
+      timeoutMs?: number;
+      concurrency?: number;
+      timeoutFactor?: number;
+      ignore?: string[];
+      /** Called once with Stryker's first-run split (test time vs setup), as soon as it is known. */
+      onFirstRun?: (r: FirstRun) => void;
+    },
   ): Promise<Mutant[]>;
   typecheck(root: string, files: string[], opts?: { overlayRoot?: string; tsconfig?: string | null }): Promise<TypeErrorEntry[]>;
 }

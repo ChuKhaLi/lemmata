@@ -3,7 +3,9 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { AdapterError, MutationUnavailableError, StrykerRunError, type Mutant } from './types.js';
+import { AdapterError, MutationUnavailableError, StrykerRunError, type FirstRun, type Mutant } from './types.js';
+
+export type { FirstRun } from './types.js';
 import { snapshotSafeEnv, wrapperConfig } from './vitest.js';
 
 const HINT = 'pnpm add -D @stryker-mutator/core @stryker-mutator/vitest-runner';
@@ -98,6 +100,36 @@ export function strykerPoolOption(root: string): { pool?: 'forks' } {
   } catch {
     return {};
   }
+}
+
+const DRY_RUN = /Initial test run succeeded\. Ran (\d+) tests? in [^(]*\(net ([\d.]+) ms, overhead ([\d.]+) ms\)/;
+const INSTRUMENTED = /Instrumented \d+ source file\(s\) with (\d+) mutant\(s\)/g;
+
+/** The first run from Stryker's log so far; null until its dry-run line is complete. */
+export function parseFirstRun(text: string): FirstRun | null {
+  const m = DRY_RUN.exec(text);
+  if (!m) return null;
+  const counts = [...text.matchAll(INSTRUMENTED)].map((x) => Number(x[1]));
+  return {
+    mutants: counts.length === 0 ? null : counts.reduce((a, b) => a + b, 0),
+    tests: Number(m[1]),
+    netMs: Number(m[2]),
+    overheadMs: Number(m[3]),
+  };
+}
+
+/** A sink for Stryker's output chunks that calls `onFirstRun` once, as soon as the dry-run line is complete. */
+export function watchFirstRun(onFirstRun: (r: FirstRun) => void): (chunk: string) => void {
+  let text = '';
+  let done = false;
+  return (chunk) => {
+    if (done) return;
+    text += chunk;
+    const r = parseFirstRun(text);
+    if (r === null) return;
+    done = true;
+    onFirstRun(r);
+  };
 }
 
 /** The Stryker options that do not depend on the run (no paths, no temp names): they decide what a score means. */
@@ -269,6 +301,8 @@ export async function runStryker(
     concurrency?: number;
     timeoutFactor?: number;
     ignore?: string[];
+    /** Called once, as soon as Stryker's first (dry) run has finished. */
+    onFirstRun?: (r: FirstRun) => void;
   },
 ): Promise<Mutant[]> {
   if (opts.mutate.length === 0 || opts.testFiles.length === 0) return [];
@@ -353,8 +387,14 @@ export async function runStryker(
         // Settle on exit/close, or after the grace period if neither ever fires.
         graceTimer = setTimeout(() => settle(() => reject(timeoutError())), grace);
       }, limit);
-      child.stdout.on('data', (d) => (buf += String(d)));
-      child.stderr.on('data', (d) => (buf += String(d)));
+      const firstRun = opts.onFirstRun ? watchFirstRun(opts.onFirstRun) : null;
+      const take = (d: unknown): void => {
+        const s = String(d);
+        buf += s;
+        firstRun?.(s);
+      };
+      child.stdout.on('data', take);
+      child.stderr.on('data', take);
       child.on('error', (e) => settle(() => reject(new AdapterError(`failed to start stryker: ${e.message}`))));
       child.on('exit', () => {
         if (timedOut) settle(() => reject(timeoutError()));
