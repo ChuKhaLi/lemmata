@@ -149,6 +149,12 @@ describe('parseFirstRun', () => {
     expect(seen[0]).toMatchObject({ mutants: 56, tests: 21 });
   });
 
+  it('watchFirstRun: CRLF line ends (Windows) still parse', () => {
+    const seen: FirstRun[] = [];
+    watchFirstRun((r) => seen.push(r)).stream()(`${inst}\r\n${dry}\r\n`);
+    expect(seen[0]).toMatchObject({ mutants: 56, tests: 21, netMs: expect.closeTo(8098.7251, 3) });
+  });
+
   it('watchFirstRun: finds the line after many unrelated lines', () => {
     const seen: FirstRun[] = [];
     const feed = watchFirstRun((r) => seen.push(r)).stream();

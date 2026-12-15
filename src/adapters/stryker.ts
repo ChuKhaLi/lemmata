@@ -134,7 +134,8 @@ export function parseFirstRun(text: string): FirstRun | null {
 /**
  * Watches Stryker's output and calls `onFirstRun` once, as soon as the dry-run line is complete. Each output stream
  * gets its own `stream()` sink (its own partial line), so stderr written between two halves of a stdout line does not
- * hide it. Only the current partial line is kept, and nothing once the line was seen.
+ * hide it. Only the current partial line is kept, and nothing once the line was seen. A line is read once its newline
+ * arrives; Stryker always logs more after the dry run, so a last line without one is not flushed.
  */
 export function watchFirstRun(onFirstRun: (r: FirstRun) => void): { stream: () => (chunk: string) => void } {
   const reader = firstRunReader();
