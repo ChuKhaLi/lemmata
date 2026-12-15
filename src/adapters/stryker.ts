@@ -128,7 +128,11 @@ export function watchFirstRun(onFirstRun: (r: FirstRun) => void): (chunk: string
     const r = parseFirstRun(text);
     if (r === null) return;
     done = true;
-    onFirstRun(r);
+    try {
+      onFirstRun(r);
+    } catch {
+      // Report only: a failing progress sink must never break (or orphan) the Stryker run it reports on.
+    }
   };
 }
 

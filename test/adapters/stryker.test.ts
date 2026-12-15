@@ -125,6 +125,13 @@ describe('parseFirstRun', () => {
     expect(seen[0]).toMatchObject({ mutants: 56, tests: 21 });
   });
 
+  it('watchFirstRun: a throwing callback never breaks the run (report only)', () => {
+    const feed = watchFirstRun(() => {
+      throw new Error('broken progress sink');
+    });
+    expect(() => feed(`${dry}\n`)).not.toThrow();
+  });
+
   it('sums the mutants of several instrument lines', () => {
     expect(parseFirstRun(`${inst}\nInstrumented 2 source file(s) with 4 mutant(s)\n${dry}`)!.mutants).toBe(60);
   });
