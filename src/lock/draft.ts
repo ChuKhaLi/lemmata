@@ -317,7 +317,8 @@ export async function lockDraft(root: string, deps: LockDeps, opts: { spec?: str
       if (!pending) {
         await saveSupersedesDraft(root, spec.specId, sup.proposals);
         // this run's check is in the review above; an earlier `lock --check-superseded` review is stale now
-        await rm(supersedesReviewPath(root, spec.specId), { force: true });
+        // (unless the check did not run: then the earlier review is all there is)
+        if (sup.notRun === undefined) await rm(supersedesReviewPath(root, spec.specId), { force: true });
       }
       const replaced = sup.proposals.length > 0 ? `, ${sup.proposals.length} replaced rules proposed` : '';
       lines.push(

@@ -129,6 +129,7 @@ describe('detectSuperseded', () => {
     expect(system).toMatch(/is not a partial change/);
     expect(system).toMatch(/exact user-visible text or a file path that the rename changes/);
     expect(system).toContain('run specproof verify --cache first');
+    expect(system).toContain('answer "partial" (or "full" when the old rule is only about that name or text)');
   });
 
   it('sends every candidate rule: a rule whose marker dangles is active and may be proposed again', async () => {

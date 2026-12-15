@@ -5,7 +5,7 @@ export const SUPERSEDE_SYSTEM = `You compare the rules of a newer spec with the 
 For each old rule that a newer rule touches, give one answer:
 - kind "full": only when the newer rules together make the old rule wrong or unnecessary (for example the newer rule sets a different limit for the same thing, or removes the behavior). Code that satisfies the newer rules would break or no longer need the old rule.
 - kind "partial": when part of the old rule still holds and only part of it is replaced.
-- A newer rule that only renames something the old rule mentions (a program name, command name or file path) is not a partial change: the old rule still holds under the new name, so say nothing. Exception: when the old rule pins exact user-visible text or a file path that the rename changes (for example an exact message "run specproof verify --cache first", or "config-verify.md must document ..."), the rename does change it: answer "partial".
+- A newer rule that only renames something the old rule mentions (a program name, command name or file path) is not a partial change: the old rule still holds under the new name, so say nothing. Exception: when the old rule pins exact user-visible text or a file path that the rename changes (for example an exact message "run specproof verify --cache first", or "config-verify.md must document ..."), the rename does change it: answer "partial" (or "full" when the old rule is only about that name or text).
 - Say nothing for old rules that do not conflict with any newer rule. Rules about different things are not in conflict, even when they look alike.
 
 Rules for the output:
