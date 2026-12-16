@@ -1,0 +1,74 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { caseDraftPath, casesHash, casesPath, canonicalJson, loadCases } from '../../src/conformance/store.js';
+import type { CaseFile } from '../../src/conformance/schema.js';
+
+let root: string;
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'lemmata-cases-'));
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function put(path: string, text: string) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, text);
+}
+
+const file: CaseFile = {
+  protocol: 1,
+  rule: 'R-a-001',
+  outcomes: ['accept', 'reject'],
+  examples: [{ id: 'e1', input: { b: 1, a: [2, { d: 1, c: 2 }] }, expect: 'accept' }],
+};
+
+describe('paths', () => {
+  it('locked and draft case paths', () => {
+    expect(casesPath(root, 'R-a-001')).toBe(join(root, '.lemmata', 'conformance', 'R-a-001.cases.json'));
+    expect(caseDraftPath(root, 'R-a-001')).toBe(join(root, '.lemmata', 'drafts', 'R-a-001.cases.json'));
+  });
+});
+
+describe('loadCases', () => {
+  it('missing file → null', async () => {
+    expect(await loadCases(root, 'R-a-001', 'locked')).toBeNull();
+    expect(await loadCases(root, 'R-a-001', 'draft')).toBeNull();
+  });
+
+  it('reads the locked and the draft file', async () => {
+    await put(casesPath(root, 'R-a-001'), JSON.stringify(file));
+    await put(caseDraftPath(root, 'R-a-001'), JSON.stringify({ ...file, outcomes: ['accept'] }));
+    expect(await loadCases(root, 'R-a-001', 'locked')).toEqual(file);
+    expect((await loadCases(root, 'R-a-001', 'draft'))!.outcomes).toEqual(['accept']);
+  });
+
+  it('bad JSON or schema throws naming the file', async () => {
+    await put(casesPath(root, 'R-a-001'), '{ nope');
+    await expect(loadCases(root, 'R-a-001', 'locked')).rejects.toThrow(/R-a-001\.cases\.json/);
+    await put(casesPath(root, 'R-a-001'), JSON.stringify({ ...file, protocol: 9 }));
+    await expect(loadCases(root, 'R-a-001', 'locked')).rejects.toThrow(/R-a-001\.cases\.json.*protocol/);
+  });
+
+  it('a file whose rule differs from its name is refused', async () => {
+    await put(casesPath(root, 'R-a-001'), JSON.stringify({ ...file, rule: 'R-b-001' }));
+    await expect(loadCases(root, 'R-a-001', 'locked')).rejects.toThrow(/R-b-001/);
+  });
+});
+
+describe('canonicalJson and casesHash', () => {
+  it('sorts keys at every depth and keeps array order', () => {
+    expect(canonicalJson({ b: 1, a: [2, { d: 1, c: 2 }] })).toBe('{"a":[2,{"c":2,"d":1}],"b":1}');
+  });
+
+  it('hash is equal for two key orders of the same content, and differs for other content', () => {
+    const reordered = JSON.parse(
+      '{"examples":[{"expect":"accept","input":{"a":[2,{"c":2,"d":1}],"b":1},"id":"e1"}],"outcomes":["accept","reject"],"rule":"R-a-001","protocol":1}',
+    ) as CaseFile;
+    expect(casesHash(reordered)).toBe(casesHash(file));
+    expect(casesHash(file)).toMatch(/^[0-9a-f]{64}$/);
+    expect(casesHash({ ...file, outcomes: ['reject', 'accept'] })).not.toBe(casesHash(file));
+  });
+});

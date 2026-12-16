@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { readTestTarget, runnerConfigSearches, watchedFiles } from './adapters/angularWorkspace.js';
 import { CONFIG_FILES } from './adapters/vitestConfigFiles.js';
 import { DEFAULT_PERMISSIONS, type EvidencePermissions } from './adapters/permissions.js';
-import { CRITICALITIES, type Criticality } from './rules/schema.js';
+import { SITE_ID_PATTERN } from './conformance/schema.js';
+import { CRITICALITIES, RULE_ID_PATTERN, type Criticality } from './rules/schema.js';
 
 export type Price = { input: number; output: number; cacheWrite?: number; cacheRead?: number };
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -36,6 +37,16 @@ export type VitestSuiteConfig = {
 
 export type SuiteConfig = AngularSuiteConfig | VitestSuiteConfig;
 
+/**
+ * An implementation site of a rule: exactly one of `run` (a command lemmata runs in `cwd`; `{cases}` and `{out}` are
+ * replaced by the case file and result file paths) or `report` (a path or glob where the site's CI places its result).
+ * outcomeMap coarsens the expected outcome for this site; a key ending in `*` matches by prefix.
+ */
+export type Site = { label: string; run?: string; cwd?: string; report?: string; outcomeMap?: Record<string, string> };
+
+/** sites: by site id. rules: rule id -> ids of the sites that implement it. */
+export type ConformanceConfig = { maxReportAgeDays: number; timeoutSeconds: number; sites: Record<string, Site>; rules: Record<string, string[]> };
+
 export type Config = {
   evidenceDir: string;
   protected: string[];
@@ -64,7 +75,11 @@ export type Config = {
   verify: { vitestConfig: string | null; tsconfig: string | null; prepare: string | null; witness: WitnessMode; buildOutputs: string[]; mutationTimeoutMinutes: number; mutationMinMutants: number; mutationTotalMinutes: number | null; mutationConcurrency: number | null; mutationIgnore: string[] };
   /** Extra evidence suites besides the default `main` (top-level evidenceDir + verify). */
   suites: Record<string, SuiteConfig>;
+  /** Absent unless the config has a `conformance` block. */
+  conformance?: ConformanceConfig;
 };
+
+const CONFORMANCE_DEFAULTS = { maxReportAgeDays: 14, timeoutSeconds: 300 };
 
 const DEFAULTS: Config = {
   evidenceDir: 'tests/lemmata',
@@ -292,6 +307,28 @@ const ConfigSchema = z
         ]),
       )
       .optional(),
+    conformance: z
+      .object({
+        maxReportAgeDays: z.number().positive().optional(),
+        timeoutSeconds: z.number().int().positive().optional(),
+        sites: z
+          .record(
+            z.string().regex(SITE_ID_PATTERN, 'site id must match ^[a-z0-9][a-z0-9-]*$'),
+            z
+              .object({
+                label: z.string().min(1),
+                run: z.string().min(1).optional(),
+                cwd: z.string().min(1).optional(),
+                report: z.string().min(1).optional(),
+                outcomeMap: z.record(z.string().min(1), z.string().min(1)).optional(),
+              })
+              .strict(),
+          )
+          .optional(),
+        rules: z.record(z.string().regex(RULE_ID_PATTERN, 'rule id must match ^R-[a-z0-9-]+-\\d{3}$'), z.array(z.string().min(1)).min(1)).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -342,7 +379,10 @@ export async function loadConfig(root: string): Promise<Config> {
   const defined = Object.fromEntries(
     Object.entries(result.data).filter(([, v]) => v !== undefined),
   );
-  const { init, invert, evidence, verify, suites: rawSuites, ...top } = defined as Partial<Pick<Config, 'init' | 'invert' | 'evidence' | 'verify'>> & { suites?: Record<string, RawSuite> } & Record<string, unknown>;
+  const { init, invert, evidence, verify, suites: rawSuites, conformance, ...top } = defined as Partial<Pick<Config, 'init' | 'invert' | 'evidence' | 'verify'>> & {
+    suites?: Record<string, RawSuite>;
+    conformance?: Partial<ConformanceConfig>;
+  } & Record<string, unknown>;
   const base = structuredClone(DEFAULTS);
   const config: Config = {
     ...base,
@@ -357,7 +397,19 @@ export async function loadConfig(root: string): Promise<Config> {
     verify: { ...base.verify, ...stripUndefined(verify) },
     suites: {},
   };
+  if (conformance) {
+    config.conformance = { ...CONFORMANCE_DEFAULTS, sites: {}, rules: {}, ...stripUndefined(conformance) };
+  }
   try {
+    for (const [id, site] of Object.entries(config.conformance?.sites ?? {})) {
+      if ((site.run === undefined) === (site.report === undefined)) throw new Error(`conformance.sites.${id} needs exactly one of run or report`);
+      if (site.cwd !== undefined && site.run === undefined) throw new Error(`conformance.sites.${id}.cwd only applies to a run site`);
+    }
+    for (const [rule, ids] of Object.entries(config.conformance?.rules ?? {})) {
+      for (const id of ids) {
+        if (!config.conformance!.sites[id]) throw new Error(`conformance.rules.${rule} names site "${id}", which is not in conformance.sites`);
+      }
+    }
     config.evidenceDir = normalizeEvidenceDir(config.evidenceDir);
     if (config.evidence.wiring) config.evidence.wiring = config.evidence.wiring.map((p) => normalizeWiringPath(p));
     config.evidence.guides = config.evidence.guides.map((p) => normalizeWiringPath(p, 'evidence.guides'));

@@ -1,0 +1,96 @@
+import { z } from 'zod';
+import { RULE_ID_PATTERN } from '../rules/schema.js';
+
+/** Site ids go into result file names and reasons (`conformance-wrong:<site>:<case>`). */
+export const SITE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+/** `accept`, `reject`, `reject:<code>` or `value`; the case file declares which of these its rule uses. */
+export const OUTCOME_PATTERN = /^(accept|reject|value|reject:[A-Za-z0-9_][A-Za-z0-9._-]*)$/;
+
+export type Gen =
+  | { type: 'string'; minLength?: number; maxLength?: number; chars?: 'alnum' | 'ascii' | 'unicode' | 'email'; edge?: string[] }
+  | { type: 'integer'; min: number; max: number; edge?: number[] }
+  | { type: 'number'; min: number; max: number; edge?: number[] }
+  | { type: 'boolean' }
+  | { type: 'enum'; values: unknown[] }
+  | { type: 'object'; fields: Record<string, Gen> }
+  | { type: 'array'; items: Gen; minItems?: number; maxItems?: number }
+  | { type: 'const'; value: unknown };
+
+const count = z.number().int().min(0);
+
+export const GenSchema: z.ZodType<Gen> = z.lazy(() =>
+  z.discriminatedUnion('type', [
+    z
+      .object({
+        type: z.literal('string'),
+        minLength: count.optional(),
+        maxLength: count.optional(),
+        chars: z.enum(['alnum', 'ascii', 'unicode', 'email']).optional(),
+        edge: z.array(z.string()).optional(),
+      })
+      .strict(),
+    z.object({ type: z.literal('integer'), min: z.number().int(), max: z.number().int(), edge: z.array(z.number().int()).optional() }).strict(),
+    z.object({ type: z.literal('number'), min: z.number(), max: z.number(), edge: z.array(z.number()).optional() }).strict(),
+    z.object({ type: z.literal('boolean') }).strict(),
+    z.object({ type: z.literal('enum'), values: z.array(z.unknown()).min(1) }).strict(),
+    z.object({ type: z.literal('object'), fields: z.record(GenSchema) }).strict(),
+    z.object({ type: z.literal('array'), items: GenSchema, minItems: count.optional(), maxItems: count.optional() }).strict(),
+    z.object({ type: z.literal('const'), value: z.unknown() }).strict(),
+  ]).superRefine((g, ctx) => {
+    // z.unknown() also accepts a missing key; a const must say its value, even if that is null.
+    if (g.type === 'const' && !('value' in g)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['value'], message: 'const generator needs a value' });
+  }),
+) as z.ZodType<Gen>;
+
+const siteId = z.string().regex(SITE_ID_PATTERN, 'site id must match ^[a-z0-9][a-z0-9-]*$');
+const caseId = z.string().min(1);
+
+const ExampleSchema = z
+  .object({
+    id: caseId,
+    input: z.unknown(),
+    expect: z.union([z.string(), z.object({ value: z.unknown(), tolerance: z.number().nonnegative().optional() }).strict()]),
+    sites: z.array(siteId).min(1).optional(),
+    notApplicable: z.record(siteId, z.string().min(1)).optional(),
+  })
+  .strict();
+
+const ProbeInputSchema = z.object({ id: caseId, input: z.unknown(), sites: z.array(siteId).min(1).optional() }).strict();
+
+export const CaseFileSchema = z
+  .object({
+    protocol: z.literal(1),
+    rule: z.string().regex(RULE_ID_PATTERN, 'rule must be a rule id'),
+    outcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'outcome must be accept, reject, reject:<code> or value')).min(1),
+    examples: z.array(ExampleSchema),
+    probes: z.object({ seed: z.number().int(), count: count, generators: z.record(GenSchema) }).strict().optional(),
+    probeInputs: z.array(ProbeInputSchema).optional(),
+  })
+  .strict()
+  .superRefine((f, ctx) => {
+    const seen = new Set<string>();
+    const ids: [string, (string | number)[]][] = [
+      ...f.examples.map((e, i): [string, (string | number)[]] => [e.id, ['examples', i, 'id']]),
+      ...(f.probeInputs ?? []).map((p, i): [string, (string | number)[]] => [p.id, ['probeInputs', i, 'id']]),
+    ];
+    // z.unknown() also accepts a missing key; every case must carry its input, even if that is null.
+    f.examples.forEach((e, i) => {
+      if (!('input' in e)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'input'], message: `case "${e.id}" has no input` });
+    });
+    (f.probeInputs ?? []).forEach((p, i) => {
+      if (!('input' in p)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['probeInputs', i, 'input'], message: `case "${p.id}" has no input` });
+    });
+    for (const [id, path] of ids) {
+      if (seen.has(id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path, message: `duplicate case id "${id}"` });
+      seen.add(id);
+    }
+    f.examples.forEach((e, i) => {
+      const wanted = typeof e.expect === 'string' ? e.expect : 'value';
+      if (!f.outcomes.includes(wanted)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'expect'], message: `case "${e.id}" expects "${wanted}", which is not in outcomes` });
+      }
+    });
+  });
+
+export type CaseFile = z.infer<typeof CaseFileSchema>;
+export type Example = CaseFile['examples'][number];

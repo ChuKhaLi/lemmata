@@ -57,7 +57,7 @@ export async function listCovered(root: string, config: Config): Promise<string[
   const add = (paths: string[]) => paths.forEach((p) => found.add(p.split(String.fromCharCode(92)).join('/')));
   const base = { cwd: root, onlyFiles: true, ignore: ALWAYS_IGNORE };
   const suiteDirs = Object.values(config.suites ?? {}).map((s) => `${s.evidenceDir}/**`);
-  add(await glob(['.lemmata/rules/**', '.lemmata/contracts/**', '.lemmata/config.yaml', `${config.evidenceDir}/**`, ...suiteDirs], { ...base, dot: true }));
+  add(await glob(['.lemmata/rules/**', '.lemmata/contracts/**', '.lemmata/conformance/**', '.lemmata/config.yaml',`${config.evidenceDir}/**`, ...suiteDirs], { ...base, dot: true }));
   if (config.protected.length > 0) {
     // dot:true for everything except .lemmata internals (config.yaml etc.)
     add(await glob(config.protected, { ...base, dot: true, ignore: [...ALWAYS_IGNORE, '.lemmata/**'] }));

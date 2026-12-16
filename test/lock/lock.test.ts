@@ -4,7 +4,7 @@ import { join, dirname } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Config } from '../../src/config.js';
 import { hashFile } from '../../src/lock/hash.js';
-import { checkLock, computeLock, packageNameFor, readLock, writeLock } from '../../src/lock/lock.js';
+import { checkLock, computeLock, listCovered, packageNameFor, readLock, writeLock } from '../../src/lock/lock.js';
 
 const config: Config = {
   evidenceDir: 'tests/lemmata',
@@ -51,6 +51,14 @@ describe('computeLock', () => {
     ]);
     expect(Object.keys(lock.files).every((k) => !k.includes(String.fromCharCode(92)))).toBe(true);
     expect(lock.version).toBe(1);
+  });
+
+  it('covers locked conformance case files but not case drafts', async () => {
+    await put('.lemmata/conformance/R-a-001.cases.json', '{}\n');
+    await put('.lemmata/drafts/R-a-001.cases.json', '{}\n');
+    const covered = await listCovered(root, config);
+    expect(covered).toContain('.lemmata/conformance/R-a-001.cases.json');
+    expect(covered).not.toContain('.lemmata/drafts/R-a-001.cases.json');
   });
 
   it('always covers config.yaml when present; never lock.json, reports or node_modules', async () => {
