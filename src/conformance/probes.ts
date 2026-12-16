@@ -1,0 +1,132 @@
+import type { Gen } from './schema.js';
+
+type ObjectGen = Extract<Gen, { type: 'object' }>;
+
+const ALNUM = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+// Printable ASCII, space through tilde.
+const ASCII = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
+// Mixed so a probe reaches accents, CJK and astral code points (surrogate pairs).
+const UNICODE = [...ALNUM.slice(0, 12), 'é', 'ü', 'ñ', '中', '日', 'ж', '😀', '𝒳', ' '];
+
+/** mulberry32: small, fast, and identical on every Node version and platform. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const between = (rnd: () => number, lo: number, hi: number): number => (hi <= lo ? lo : lo + Math.floor(rnd() * (hi - lo + 1)));
+
+function randomString(g: Extract<Gen, { type: 'string' }>, rnd: () => number): string {
+  const min = g.minLength ?? 0;
+  const max = Math.max(min, g.maxLength ?? 16);
+  const chars = g.chars ?? 'alnum';
+  const pick = (alphabet: string | string[]) => {
+    const list = typeof alphabet === 'string' ? [...alphabet] : alphabet;
+    return list[Math.floor(rnd() * list.length)]!;
+  };
+  if (chars === 'email') {
+    // One '@' with something on both sides; shorter than 3 is impossible.
+    const len = Math.max(3, between(rnd, min, max));
+    const at = between(rnd, 1, len - 2);
+    let out = '';
+    for (let i = 0; i < len; i++) out += i === at ? '@' : pick(ALNUM);
+    return out;
+  }
+  const alphabet = chars === 'alnum' ? ALNUM : chars === 'ascii' ? ASCII : UNICODE;
+  const len = between(rnd, min, max);
+  let out = '';
+  for (let i = 0; i < len; i++) out += pick(alphabet);
+  return out;
+}
+
+function randomValue(g: Gen, rnd: () => number): unknown {
+  switch (g.type) {
+    case 'string':
+      return randomString(g, rnd);
+    case 'integer':
+      return between(rnd, g.min, g.max);
+    case 'number':
+      return g.min + rnd() * (g.max - g.min);
+    case 'boolean':
+      return rnd() < 0.5;
+    case 'enum':
+      return g.values[Math.floor(rnd() * g.values.length)];
+    case 'const':
+      return g.value;
+    case 'object':
+      return randomObject(g, rnd);
+    case 'array': {
+      const min = g.minItems ?? 0;
+      const len = between(rnd, min, Math.max(min, g.maxItems ?? 4));
+      return Array.from({ length: len }, () => randomValue(g.items, rnd));
+    }
+  }
+}
+
+// Sorted so the stream of random draws does not depend on key order in the config.
+function randomObject(g: ObjectGen, rnd: () => number): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const name of Object.keys(g.fields).sort()) out[name] = randomValue(g.fields[name]!, rnd);
+  return out;
+}
+
+/** What a field takes while another field is being pushed to an edge value. */
+function firstValue(g: Gen): unknown {
+  switch (g.type) {
+    case 'string':
+      if (g.edge && g.edge.length > 0) return g.edge[0];
+      return g.chars === 'email' ? 'a@b.co' : 'a'.repeat(g.minLength ?? 0);
+    case 'integer':
+    case 'number':
+      return g.edge && g.edge.length > 0 ? g.edge[0] : g.min;
+    case 'boolean':
+      return false;
+    case 'enum':
+      return g.values[0];
+    case 'const':
+      return g.value;
+    case 'object':
+      return firstObject(g);
+    case 'array':
+      return [];
+  }
+}
+
+function firstObject(g: ObjectGen): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const name of Object.keys(g.fields).sort()) out[name] = firstValue(g.fields[name]!);
+  return out;
+}
+
+/** Every value this generator takes at an edge, in order; objects vary one field at a time. */
+function edgeValues(g: Gen): unknown[] {
+  switch (g.type) {
+    case 'string':
+    case 'integer':
+    case 'number':
+      return g.edge ?? [];
+    case 'object': {
+      const out: unknown[] = [];
+      for (const name of Object.keys(g.fields).sort()) {
+        for (const edge of edgeValues(g.fields[name]!)) out.push({ ...firstObject(g), [name]: edge });
+      }
+      return out;
+    }
+    default:
+      return [];
+  }
+}
+
+export function expandProbes(p: { seed: number; count: number; generators: Record<string, Gen> }): { id: string; input: unknown }[] {
+  const root: ObjectGen = { type: 'object', fields: p.generators };
+  const inputs = edgeValues(root).slice(0, p.count);
+  const rnd = mulberry32(p.seed);
+  while (inputs.length < p.count) inputs.push(randomObject(root, rnd));
+  return inputs.map((input, i) => ({ id: `p${i + 1}`, input }));
+}
