@@ -85,6 +85,14 @@ export const CaseFileSchema = z
       seen.add(id);
     }
     f.examples.forEach((e, i) => {
+      if (typeof e.expect === 'object' && !('value' in e.expect)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'expect', 'value'], message: `case "${e.id}" expects a value but gives none` });
+      }
+      // A bare 'value' says nothing about which value; the object form carries it.
+      if (e.expect === 'value') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'expect'], message: `case "${e.id}" must give the expected value as { value: ... }` });
+        return;
+      }
       const wanted = typeof e.expect === 'string' ? e.expect : 'value';
       if (!f.outcomes.includes(wanted)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'expect'], message: `case "${e.id}" expects "${wanted}", which is not in outcomes` });

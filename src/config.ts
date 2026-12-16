@@ -406,6 +406,8 @@ export async function loadConfig(root: string): Promise<Config> {
       if (site.cwd !== undefined && site.run === undefined) throw new Error(`conformance.sites.${id}.cwd only applies to a run site`);
     }
     for (const [rule, ids] of Object.entries(config.conformance?.rules ?? {})) {
+      const dup = ids.find((id, i) => ids.indexOf(id) !== i);
+      if (dup !== undefined) throw new Error(`conformance.rules.${rule} names site "${dup}" more than once`);
       for (const id of ids) {
         if (!config.conformance!.sites[id]) throw new Error(`conformance.rules.${rule} names site "${id}", which is not in conformance.sites`);
       }

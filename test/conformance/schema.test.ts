@@ -77,7 +77,12 @@ describe('conformance config', () => {
     await expect(loadConfig(root)).rejects.toThrow(/R-a-001.*android|android.*R-a-001/);
   });
 
-  it('cwd and outcomeMap need run or report respectively: cwd with report is an error', async () => {
+  it('a site repeated in one rule is an error', async () => {
+    await writeCfg(['conformance:', '  sites:', '    web:', '      label: w', '      run: x', '  rules:', '    R-a-001: [web, web]']);
+    await expect(loadConfig(root)).rejects.toThrow(/R-a-001.*"web" more than once/);
+  });
+
+  it('cwd on a report site is an error', async () => {
     await writeCfg(['conformance:', '  sites:', '    ios:', '      label: i', '      report: r.json', '      cwd: x']);
     await expect(loadConfig(root)).rejects.toThrow(/cwd/);
   });
@@ -130,6 +135,21 @@ describe('CaseFileSchema', () => {
   it('an object expect needs value among the outcomes', () => {
     const r = CaseFileSchema.safeParse({ ...ok, outcomes: ['accept'], examples: [{ id: 'e1', input: 1, expect: { value: 2 } }] });
     expect(r.success).toBe(false);
+    expect(CaseFileSchema.safeParse({ ...ok, examples: [{ id: 'e1', input: 1, expect: { value: null } }] }).success).toBe(true);
+  });
+
+  it('an object expect must carry a value key', () => {
+    for (const bad of [{}, { tolerance: 0.1 }]) {
+      const r = CaseFileSchema.safeParse({ ...ok, examples: [{ id: 'e1', input: 1, expect: bad }] });
+      expect(r.success).toBe(false);
+      expect(JSON.stringify(r.error!.issues)).toMatch(/gives none/);
+    }
+  });
+
+  it('a bare string expect "value" is refused even when value is an outcome', () => {
+    const r = CaseFileSchema.safeParse({ ...ok, examples: [{ id: 'e1', input: 1, expect: 'value' }] });
+    expect(r.success).toBe(false);
+    expect(JSON.stringify(r.error!.issues)).toMatch(/\{ value/);
   });
 
   it('protocol must be 1 and unknown keys are refused', () => {
