@@ -44,9 +44,20 @@ function lastLine(s: string): string | undefined {
     .pop();
 }
 
-/** Paths go into a shell command line; quote them so spaces and shell characters survive. */
-function quote(p: string): string {
-  return process.platform === 'win32' ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`;
+/**
+ * The command line names the paths by env var, never literally: cmd.exe expands `%VAR%` even inside double quotes, so
+ * a literal path holding `%PATH%` would be rewritten. Each shell expands the reference once and leaves the value as is.
+ */
+function envRef(name: string): string {
+  return process.platform === 'win32' ? `"%${name}%"` : `"$${name}"`;
+}
+
+function removeDir(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // A leftover temp dir must not replace the site's result with an error.
+  }
 }
 
 type Exit = { code: number | null; signal: NodeJS.Signals | null; timedOut: boolean; stdout: string; stderr: string; spawnError?: Error };
@@ -57,8 +68,7 @@ async function runSite(root: string, siteId: string, run: string, cwdRel: string
   const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-site-'));
   try {
     const out = path.join(dir, `${siteId}.result.json`);
-    // A function replacer: a `$` in a path must not be read as a replacement pattern.
-    const command = run.replace(/\{cases\}/g, () => quote(casesFile)).replace(/\{out\}/g, () => quote(out));
+    const command = run.replace(/\{cases\}/g, envRef('LEMMATA_CASES')).replace(/\{out\}/g, envRef('LEMMATA_OUT'));
     const exit = await spawnHarness(command, cwd, { ...process.env, LEMMATA_CASES: casesFile, LEMMATA_OUT: out }, timeoutMs, dir);
     if (exit.spawnError) return { site: siteId, problem: 'error', detail: oneLine(`could not start: ${exit.spawnError.message}`) };
     if (exit.timedOut) return { site: siteId, problem: 'error', detail: `timed out after ${timeoutMs / 1000} s` };
@@ -77,7 +87,7 @@ async function runSite(root: string, siteId: string, run: string, cwdRel: string
     const result = parseResultFile(text, `from site ${siteId}`);
     return { site: siteId, via: 'ran', file: out, result, mtimeMs };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 }
 
@@ -99,12 +109,14 @@ function spawnHarness(command: string, cwd: string, env: NodeJS.ProcessEnv, time
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const unforward = forwardSignals(child, { cleanup: () => rmSync(tempDir, { recursive: true, force: true }) });
+    const unforward = forwardSignals(child, { cleanup: () => removeDir(tempDir) });
     let stdout = '';
     let stderr = '';
-    const keep = (buf: string, chunk: Buffer) => (buf + chunk.toString('utf8')).slice(-MAX_OUTPUT);
-    child.stdout?.on('data', (c: Buffer) => (stdout = keep(stdout, c)));
-    child.stderr?.on('data', (c: Buffer) => (stderr = keep(stderr, c)));
+    // setEncoding decodes across chunk boundaries, so a split multi-byte character stays whole.
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (c: string) => (stdout = (stdout + c).slice(-MAX_OUTPUT)));
+    child.stderr?.on('data', (c: string) => (stderr = (stderr + c).slice(-MAX_OUTPUT)));
     let timedOut = false;
     let settled = false;
     const settle = (e: Omit<Exit, 'timedOut' | 'stdout' | 'stderr'>) => {
@@ -124,18 +136,25 @@ function spawnHarness(command: string, cwd: string, env: NodeJS.ProcessEnv, time
 }
 
 async function reportedSite(root: string, siteId: string, pattern: string): Promise<SiteResult> {
-  const files = await glob(pattern, { cwd: root, absolute: true, dot: true, onlyFiles: true, expandDirectories: false });
-  if (files.length === 0) return { site: siteId, problem: 'missing', detail: `no file matches ${pattern}` };
+  // Globs take `/` only; a Windows user writing `ci\*.json` means a path, not an escape.
+  const glb = process.platform === 'win32' ? pattern.replace(/\\/g, '/') : pattern;
+  const files = await glob(glb, { cwd: root, absolute: true, dot: true, onlyFiles: true, expandDirectories: false });
   let newest: { file: string; mtimeMs: number } | undefined;
   for (const f of files) {
     const file = path.resolve(f);
-    const mtimeMs = (await stat(file)).mtimeMs;
+    let mtimeMs: number;
+    try {
+      mtimeMs = (await stat(file)).mtimeMs;
+    } catch {
+      continue; // removed since the glob (CI replacing its artifact): not a candidate
+    }
     if (!newest || mtimeMs > newest.mtimeMs || (mtimeMs === newest.mtimeMs && file > newest.file)) newest = { file, mtimeMs };
   }
+  if (!newest) return { site: siteId, problem: 'missing', detail: `no file matches ${pattern}` };
   // Never fall back to an older file: that would show a result the site's CI has since replaced.
   // A root-relative name keeps the one-line detail short enough to show the parse error itself.
-  const rel = path.relative(root, newest!.file);
-  const label = rel.startsWith('..') || path.isAbsolute(rel) ? newest!.file : rel.split(path.sep).join('/');
-  const result = parseResultFile(await readFile(newest!.file, 'utf8'), label);
-  return { site: siteId, via: 'reported', file: newest!.file, result, mtimeMs: newest!.mtimeMs };
+  const rel = path.relative(root, newest.file);
+  const label = rel.startsWith('..') || path.isAbsolute(rel) ? newest.file : rel.split(path.sep).join('/');
+  const result = parseResultFile(await readFile(newest.file, 'utf8'), label);
+  return { site: siteId, via: 'reported', file: newest.file, result, mtimeMs: newest.mtimeMs };
 }

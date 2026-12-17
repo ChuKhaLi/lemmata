@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, mkdir, writeFile, rm, utimes } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { collectSite } from '../../src/conformance/collect.js';
@@ -46,12 +46,44 @@ describe('run sites', () => {
   });
 
   it('a harness that outlives the timeout is killed and reported', async () => {
-    await put(join(root, 'slow.js'), `setTimeout(() => {}, 60_000);`);
+    // The node process is the shell's child: killing only the shell would leave it running.
+    const marker = join(root, 'pid.txt');
+    await put(join(root, 'slow.js'), `require('fs').writeFileSync(process.argv[2], String(process.pid)); setTimeout(() => {}, 60_000);`);
     const started = Date.now();
-    const r = await collectSite(root, 'web', { label: 'web', run: `${node} slow.js` }, casesFile, 1000);
+    const r = await collectSite(root, 'web', { label: 'web', run: `${node} slow.js ${JSON.stringify(marker)}` }, casesFile, 1000);
     expect(r).toMatchObject({ site: 'web', problem: 'error' });
     expect('detail' in r && r.detail).toMatch(/timed out/);
     expect(Date.now() - started).toBeLessThan(15_000);
+    const pid = Number(await readFile(marker, 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 50 && alive(); i++) await new Promise((res) => setTimeout(res, 100));
+    expect(alive()).toBe(false);
+  });
+
+  // cmd.exe expands %VAR% even inside double quotes; POSIX shells expand $VAR and stop at '.
+  const oddNames = ['a b', "it's", 'p%PATH%q', 'x&y', ...(process.platform === 'win32' ? [] : ['d$HOME'])];
+  it.each(oddNames)('case and out paths survive a root named %s', async (name) => {
+    const odd = join(root, name);
+    const cases = join(odd, 'c c', 'cases.json');
+    await put(cases, '{"protocol":1}');
+    await put(
+      join(odd, 'h.js'),
+      `const fs = require('fs');
+       const [c, o] = process.argv.slice(2);
+       if (c !== process.env.LEMMATA_CASES || o !== process.env.LEMMATA_OUT) { console.error('mismatch ' + c); process.exit(4); }
+       if (!fs.existsSync(c)) { console.error('no cases at ' + c); process.exit(5); }
+       fs.writeFileSync(o, ${JSON.stringify(result('web'))});`,
+    );
+    const r = await collectSite(odd, 'web', { label: 'web', run: `${node} h.js {cases} {out}` }, cases, 20_000);
+    expect(r).toMatchObject({ site: 'web', via: 'ran' });
   });
 
   it('exit 0 without a result file is an error', async () => {
@@ -97,6 +129,13 @@ describe('report sites', () => {
     const r = await collectSite(root, 'ios', { label: 'ios', report: 'ci/*.json' }, casesFile, 20_000);
     expect(r).toMatchObject({ site: 'ios', problem: 'error' });
     expect('detail' in r && r.detail).toContain('Invalid result file ci/b.json:');
+  });
+
+  it.runIf(process.platform === 'win32')('a Windows pattern with backslashes is read as a path', async () => {
+    const file = join(root, 'ci', 'r.json');
+    await put(file, result('ios'));
+    const r = await collectSite(root, 'ios', { label: 'ios', report: 'ci\\*.json' }, casesFile, 20_000);
+    expect(r).toMatchObject({ site: 'ios', via: 'reported', file });
   });
 
   it('no matching file is missing', async () => {
