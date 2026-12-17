@@ -20,8 +20,6 @@ const fail = (msg: string): CliResult => ({ exitCode: 2, summary: msg.endsWith(N
 const exists = (p: string): Promise<boolean> => access(p).then(() => true, () => false);
 const draftRel = (ruleId: string): string => `.lemmata/drafts/${ruleId}.cases.json`;
 const reviewRel = (ruleId: string): string => `.lemmata/drafts/${ruleId}.cases.review.md`;
-/** Probe counts above this would make every harness run slow; the prompt asks for 20 to 100. */
-const MAX_PROBES = 1000;
 const SAMPLE_PROBES = 5;
 
 /**
@@ -58,6 +56,10 @@ function toCaseFile(ruleId: string, a: CasesAnswer, siteIds: string[]): { file: 
       return null;
     }
   };
+  for (const e of a.examples) {
+    // a tolerance only means something for a computed value; dropping it would hide what the model meant
+    if (e.tolerance !== null && !e.expect.startsWith('value:')) problems.push(`case "${e.id}" gives a tolerance but expects "${e.expect}", not a value`);
+  }
   const examples = a.examples.map((e) => ({
     id: e.id,
     input: json(e.inputJson, `case "${e.id}" input`),
@@ -76,7 +78,6 @@ function toCaseFile(ruleId: string, a: CasesAnswer, siteIds: string[]): { file: 
     };
   }
   const more = caseSiteProblems(parsed.data, siteIds);
-  if (parsed.data.probes && parsed.data.probes.count > MAX_PROBES) more.push(`probes.count ${parsed.data.probes.count} is above ${MAX_PROBES}`);
   return more.length > 0 ? { problems: more } : { file: parsed.data };
 }
 
@@ -194,7 +195,7 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
       return fail(
         [
           `lemmata: ${e.message}`,
-          ...(done.length > 0 ? [`drafts written: ${done.join(', ')}`] : []),
+          ...lines,
           `not done (nothing written for them): ${targets.slice(i).map((x) => x.rule.id).join(', ')}`,
           `cost so far: $${deps.meter.spentUsd.toFixed(2)}`,
         ].join(NL),

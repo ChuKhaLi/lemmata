@@ -2211,6 +2211,78 @@ describe('acceptDrafts: conformance case sets', () => {
     expect(read(CASES)).toContain('"zero"');
   });
 
+  it('a probe count above 1000 -> exit 2 naming the file, nothing written', async () => {
+    await setup();
+    putCases(cases({ probes: { ...probes, count: 1001 } }));
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-001.cases.json');
+    expect(r.summary).toContain('at most 1000');
+    expect(existsSync(join(root, CASES))).toBe(false);
+    expect(existsSync(join(root, '.lemmata/lock.json'))).toBe(false);
+  });
+
+  it('a case set for a superseded rule -> exit 2', async () => {
+    await setup({ 'R-cover-cap-002': ['api'] });
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1), rule(2, { supersededBy: { rules: ['R-cover-cap-001'], reason: 'r' } })] });
+    putCases(cases({ rule: 'R-cover-cap-002' }), 'R-cover-cap-002');
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('.lemmata/drafts/R-cover-cap-002.cases.json: R-cover-cap-002 is superseded');
+    expect(existsSync(join(root, '.lemmata/conformance'))).toBe(false);
+  });
+
+  it('a case set for a rule the re-drafted rule set of the same accept drops -> exit 2', async () => {
+    await setup();
+    putDraft([rule(2)]);
+    putCases(cases());
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-001 is not a locked rule or a rule being accepted');
+    expect(existsSync(join(root, CASES))).toBe(false);
+  });
+
+  describe('hand edits to a locked case set need --allow-changes', () => {
+    async function lockedOnce() {
+      await setup();
+      putCases(cases());
+      expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    }
+    const handEdit = () => writeFileSync(join(root, CASES), read(CASES).replace('"count": 36', '"count": 99'));
+
+    it('edited, with the same draft again', async () => {
+      await lockedOnce();
+      handEdit();
+      putCases(cases());
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(`edited since lock: ${CASES}`);
+      expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+      expect(read(CASES)).not.toContain('"count": 99');
+    });
+
+    it('deleted, with the same draft again', async () => {
+      await lockedOnce();
+      rmSync(join(root, CASES));
+      putCases(cases());
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(CASES);
+      expect(existsSync(join(root, CASES))).toBe(false);
+      expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+      expect(existsSync(join(root, CASES))).toBe(true);
+    });
+
+    it('edited, with no draft', async () => {
+      await lockedOnce();
+      handEdit();
+      const r = await acceptDrafts(root, { allowChanges: false });
+      expect(r.exitCode).toBe(2);
+      expect(r.summary).toContain(CASES);
+      expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    });
+  });
+
   it('--spec promotes only the case sets of that spec\'s rules', async () => {
     await setup({ 'R-cover-cap-001': ['api', 'web'], 'R-other-001': ['api'] });
     await saveRuleSet(root, { spec: SPEC2, specId: 'other', rules: [rule(1, { id: 'R-other-001', source: { file: SPEC2, line: 5 } })] });

@@ -154,6 +154,35 @@ describe('draftCases', () => {
     expect(read(REVIEW)).toContain('e1');
   });
 
+  it('a tolerance on a non-value expectation -> not drafted, the review says so', async () => {
+    await setup();
+    const bad = answer({ examples: [{ id: 'e1', inputJson: '{}', expect: 'accept', tolerance: 0.1, sites: [], notApplicable: [] }] });
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': bad }), ['R-cover-cap-001']);
+    expect(r.exitCode).toBe(1);
+    expect(existsSync(join(root, DRAFT))).toBe(false);
+    expect(read(REVIEW)).toContain('case "e1" gives a tolerance but expects "accept"');
+  });
+
+  it('a probe count above 1000 -> not drafted', async () => {
+    await setup();
+    const bad = answer({ probes: { count: 1001, generatorsJson: JSON.stringify(generators) } });
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': bad }), ['R-cover-cap-001']);
+    expect(r.exitCode).toBe(1);
+    expect(read(REVIEW)).toContain('at most 1000');
+  });
+
+  it('an abort keeps the lines of the rules before it (not drafted, draft kept)', async () => {
+    await setup([rule(1), rule(2), rule(3)], { 'R-cover-cap-001': ['api', 'web'], 'R-cover-cap-002': ['api', 'web'], 'R-cover-cap-003': ['api', 'web'] });
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, DRAFT), 'mine');
+    const bad = answer({ examples: [{ id: 'e1', inputJson: '{}', expect: 'nope', tolerance: null, sites: [], notApplicable: [] }] });
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-002': bad }), ['R-cover-cap-001', 'R-cover-cap-002', 'R-cover-cap-003']);
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('draft kept: .lemmata/drafts/R-cover-cap-001.cases.json');
+    expect(r.summary).toContain('R-cover-cap-002: not drafted');
+    expect(r.summary).toContain('not done (nothing written for them): R-cover-cap-003');
+  });
+
   it('a value outcome is written in the object form with its tolerance', async () => {
     await setup();
     const a = answer({
@@ -210,7 +239,7 @@ describe('draftCases', () => {
     const r = await draftCases(root, d, ['R-cover-cap-001', 'R-cover-cap-002']);
     expect(r.exitCode).toBe(2);
     expect(r.summary).toContain('cost ceiling');
-    expect(r.summary).toContain('drafts written: R-cover-cap-001');
+    expect(r.summary).toContain('R-cover-cap-001: 3 examples, 12 probes -> .lemmata/drafts/R-cover-cap-001.cases.json');
     expect(r.summary).toContain('not done (nothing written for them): R-cover-cap-002');
     expect(r.summary).toContain('cost so far: $0.01');
     expect(existsSync(join(root, '.lemmata/drafts/R-cover-cap-002.cases.json'))).toBe(false);

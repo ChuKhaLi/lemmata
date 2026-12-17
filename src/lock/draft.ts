@@ -575,24 +575,6 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     );
   }
 
-  // a case set must be gradable at the sites registered for its rule: never approvable otherwise
-  const knownRules = new Set([...locked, ...drafts].flatMap((s) => s.rules.map((r) => r.id)));
-  const badCases = cases.flatMap((c) => {
-    const at = caseDraftRel(c.ruleId);
-    if (!knownRules.has(c.ruleId)) return [`${at}: ${c.ruleId} is not a locked rule or a rule being accepted`];
-    const sites = config.conformance?.rules[c.ruleId];
-    if (sites === undefined || sites.length === 0) return [`${at}: ${c.ruleId} has no sites in conformance.rules`];
-    return caseSiteProblems(c.file, sites).map((p) => `${at}: ${p}`);
-  });
-  if (badCases.length > 0) {
-    return fail(['lemmata: refusing conformance case drafts (--allow-changes cannot approve this):', ...badCases.map((c) => `  ${c}`)].join(NL));
-  }
-  // probes become concrete inputs here, so the locked file (and its hash) holds exactly what every site runs
-  const lockedCases = cases.map((c) => ({
-    ruleId: c.ruleId,
-    file: { ...c.file, ...(c.file.probes ? { probeInputs: expandProbes(c.file.probes) } : {}) } as CaseFile,
-  }));
-
   // A marker enters only through .supersedes.yaml (where every check runs) and leaves only by editing the locked rules
   // file: a rules draft never adds, changes or removes one. Each drafted rule takes the marker of the same locked rule
   // (none when it is not locked), as a re-draft carries it; a draft written before a marker changed still accepts.
@@ -747,6 +729,27 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   if (badEntries.length > 0) {
     return fail(['lemmata: refusing superseded-rule entries (--allow-changes cannot approve this):', ...badEntries.map((c) => `  ${c}`)].join(NL));
   }
+  // A case set must be for a rule still graded after this accept (a re-drafted set may drop it, an entry may supersede
+  // it) and gradable at the sites registered for it: never approvable otherwise.
+  const badCases = cases.flatMap((c) => {
+    const at = caseDraftRel(c.ruleId);
+    const own = ruleAt.get(c.ruleId);
+    if (!own) return [`${at}: ${c.ruleId} is not a locked rule or a rule being accepted`];
+    if (isSuperseded(mergedState, own.set.specId, c.ruleId) || superseding.some((x) => x.rule === c.ruleId)) {
+      return [`${at}: ${c.ruleId} is superseded`];
+    }
+    const sites = config.conformance?.rules[c.ruleId];
+    if (sites === undefined || sites.length === 0) return [`${at}: ${c.ruleId} has no sites in conformance.rules`];
+    return caseSiteProblems(c.file, sites).map((p) => `${at}: ${p}`);
+  });
+  if (badCases.length > 0) {
+    return fail(['lemmata: refusing conformance case drafts (--allow-changes cannot approve this):', ...badCases.map((c) => `  ${c}`)].join(NL));
+  }
+  // probes become concrete inputs here, so the locked file (and its hash) holds exactly what every site runs
+  const lockedCases = cases.map((c) => ({
+    ruleId: c.ruleId,
+    file: { ...c.file, ...(c.file.probes ? { probeInputs: expandProbes(c.file.probes) } : {}) } as CaseFile,
+  }));
   const supersededLine = (x: (typeof superseding)[number]): string => `${x.rule} superseded by ${x.by.join(', ')}`;
   // superseding a locked rule changes a locked rule set, like any other change to it
   const supersedeApprovals = superseding

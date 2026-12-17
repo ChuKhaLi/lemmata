@@ -17,6 +17,8 @@ export type Gen =
   | { type: 'const'; value: unknown };
 
 const count = z.number().int().min(0);
+/** More probes would make every harness run slow; also bounds the expansion lemmata does when locking. */
+export const MAX_PROBES = 1000;
 
 export const GenSchema: z.ZodType<Gen> = z.lazy(() =>
   z.discriminatedUnion('type', [
@@ -69,7 +71,10 @@ export const CaseFileSchema = z
     rule: z.string().regex(RULE_ID_PATTERN, 'rule must be a rule id'),
     outcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'outcome must be accept, reject, reject:<code> or value')).min(1),
     examples: z.array(ExampleSchema),
-    probes: z.object({ seed: z.number().int().min(0).max(4294967295), count: count, generators: z.record(GenSchema) }).strict().optional(),
+    probes: z
+      .object({ seed: z.number().int().min(0).max(4294967295), count: count.max(MAX_PROBES, `probes.count must be at most ${MAX_PROBES}`), generators: z.record(GenSchema) })
+      .strict()
+      .optional(),
     probeInputs: z.array(ProbeInputSchema).optional(),
   })
   .strict()
