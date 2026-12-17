@@ -9,13 +9,22 @@ const ResultSchema = z
   })
   .strict();
 
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/;
+
+function ranAtToMs(s: string): number | undefined {
+  if (!ISO_DATE_TIME.test(s)) return undefined;
+  const ms = Date.parse(/(Z|[+-]\d{2}:\d{2})$/.test(s) ? s : `${s}Z`);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
 export const ResultFileSchema = z
   .object({
     protocol: z.literal(1),
     site: z.string().min(1),
     casesHash: z.string().min(1),
     commit: z.string().min(1).optional(),
-    ranAt: z.string().datetime({ offset: true }),
+    // Harnesses in Dart and Python write no UTC offset; such a time is read as UTC.
+    ranAt: z.string().refine((s) => ranAtToMs(s) !== undefined, 'ranAt must be an ISO date-time'),
     results: z.array(ResultSchema),
   })
   .strict()
@@ -35,17 +44,23 @@ export const ResultFileSchema = z
 
 export type ResultFile = z.infer<typeof ResultFileSchema>;
 
+/** When the harness ran, in epoch milliseconds (an offset-less ranAt counts as UTC). */
+export function ranAtMs(file: ResultFile): number {
+  return ranAtToMs(file.ranAt)!;
+}
+
 export function parseResultFile(text: string, file: string): ResultFile {
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    // C# and PowerShell write a BOM, which JSON.parse rejects.
+    raw = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch (e) {
     throw new Error(`Invalid result file ${file}: ${(e as Error).message}`);
   }
   const result = ResultFileSchema.safeParse(raw);
   if (!result.success) {
     const msg = result.error.issues
-      .map((i) => (i.code === 'unrecognized_keys' ? `unknown key(s) ${i.keys.join(', ')}` : `${i.path.join('.')}: ${i.message}`))
+      .map((i) => `${i.path.join('.') || '(root)'}: ${i.code === 'unrecognized_keys' ? `unknown key(s) ${i.keys.join(', ')}` : i.message}`)
       .join('; ');
     throw new Error(`Invalid result file ${file}: ${msg}`);
   }

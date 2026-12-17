@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseResultFile, normaliseOutcome } from '../../src/conformance/results.js';
+import { parseResultFile, normaliseOutcome, ranAtMs } from '../../src/conformance/results.js';
 
 const good = {
   protocol: 1,
@@ -63,6 +63,36 @@ describe('parseResultFile', () => {
   it('a duplicate case id names the file and the id', () => {
     const results = [{ case: 'e1', outcome: 'accept' }, { case: 'e1', outcome: 'reject' }];
     expect(() => parse({ ...good, results })).toThrow(/web\.json.*duplicate.*"e1"/);
+  });
+
+  it('strips a leading BOM', () => {
+    expect(parseResultFile('\uFEFF' + JSON.stringify(good), 'web.json').site).toBe('web');
+  });
+
+  it.each([
+    ['2026-12-16T10:00:00.000Z', Date.UTC(2026, 11, 16, 10)],
+    ['2026-12-16T10:00:00+01:00', Date.UTC(2026, 11, 16, 9)],
+    ['2026-12-16T10:00:00.123456Z', Date.UTC(2026, 11, 16, 10) + 123],
+    ['2026-12-16T10:00:00.000', Date.UTC(2026, 11, 16, 10)],
+    ['2026-12-16T10:00', Date.UTC(2026, 11, 16, 10)],
+  ])('ranAt %s is read as an instant', (ranAt, ms) => {
+    expect(ranAtMs(parse({ ...good, ranAt }))).toBe(ms);
+  });
+
+  it('reads a CRLF file', () => {
+    expect(parseResultFile(JSON.stringify(good, null, 2).replace(/\n/g, '\r\n'), 'web.json').site).toBe('web');
+  });
+
+  it('accepts value null with outcome value', () => {
+    expect(parse({ ...good, results: [{ case: 'e1', outcome: 'value', value: null }] }).results[0]!.value).toBeNull();
+  });
+
+  it('an unknown key in a result names its index', () => {
+    expect(() => parse({ ...good, results: [{ case: 'e1', outcome: 'accept', extra: 1 }] })).toThrow(/results\.0: unknown key\(s\) extra/);
+  });
+
+  it('a non-object file reports (root)', () => {
+    expect(() => parse([])).toThrow(/\(root\)/);
   });
 
   it('a missing key is an error', () => {
