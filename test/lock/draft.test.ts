@@ -11,6 +11,7 @@ import { loadRuleSets, saveRuleSet } from '../../src/rules/store.js';
 import { activeRules, supersedeState } from '../../src/rules/supersede.js';
 import { superpowersAdapter } from '../../src/specs/superpowers.js';
 import { lockAccept, verify } from '../../src/verify.js';
+import { expandProbes } from '../../src/conformance/probes.js';
 import { fakeLlm } from '../helpers/fakeLlm.js';
 import { skipTempFiles } from '../helpers/fixtureFilter.js';
 
@@ -2101,6 +2102,126 @@ describe('lockAccept: approved findings in reached modules', () => {
     expect(r.summary).toContain('new or changed findings in reached modules');
     expect(r.summary).toContain('finding: src/store.ts:2 helper-registers-test');
   }, T);
+});
+
+describe('acceptDrafts: conformance case sets', () => {
+  const CASES = '.lemmata/conformance/R-cover-cap-001.cases.json';
+  const DRAFT = '.lemmata/drafts/R-cover-cap-001.cases.json';
+  const probes = { seed: 7, count: 6, generators: { count: { type: 'integer', min: 0, max: 100, edge: [36, 37] } } };
+  const cases = (o: Record<string, unknown> = {}) => ({
+    protocol: 1,
+    rule: 'R-cover-cap-001',
+    outcomes: ['accept', 'reject'],
+    examples: [
+      { id: 'ok', input: { count: 36 }, expect: 'accept' },
+      { id: 'over', input: { count: 37 }, expect: 'reject' },
+    ],
+    probes,
+    ...o,
+  });
+  async function setup(map: Record<string, string[]> = { 'R-cover-cap-001': ['api', 'web'] }) {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1), rule(2)] });
+    const lines = ['conformance:', '  sites:', '    api:', '      label: API', '      run: node h.mjs', '    web:', '      label: Web', '      report: r.json', '  rules:'];
+    for (const [id, sites] of Object.entries(map)) lines.push(`    ${id}: [${sites.join(', ')}]`);
+    writeFileSync(join(root, '.lemmata/config.yaml'), lines.join('\n') + '\n');
+  }
+  const putCases = (c: unknown, id = 'R-cover-cap-001') => {
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, `.lemmata/drafts/${id}.cases.json`), JSON.stringify(c, null, 2));
+    writeFileSync(join(root, `.lemmata/drafts/${id}.cases.review.md`), '# review\n');
+  };
+
+  it('promotes the case set with its probes expanded, deterministically; drafts deleted; locked in lock.json', async () => {
+    await setup();
+    putCases(cases());
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode).toBe(0);
+    expect(r.summary).toContain(CASES);
+    const locked = JSON.parse(read(CASES)) as { probeInputs: unknown; examples: unknown };
+    expect(locked.probeInputs).toEqual(expandProbes(probes));
+    expect(locked.probeInputs).toHaveLength(6);
+    expect(locked.examples).toEqual(cases().examples);
+    expect(existsSync(join(root, '.lemmata/drafts'))).toBe(false);
+    const lock = JSON.parse(read('.lemmata/lock.json')) as { files: Record<string, string> };
+    expect(Object.keys(lock.files)).toContain(CASES);
+    // the same draft again gives the same file: no change to approve
+    putCases(cases());
+    const again = await acceptDrafts(root, { allowChanges: false });
+    expect(again.exitCode).toBe(0);
+    expect(JSON.parse(read(CASES))).toEqual(locked);
+  });
+
+  it('a draft that carries probeInputs is refused, nothing written', async () => {
+    await setup();
+    putCases(cases({ probeInputs: [{ id: 'p1', input: {} }] }));
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('.lemmata/drafts/R-cover-cap-001.cases.json');
+    expect(r.summary).toContain('probeInputs');
+    expect(existsSync(join(root, CASES))).toBe(false);
+    expect(existsSync(join(root, DRAFT))).toBe(true);
+  });
+
+  it.each([
+    ['a case naming a site the rule does not have', { examples: [{ id: 'ok', input: {}, expect: 'accept', sites: ['ios'] }] }, '"ios"'],
+    ['a site no example reaches', { examples: [{ id: 'ok', input: {}, expect: 'accept', sites: ['api'] }] }, 'no example applies to site web'],
+    ['a not-applicable key the rule does not have', { examples: [{ id: 'ok', input: {}, expect: 'accept', notApplicable: { ios: 'x' } }] }, '"ios"'],
+  ])('%s -> exit 2 naming the file, nothing written', async (_name, over, text) => {
+    await setup();
+    putCases(cases(over));
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('.lemmata/drafts/R-cover-cap-001.cases.json');
+    expect(r.summary).toContain(text);
+    expect(existsSync(join(root, CASES))).toBe(false);
+    expect(existsSync(join(root, '.lemmata/lock.json'))).toBe(false);
+  });
+
+  it('a case set for a rule with no sites in conformance.rules -> exit 2', async () => {
+    await setup();
+    putCases(cases({ rule: 'R-cover-cap-002' }), 'R-cover-cap-002');
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-002 has no sites in conformance.rules');
+  });
+
+  it('an invalid case draft -> exit 2 naming the file', async () => {
+    await setup();
+    putCases(cases({ outcomes: ['accept'] }));
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('R-cover-cap-001.cases.json');
+    expect(r.summary).toContain('not in outcomes');
+  });
+
+  it('changing a locked case set needs --allow-changes and is listed', async () => {
+    await setup();
+    putCases(cases());
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    const before = read(CASES);
+    putCases(cases({ examples: [...cases().examples, { id: 'zero', input: { count: 0 }, expect: 'reject' }] }));
+    const refused = await acceptDrafts(root, { allowChanges: false });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain('conformance: R-cover-cap-001 cases changed');
+    expect(read(CASES)).toBe(before);
+    expect(existsSync(join(root, DRAFT))).toBe(true);
+    const ok = await acceptDrafts(root, { allowChanges: true });
+    expect(ok.exitCode).toBe(0);
+    expect(ok.summary).toMatch(/Changes approved:[\s\S]*conformance: R-cover-cap-001 cases changed/);
+    expect(read(CASES)).toContain('"zero"');
+  });
+
+  it('--spec promotes only the case sets of that spec\'s rules', async () => {
+    await setup({ 'R-cover-cap-001': ['api', 'web'], 'R-other-001': ['api'] });
+    await saveRuleSet(root, { spec: SPEC2, specId: 'other', rules: [rule(1, { id: 'R-other-001', source: { file: SPEC2, line: 5 } })] });
+    putCases(cases());
+    putCases(cases({ rule: 'R-other-001' }), 'R-other-001');
+    const r = await acceptDrafts(root, { allowChanges: false, spec: 'cover-cap' });
+    expect(r.exitCode).toBe(0);
+    expect(existsSync(join(root, CASES))).toBe(true);
+    expect(existsSync(join(root, '.lemmata/conformance/R-other-001.cases.json'))).toBe(false);
+    expect(draftFiles()).toEqual(['R-other-001.cases.json', 'R-other-001.cases.review.md']);
+  });
 });
 
 describe('acceptDrafts outside a lemmata project', () => {

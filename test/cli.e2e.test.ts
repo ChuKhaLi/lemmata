@@ -214,6 +214,8 @@ describe('lemmata CLI', () => {
     [['lock', '--allow-changes']],
     [['verify', '--nope']],
     [['verify', '--accept-timeouts']],
+    [['conformance', 'draft']],
+    [['conformance', 'bogus']],
   ])('usage error %j -> exit 2', (args) => {
     const r = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
     expect(r.status).toBe(2);

@@ -107,4 +107,23 @@ export const CaseFileSchema = z
   });
 
 export type CaseFile = z.infer<typeof CaseFileSchema>;
+
+/**
+ * What makes a case set unusable for the sites registered for its rule: a case naming a site the rule does not have,
+ * or a site no example applies to (the grader would give it conformance-no-cases).
+ */
+export function caseSiteProblems(file: CaseFile, siteIds: readonly string[]): string[] {
+  const problems: string[] = [];
+  const known = new Set(siteIds);
+  const unknown = (id: string, names: string[]) => {
+    for (const s of names) if (!known.has(s)) problems.push(`case "${id}" names site "${s}", which is not a site of ${file.rule}`);
+  };
+  for (const e of file.examples) unknown(e.id, [...(e.sites ?? []), ...Object.keys(e.notApplicable ?? {})]);
+  for (const p of file.probeInputs ?? []) unknown(p.id, p.sites ?? []);
+  for (const s of siteIds) {
+    const reached = file.examples.some((e) => (e.sites === undefined || e.sites.includes(s)) && !(e.notApplicable && Object.hasOwn(e.notApplicable, s)));
+    if (!reached) problems.push(`no example applies to site ${s}`);
+  }
+  return problems;
+}
 export type Example = CaseFile['examples'][number];

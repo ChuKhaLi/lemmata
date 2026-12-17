@@ -3,6 +3,9 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadConfig, type Config } from '../config.js';
+import { expandProbes } from '../conformance/probes.js';
+import { caseSiteProblems, type CaseFile } from '../conformance/schema.js';
+import { canonicalJson, casesPath, loadCases } from '../conformance/store.js';
 import { MAIN_SUITE, evidenceDraftsName, evidenceReviewName, listSuites, type Suite } from '../suites.js';
 import { isRepoRelativePosixPath, loadContract, moduleUnderDir, saveContract, type Contract } from '../evidence/contract.js';
 import { evidenceRuleId, isEvidenceFilePath } from '../evidence/writer.js';
@@ -428,6 +431,27 @@ async function loadContractDrafts(root: string): Promise<Contract[]> {
   return out;
 }
 
+type CaseDraft = { ruleId: string; file: CaseFile };
+const CASES_SUFFIX = '.cases.json';
+const caseDraftRel = (ruleId: string): string => `.lemmata/drafts/${ruleId}${CASES_SUFFIX}`;
+const caseLockedRel = (ruleId: string): string => `.lemmata/conformance/${ruleId}${CASES_SUFFIX}`;
+
+/** Drafted case sets, schema-checked; one that already carries probeInputs is refused (lemmata expands them). */
+async function loadCaseDrafts(root: string): Promise<CaseDraft[]> {
+  const names = (await readdir(draftsDir(root)).catch(() => [] as string[])).filter((n) => n.endsWith(CASES_SUFFIX)).sort();
+  const out: CaseDraft[] = [];
+  for (const n of names) {
+    const ruleId = n.slice(0, -CASES_SUFFIX.length);
+    const file = await loadCases(root, ruleId, 'draft');
+    if (!file) continue;
+    if (file.probeInputs !== undefined) {
+      throw new Error(`${caseDraftRel(ruleId)} carries probeInputs; lemmata expands them from probes when locking: remove them from the draft`);
+    }
+    out.push({ ruleId, file });
+  }
+  return out;
+}
+
 function contractChanges(locked: Contract | null, draft: Contract): { approvals: string[]; notes: string[] } {
   const sorted = (r: string[]): string => [...new Set(r)].sort().join(',');
   const lines: string[] = [];
@@ -506,9 +530,11 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   let suites: Suite[];
   let config: Config;
   let supersedes: Awaited<ReturnType<typeof loadSupersedesDrafts>>;
+  let cases: CaseDraft[];
   try {
     drafts = await loadDraftSets(root);
     supersedes = await loadSupersedesDrafts(root);
+    cases = await loadCaseDrafts(root);
     locked = await loadRuleSets(root);
     config = await loadConfig(root);
     suites = listSuites(config);
@@ -525,13 +551,16 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     evidence = evidence.filter((f) => f.specId === only);
     contracts = contracts.filter((c) => c.specId === only);
     supersedes = supersedes.filter((s) => s.specId === only);
+    // a case set belongs to the spec of its rule (locked, or in this spec's draft)
+    const ofSpec = new Set([...locked, ...drafts].filter((s) => s.specId === only).flatMap((s) => s.rules.map((r) => r.id)));
+    cases = cases.filter((c) => ofSpec.has(c.ruleId));
     lockedContracts = await Promise.all(contracts.map((c) => loadContract(root, c.specId, 'locked')));
     ruleFiles = await draftRuleFiles(root, only);
-    if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0) {
+    if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0 && cases.length === 0) {
       return fail(`lemmata: no drafts for spec "${only}" in .lemmata/drafts/ (give the specId written inside the draft, not a file name or path)`);
     }
   }
-  if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0) {
+  if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0 && cases.length === 0) {
     return relockOnly(root, opts.allowChanges);
   }
 
@@ -545,6 +574,24 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
       [`lemmata: refusing draft rules of a suite that is not configured (known suites: ${known.join(', ')}; --allow-changes cannot approve this):`, ...strays.map((c) => `  ${c}`)].join(NL),
     );
   }
+
+  // a case set must be gradable at the sites registered for its rule: never approvable otherwise
+  const knownRules = new Set([...locked, ...drafts].flatMap((s) => s.rules.map((r) => r.id)));
+  const badCases = cases.flatMap((c) => {
+    const at = caseDraftRel(c.ruleId);
+    if (!knownRules.has(c.ruleId)) return [`${at}: ${c.ruleId} is not a locked rule or a rule being accepted`];
+    const sites = config.conformance?.rules[c.ruleId];
+    if (sites === undefined || sites.length === 0) return [`${at}: ${c.ruleId} has no sites in conformance.rules`];
+    return caseSiteProblems(c.file, sites).map((p) => `${at}: ${p}`);
+  });
+  if (badCases.length > 0) {
+    return fail(['lemmata: refusing conformance case drafts (--allow-changes cannot approve this):', ...badCases.map((c) => `  ${c}`)].join(NL));
+  }
+  // probes become concrete inputs here, so the locked file (and its hash) holds exactly what every site runs
+  const lockedCases = cases.map((c) => ({
+    ruleId: c.ruleId,
+    file: { ...c.file, ...(c.file.probes ? { probeInputs: expandProbes(c.file.probes) } : {}) } as CaseFile,
+  }));
 
   // A marker enters only through .supersedes.yaml (where every check runs) and leaves only by editing the locked rules
   // file: a rules draft never adds, changes or removes one. Each drafted rule takes the marker of the same locked rule
@@ -568,6 +615,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     ...drafts.map((d) => `.lemmata/rules/${d.specId}.rules.yaml`),
     ...contracts.map((c) => `.lemmata/contracts/${c.specId}.contract.yaml`),
     ...evidence.map((f) => rel(f.target)),
+    ...cases.map((c) => caseLockedRel(c.ruleId)),
   ]);
   let tampered: LockViolation[];
   let lockFiles: Record<string, string>;
@@ -725,9 +773,27 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   } catch (e) {
     return fail(`lemmata: ${(e as Error).message}`);
   }
+  // compared as canonical JSON: a re-accept of the same cases is no change, whatever the formatting on disk
+  const casesChanged: string[] = [];
+  for (const c of lockedCases) {
+    let disk: string;
+    try {
+      disk = await readFile(casesPath(root, c.ruleId), 'utf8');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      return fail(`lemmata: ${(e as Error).message}`);
+    }
+    let same = false;
+    try {
+      same = canonicalJson(JSON.parse(disk)) === canonicalJson(c.file);
+    } catch {
+      // an unreadable locked file is replaced, which is a change
+    }
+    if (!same) casesChanged.push(`conformance: ${c.ruleId} cases changed`);
+  }
   const contractDiffs = contracts.map((c, i) => contractChanges(lockedContracts[i]!, c));
   const contractNotes = contractDiffs.flatMap((d) => d.notes);
-  const approvals = [...changes.flatMap(changeLines), ...evidenceChanged, ...contractDiffs.flatMap((d) => d.approvals)];
+  const approvals = [...changes.flatMap(changeLines), ...evidenceChanged, ...contractDiffs.flatMap((d) => d.approvals), ...casesChanged];
   const needsApproval = [...approvals, ...supersedeApprovals];
   // Hand edits to a non-main suite's evidence, setup files or test target run with no runtime import guard:
   // name the suite with the edits.
@@ -753,7 +819,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   if ((needsApproval.length > 0 || tampered.length > 0) && !opts.allowChanges) {
     return fail(
       [
-        'lemmata: refusing to change locked rules, evidence, contracts or config without approval; review each, then re-run with --allow-changes:',
+        'lemmata: refusing to change locked rules, evidence, contracts, conformance cases or config without approval; review each, then re-run with --allow-changes:',
         ...tampered.map((t) => `  edited since lock: ${shownViolation(t)}`),
         ...needsApproval.map((c) => `  ${c}`),
         ...suites.filter((s) => tamperedSuites.has(s.name)).map((s) => unguardedReminder(s.name)),
@@ -786,6 +852,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     ...[...drafts, ...relocked].map((d) => join(root, '.lemmata', 'rules', `${d.specId}.rules.yaml`)),
     ...contracts.map((c) => join(root, '.lemmata', 'contracts', `${c.specId}.contract.yaml`)),
     ...toWrite.map((f) => f.target),
+    ...lockedCases.map((c) => casesPath(root, c.ruleId)),
   ];
   const snapshot = new Map<string, Buffer | null>();
   const missingDirs = new Set<string>();
@@ -820,6 +887,10 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
       await writeFile(f.target, f.content);
     }
     for (const c of contracts) await saveContract(root, c, 'locked');
+    for (const c of lockedCases) {
+      await mkdir(dirname(casesPath(root, c.ruleId)), { recursive: true });
+      await writeFile(casesPath(root, c.ruleId), JSON.stringify(c.file, null, 2) + NL, 'utf8');
+    }
     // promoted drafts and approved edits are listed here; anything else unguarded still needs the flag
     locked2 = await lockAccept(root, { allowChanges: opts.allowChanges, approved: new Set([...creating, ...relockedPaths, ...tampered.map((t) => t.path)]) });
   } catch (e) {
@@ -834,7 +905,8 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     const dd = draftsDir(root);
     // exact names only: ids may contain dots, so "foo" must never match the drafts of "foo.bar"
     const reviews = suites.map((s) => evidenceReviewName(only, s.name));
-    for (const n of [...ruleFiles, `${only}.review.md`, ...reviews, `${only}.contract.yaml`, `${only}.supersedes.yaml`, `${only}.supersedes.review.md`]) {
+    const caseFiles = cases.flatMap((c) => [`${c.ruleId}${CASES_SUFFIX}`, `${c.ruleId}.cases.review.md`]);
+    for (const n of [...ruleFiles, `${only}.review.md`, ...reviews, `${only}.contract.yaml`, `${only}.supersedes.yaml`, `${only}.supersedes.review.md`, ...caseFiles]) {
       await rm(join(dd, n), { force: true });
     }
     for (const s of suites) {
@@ -854,6 +926,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
         ].join(NL)
       : '',
     superseding.length > 0 ? [`Superseded ${superseding.length} rule(s):`, ...superseding.map((x) => `  ${supersededLine(x)}`)].join(NL) : '',
+    cases.length > 0 ? [`Accepted ${cases.length} conformance case set(s):`, ...cases.map((c) => `  ${caseLockedRel(c.ruleId)}`)].join(NL) : '',
   ].filter(Boolean);
   // Angular suites run without the runtime import guard: say so whenever their files are accepted.
   const unguardedSuites = new Set([...evidence.filter((f) => angularSuites.has(f.suite)).map((f) => f.suite), ...tamperedSuites]);

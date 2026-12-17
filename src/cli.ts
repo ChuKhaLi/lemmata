@@ -7,6 +7,7 @@ import { CostMeter } from './llm/meter.js';
 import type { LlmClient } from './llm/types.js';
 import { runEvidence } from './evidence/command.js';
 import { runDraftTrial } from './evidence/trialDrafts.js';
+import { draftCases } from './conformance/draft.js';
 import { runInit } from './init/command.js';
 import { runInvert } from './invert/command.js';
 import { runSeed } from './seed/command.js';
@@ -156,6 +157,27 @@ addTrialFlags(
   .action(async (o: { spec?: string; rule?: string[]; trial?: boolean; suite?: string; survivors?: boolean; all?: boolean; root: string }) =>
     finish(await evidenceCmd(o)),
   );
+
+async function conformanceDraftCmd(o: { rule: string[]; root: string }): Promise<CliResult> {
+  const root = resolve(o.root);
+  try {
+    const config = await loadConfig(root);
+    const meter = new CostMeter(root, config.costCeilingUsd);
+    // API backend: throws before any call when the model has no price.
+    return await draftCases(root, { llm: createClaudeClient(config, meter), meter }, o.rule);
+  } catch (e) {
+    return { exitCode: 2, summary: `lemmata: ${(e as Error).message}${String.fromCharCode(10)}` };
+  }
+}
+
+program
+  .command('conformance')
+  .description('shared cases that every implementation site of a rule must pass')
+  .command('draft')
+  .description('draft the case set of each rule with the LLM (.lemmata/drafts/<ruleId>.cases.json; review, then lock --accept)')
+  .requiredOption('--rule <id...>', 'rules to draft cases for (each must have sites in conformance.rules)')
+  .option('--root <dir>', 'repository root', '.')
+  .action(async (o: { rule: string[]; root: string }) => finish(await conformanceDraftCmd(o)));
 
 program
   .command('trial')

@@ -1,0 +1,34 @@
+import type { Rule } from '../rules/schema.js';
+
+export const CASES_SYSTEM = `You write the shared test cases for one rule that several implementations ("sites") of the same behavior must all pass. Each site runs every case through its real code and reports an outcome; lemmata compares them.
+
+Outcomes:
+- "outcomes" lists the outcomes this rule uses: "accept", "reject", "reject:<code>" (a short reason code, e.g. reject:too-long) or "value" (the rule computes a result).
+- An example's "expect" is one of those outcomes, or "value:<JSON>" for a computed result (then list "value" in outcomes; give "tolerance" for floating-point results, else null).
+- Prefer reason codes where the rule has distinct ways to reject; a site that only knows accept/reject (a form, say) maps the codes down, so an example may also expect plain "reject" with "sites" naming only such sites.
+
+Examples (the oracle; a person reviews them):
+- Cover both sides: inputs that must be accepted and inputs that must be rejected, and each boundary of the rule exactly at, just inside and just outside it.
+- "inputJson" is the input as JSON text (an object with the fields the behavior takes; add context such as caller or role as fields when the rule depends on it).
+- "sites" lists the site ids a case applies to; empty means every site. "notApplicable" names sites the case does not apply to, each with a short reason.
+- Every site must be reached by at least one example. Use only the site ids shown to you. Case ids are short, unique and readable.
+
+Probes (no expected outcome; every site must agree on them):
+- "generatorsJson" is a JSON object, one generator per input field, matching the shape of the example inputs. Generators: {"type":"string","minLength","maxLength","chars":"alnum|ascii|unicode|email","edge":[...]}, {"type":"integer","min","max","edge":[...]}, {"type":"number","min","max","edge":[...]}, {"type":"boolean"}, {"type":"enum","values":[...]}, {"type":"object","fields":{...}}, {"type":"array","items":<generator>,"minItems","maxItems"}, {"type":"const","value":...}. Optional keys may be left out; put the rule's boundaries in "edge".
+- "count" is how many probe inputs to make, 20 to 100. Use null for probes only when the input cannot be generated.`;
+
+export type SiteLabel = { id: string; label: string };
+
+export function casesUser(rule: Rule, spec: { path: string; text: string }, sites: SiteLabel[]): string {
+  const pins = Object.entries(rule.pinned).map(([k, v]) => `${k}=${v}`);
+  return [
+    `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
+    ...(pins.length > 0 ? [`Pinned values: ${pins.join(', ')}`] : []),
+    '',
+    'Sites implementing it:',
+    ...sites.map((s) => `- ${s.id}: ${s.label}`),
+    '',
+    `Its spec, ${spec.path}:`,
+    spec.text,
+  ].join('\n');
+}
