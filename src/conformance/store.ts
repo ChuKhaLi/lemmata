@@ -32,14 +32,20 @@ export function casesHash(file: CaseFile): string {
 
 /** The rule's case set, locked or drafted; null when there is none. */
 export async function loadCases(root: string, ruleId: string, where: 'locked' | 'draft'): Promise<CaseFile | null> {
+  return (await readCases(root, ruleId, where))?.file ?? null;
+}
+
+/** loadCases, plus the bytes the case set was parsed from (what a `run` site's harness is handed). */
+export async function readCases(root: string, ruleId: string, where: 'locked' | 'draft'): Promise<{ file: CaseFile; bytes: Buffer } | null> {
   const file = where === 'locked' ? casesPath(root, ruleId) : caseDraftPath(root, ruleId);
-  let text: string;
+  let bytes: Buffer;
   try {
-    text = await readFile(file, 'utf8');
+    bytes = await readFile(file);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw e;
   }
+  const text = bytes.toString('utf8');
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -54,5 +60,5 @@ export async function loadCases(root: string, ruleId: string, where: 'locked' | 
     throw new Error(`Invalid case file ${file}: ${msg}`);
   }
   if (result.data.rule !== ruleId) throw new Error(`Invalid case file ${file}: it is for rule ${result.data.rule}, not ${ruleId}`);
-  return result.data;
+  return { file: result.data, bytes };
 }

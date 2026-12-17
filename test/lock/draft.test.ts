@@ -2121,7 +2121,7 @@ describe('acceptDrafts: conformance case sets', () => {
   });
   async function setup(map: Record<string, string[]> = { 'R-cover-cap-001': ['api', 'web'] }) {
     await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1), rule(2)] });
-    const lines = ['conformance:', '  sites:', '    api:', '      label: API', '      run: node h.mjs', '    web:', '      label: Web', '      report: r.json', '  rules:'];
+    const lines = ['conformance:', '  sites:', '    api:', '      label: API', '      run: node h.mjs', '    web:', '      label: Web', '      report: r-{rule}.json', '  rules:'];
     for (const [id, sites] of Object.entries(map)) lines.push(`    ${id}: [${sites.join(', ')}]`);
     writeFileSync(join(root, '.lemmata/config.yaml'), lines.join('\n') + '\n');
   }

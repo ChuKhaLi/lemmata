@@ -30,7 +30,7 @@ import { collectSite, type SiteResult } from './conformance/collect.js';
 import { applyConformance, gradeConformance, type ConformanceGrade } from './conformance/grade.js';
 import { ranAtMs } from './conformance/results.js';
 import type { CaseFile } from './conformance/schema.js';
-import { casesHash, casesPath, loadCases } from './conformance/store.js';
+import { casesHash, readCases } from './conformance/store.js';
 
 export type CliResult = { exitCode: 0 | 1 | 2; summary: string };
 
@@ -394,7 +394,8 @@ async function lockedScopes(root: string, sets: { specId: string; rules: { id: s
   return scopes;
 }
 
-type ConformancePlan = { ruleId: string; siteIds: string[]; cases: CaseFile | null; file: string };
+/** bytes: the locked case file as read, the one copy every `run` site of the rule is handed. */
+type ConformancePlan = { ruleId: string; siteIds: string[]; cases: CaseFile | null; bytes: Buffer | null };
 
 /**
  * The rules of config.conformance to grade, in id order, each with its locked cases. A rule id no rule set has throws
@@ -410,7 +411,8 @@ async function planConformance(root: string, config: Config, sets: RuleSet[], st
   const plan: ConformancePlan[] = [];
   for (const ruleId of Object.keys(rules).sort()) {
     if (!active.has(ruleId) || (only !== undefined && !only.includes(ruleId))) continue;
-    plan.push({ ruleId, siteIds: rules[ruleId]!, cases: await loadCases(root, ruleId, 'locked'), file: casesPath(root, ruleId) });
+    const locked = await readCases(root, ruleId, 'locked');
+    plan.push({ ruleId, siteIds: rules[ruleId]!, cases: locked?.file ?? null, bytes: locked?.bytes ?? null });
   }
   return plan;
 }
@@ -445,10 +447,8 @@ async function collectConformance(
       const site = conf.sites[id]!;
       const start = Date.now();
       // With no locked cases a harness has nothing to run; a reported result is still read and listed.
-      const r: SiteResult =
-        p.cases === null && site.run !== undefined
-          ? { site: id, problem: 'missing', detail: 'no locked cases to run' }
-          : await collectSite(root, id, site, p.file, conf.timeoutSeconds * 1000, hash ?? undefined);
+      const cases = p.bytes !== null && hash !== null ? { cases: { bytes: p.bytes, hash } } : {};
+      const r = await collectSite(root, id, site, { ruleId: p.ruleId, ...cases }, conf.timeoutSeconds * 1000);
       onProgress?.(progressLine(p.ruleId, r, Date.now() - start, Date.now()));
       results.push(r);
     }

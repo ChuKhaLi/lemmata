@@ -436,6 +436,15 @@ export async function loadConfig(root: string): Promise<Config> {
         if (!Object.hasOwn(config.conformance!.sites, id)) throw new Error(`conformance.rules.${rule} names site "${id}", which is not in conformance.sites`);
       }
     }
+    // The result header names no rule, so a site's CI keeps one file per rule; without {rule} every rule would read
+    // the same newest file, current for one rule at most.
+    for (const [id, site] of Object.entries(config.conformance?.sites ?? {})) {
+      if (site.report === undefined || site.report.includes('{rule}')) continue;
+      const rules = Object.keys(config.conformance!.rules).filter((r) => config.conformance!.rules[r]!.includes(id)).sort();
+      if (rules.length > 1) {
+        throw new Error(`conformance.sites.${id}.report needs {rule}: the site implements ${rules.join(', ')}, and each rule needs its own result file`);
+      }
+    }
     config.evidenceDir = normalizeEvidenceDir(config.evidenceDir);
     if (config.evidence.wiring) config.evidence.wiring = config.evidence.wiring.map((p) => normalizeWiringPath(p));
     config.evidence.guides = config.evidence.guides.map((p) => normalizeWiringPath(p, 'evidence.guides'));

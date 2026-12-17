@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,13 +21,20 @@ const MAX_DETAIL = 200;
 const MAX_OUTPUT = 64 * 1024;
 
 /**
- * Never throws for a site's own problems (bad command, timeout, unreadable file): those become `error` results.
- * casesHash: the locked case set's hash, handed to a `run` site's harness as LEMMATA_CASES_HASH.
+ * What a site is collected for. cases: the locked case set as read (its bytes, handed to a `run` harness) and its hash
+ * (handed as LEMMATA_CASES_HASH); absent when the rule has none locked.
  */
-export async function collectSite(root: string, siteId: string, site: Site, casesFile: string, timeoutMs: number, casesHash?: string): Promise<SiteResult> {
+export type SiteInput = { ruleId: string; cases?: { bytes: Buffer; hash: string } };
+
+/** Never throws for a site's own problems (bad command, timeout, unreadable file): those become `error` results. */
+export async function collectSite(root: string, siteId: string, site: Site, input: SiteInput, timeoutMs: number): Promise<SiteResult> {
   try {
-    if (site.run !== undefined) return await runSite(root, siteId, site.run, site.cwd, casesFile, timeoutMs, casesHash);
-    if (site.report !== undefined) return await reportedSite(root, siteId, site.report);
+    if (site.run !== undefined) {
+      // With no locked cases a harness has nothing to run.
+      if (input.cases === undefined) return { site: siteId, problem: 'missing', detail: 'no locked cases to run' };
+      return await runSite(root, siteId, site.run, site.cwd, input.ruleId, input.cases, timeoutMs);
+    }
+    if (site.report !== undefined) return await reportedSite(root, siteId, site.report.replaceAll('{rule}', input.ruleId));
     return { site: siteId, problem: 'error', detail: 'site has neither run nor report' };
   } catch (e) {
     return { site: siteId, problem: 'error', detail: oneLine((e as Error).message) };
@@ -63,7 +70,13 @@ function placeholder(command: string, name: string, env: string): string {
   return command.replace(new RegExp(`(["'])\\{${name}\\}\\1|\\{${name}\\}`, 'g'), () => envRef(env));
 }
 
-function removeDir(dir: string): void {
+function removeDir(dir: string, readOnly?: string): void {
+  try {
+    // A read-only file can stop the removal on Windows.
+    if (readOnly !== undefined) chmodSync(readOnly, 0o644);
+  } catch {
+    // Already gone, or the harness changed it: the removal below says whether it matters.
+  }
   try {
     rmSync(dir, { recursive: true, force: true });
   } catch {
@@ -78,19 +91,24 @@ async function runSite(
   siteId: string,
   run: string,
   cwdRel: string | undefined,
-  casesFile: string,
+  ruleId: string,
+  cases: { bytes: Buffer; hash: string },
   timeoutMs: number,
-  casesHash: string | undefined,
 ): Promise<SiteResult> {
   const cwd = path.resolve(root, cwdRel ?? '.');
   if (!isDir(cwd)) return { site: siteId, problem: 'error', detail: `cwd not found: ${cwd}` };
   const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-site-'));
+  // A harness gets its own read-only copy of the case set as locked: one writing to the file it was handed (a bug)
+  // must not change the oracle of the sites after it, nor the locked file.
+  const casesFile = path.join(dir, `${ruleId}.cases.json`);
   try {
+    writeFileSync(casesFile, cases.bytes);
+    chmodSync(casesFile, 0o444);
     const out = path.join(dir, `${siteId}.result.json`);
     const command = placeholder(placeholder(run, 'cases', 'LEMMATA_CASES'), 'out', 'LEMMATA_OUT');
     // The hash saves each harness from reimplementing lemmata's canonical JSON to fill in its result header.
-    const env = { ...process.env, LEMMATA_CASES: casesFile, LEMMATA_OUT: out, ...(casesHash !== undefined ? { LEMMATA_CASES_HASH: casesHash } : {}) };
-    const exit = await spawnHarness(command, cwd, env, timeoutMs, dir);
+    const env = { ...harnessEnv(), LEMMATA_CASES: casesFile, LEMMATA_OUT: out, LEMMATA_CASES_HASH: cases.hash };
+    const exit = await spawnHarness(command, cwd, env, timeoutMs, () => removeDir(dir, casesFile));
     if (exit.spawnError) return { site: siteId, problem: 'error', detail: oneLine(`could not start: ${exit.spawnError.message}`) };
     if (exit.timedOut) return { site: siteId, problem: 'error', detail: `timed out after ${timeoutMs / 1000} s` };
     if (exit.code !== 0) {
@@ -108,8 +126,18 @@ async function runSite(
     const result = parseResultFile(text, `from site ${siteId}`);
     return { site: siteId, via: 'ran', file: out, result, mtimeMs };
   } finally {
-    removeDir(dir);
+    removeDir(dir, casesFile);
   }
+}
+
+/** lemmata's own model credentials: a harness runs another repo's code and has no use for them. */
+const CREDENTIALS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_PROFILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'GEMINI_API_KEY'];
+
+function harnessEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  // Windows names are case-insensitive, and the copy keeps whatever case the variable was set with.
+  for (const name of Object.keys(env)) if (CREDENTIALS.includes(name.toUpperCase())) delete env[name];
+  return env;
 }
 
 function isDir(p: string): boolean {
@@ -120,7 +148,7 @@ function isDir(p: string): boolean {
   }
 }
 
-function spawnHarness(command: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, tempDir: string): Promise<Exit> {
+function spawnHarness(command: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number, cleanup: () => void): Promise<Exit> {
   return new Promise((resolve) => {
     const child = spawn(command, {
       cwd,
@@ -130,7 +158,7 @@ function spawnHarness(command: string, cwd: string, env: NodeJS.ProcessEnv, time
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const unforward = forwardSignals(child, { cleanup: () => removeDir(tempDir) });
+    const unforward = forwardSignals(child, { cleanup });
     let stdout = '';
     let stderr = '';
     // setEncoding decodes across chunk boundaries, so a split multi-byte character stays whole.

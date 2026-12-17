@@ -82,6 +82,18 @@ describe('conformance config', () => {
     await expect(loadConfig(root)).rejects.toThrow(/R-a-001.*"constructor"/);
   });
 
+  it('a report site of more than one rule needs {rule} in its report', async () => {
+    const cfg = (report: string, rules: string[]) => [
+      'conformance:', '  sites:', '    ios:', '      label: i', `      report: '${report}'`, '  rules:', ...rules.map((r) => `    ${r}: [ios]`),
+    ];
+    await writeCfg(cfg('ci/ios.json', ['R-a-001', 'R-b-001']));
+    await expect(loadConfig(root)).rejects.toThrow('conformance.sites.ios.report needs {rule}: the site implements R-a-001, R-b-001, and each rule needs its own result file');
+    await writeCfg(cfg('ci/ios-{rule}.json', ['R-a-001', 'R-b-001']));
+    expect((await loadConfig(root)).conformance!.sites.ios!.report).toBe('ci/ios-{rule}.json');
+    await writeCfg(cfg('ci/ios.json', ['R-a-001']));
+    expect((await loadConfig(root)).conformance!.rules).toEqual({ 'R-a-001': ['ios'] });
+  });
+
   it('a site repeated in one rule is an error', async () => {
     await writeCfg(['conformance:', '  sites:', '    web:', '      label: w', '      run: x', '  rules:', '    R-a-001: [web, web]']);
     await expect(loadConfig(root)).rejects.toThrow(/R-a-001.*"web" more than once/);

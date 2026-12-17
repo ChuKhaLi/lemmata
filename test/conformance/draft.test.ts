@@ -42,7 +42,7 @@ async function setup(rules: Rule[] = [rule(1)], map: Record<string, string[]> = 
     '      run: ./gradlew conformanceSecret',
     '    web:',
     '      label: Angular form',
-    '      report: reports/web-*.json',
+    '      report: reports/web-{rule}-*.json',
     '  rules:',
     ...Object.entries(map).map(([id, sites]) => `    ${id}: [${sites.join(', ')}]`),
     '',
