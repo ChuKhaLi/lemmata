@@ -97,7 +97,8 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     } else if (cases === null) {
       states.push(base);
     } else if (file.casesHash !== casesHash) {
-      states.push({ ...base, state: 'stale' });
+      // The locked hash is what a self-reported site's CI must write; a sha256 is 64 characters, a longer value is junk.
+      states.push({ ...base, state: 'stale', detail: `ran cases ${file.casesHash.slice(0, 64)}; the locked cases are ${casesHash}` });
       siteReasons.push(`conformance-stale:${id}`);
     } else if (r.via === 'reported' && age > maxReportAgeDays * DAY_MS) {
       states.push({ ...base, state: 'old' });

@@ -13,8 +13,11 @@ lemmata reads your spec documents, drafts rules from them with an LLM, and lets 
 | L0 | no proof: no evidence tagged with the rule, a failing or skipped test, no witness reached from the rule's own tests, or a forced-red problem (a cheat found in the evidence, a lock violation, a run error, a broken contract) |
 | L2 | every test tagged with the rule passes and one of them recorded a witness (`lemmata/witness`) from the rule's own test file, showing it reached the code it claims to check |
 | L3 | L2, plus a property test that ran (not mostly skipped) and a Stryker mutation score at or above `mutationThreshold` (default 0.8) over enough covered mutants (`verify.mutationMinMutants`, default 10) |
+| `conformance` | a rule implemented only outside this repo's TypeScript tests (other repos, other languages), registered with sites in `conformance.rules` and no tagged tests: green when every site passes the rule's locked case set; shown as `conformance / <target>` |
 
 Rules also carry a `target_level` (L1 to L4). `verify` never awards L1 or L4: a target of L1 or L2 asks for L2, a target of L3 asks for L3, and a target of L4 cannot be reached yet, so such a rule never shows green (its evidence is still drafted and mutation-tested like an L3 rule). A rule below its target reports why (for example `mutation-unavailable:timeout` keeps it at L2) and shows red or yellow depending on its criticality and `blockOn`.
+
+A rule with implementation sites (`conformance` in config: the same rule in an API, a web form, a mobile app) is green only when every site also passes its locked case set; the level then shows the sites beside it (`L2 / L2 · sites 3/3`). See [Conformance across implementation sites](docs/config.md#conformance-across-implementation-sites).
 
 ## Requirements
 
@@ -68,6 +71,7 @@ Specs are read from `docs/superpowers/specs/*-design.md` (the rule set id is the
 | `lemmata evidence [--spec <specId>] [--rule <id...>] [--suite <name>] [--all] [--survivors] [--trial]` | draft evidence tests from locked rules: by default the blocking rules (criticality in `blockOn`) that have no evidence yet, `--all` adds the others, `--rule` names exactly which; prints the number of rules and an estimated cost first, and stops before any call when the estimate is above `costCeilingUsd`; `--trial` also runs the drafts against the current code before review (off by default; `evidence.trial: true` in config sets it too); `--survivors` aims new tests at the surviving mutants of the last `verify --cache` |
 | `lemmata trial [--spec <specId>] [--suite <name>]` | run the evidence drafts waiting for review (`.lemmata/drafts/`) against the current code and list each test that does not pass, with its first error; no model call, the drafts are not changed (edit them, run it again, then `lock --accept`). Like `--trial`, it runs unreviewed tests with only basic environment variables: not isolation |
 | `lemmata verify [--cache [--accept-timeouts]] [--no-mutation]` | run the evidence and grade each rule; `--cache` keeps per-rule mutation scores outside the repo (ignored when `CI` is set); `--accept-timeouts` serves a rule whose last mutation run timed out from the cache instead of running it again (a timeout is otherwise retried once); `--no-mutation` skips mutation testing for a quick check (rules grade at most L2; an L3 rule held only by mutation shows `mutation-not-run`) |
+| `lemmata conformance draft --rule <id...>` | draft each rule's shared case set with the LLM (`.lemmata/drafts/<ruleId>.cases.json` and a review file); review the expected outcomes, then `lock --accept` locks it in `.lemmata/conformance/`. Every implementation site runs it with a harness ([protocol and examples](docs/conformance-harness.md)) and `verify` grades the sites |
 | `lemmata check-plan [--plan <path>] [--spec <specId>]` | compare locked rules with an implementation plan and report the rules it does not cover |
 | `lemmata init [--spec <path\|specId>] [--expect <file>]` | audit existing code against spec rules (sends code to the model) |
 | `lemmata seed <commits...> [--force]` | turn old fix commits into draft patches that bring each bug back at HEAD |
@@ -82,6 +86,7 @@ Exit code 0 is a pass, 1 a failed check, 2 a usage or configuration error.
   config.yaml     settings (backend, cost ceiling, verify, suites, ...)
   rules/          locked rules
   contracts/      interface contracts for the evidence
+  conformance/    locked case sets that every implementation site of a rule runs
   drafts/         rules and evidence waiting for review
   seeds/          seeded-bug patches (seeds.yaml)
   reports/        verify, init and invert reports
@@ -91,11 +96,11 @@ Exit code 0 is a pass, 1 a failed check, 2 a usage or configuration error.
 
 Evidence tests live outside `.lemmata/`, in `tests/lemmata/` by default (`evidenceDir` in `config.yaml`; each package suite has its own).
 
-Commit `rules/`, `contracts/`, `config.yaml` and `lock.json`. Drafts, reports and temporary files are working state.
+Commit `rules/`, `contracts/`, `conformance/`, `config.yaml` and `lock.json`. Drafts, reports and temporary files are working state.
 
 ## Configuration
 
-See [docs/config.md](docs/config.md) for the `verify` keys, package suites and how to run evidence in a non-default vitest setup.
+See [docs/config.md](docs/config.md) for the `verify` keys, package suites, conformance sites and how to run evidence in a non-default vitest setup.
 
 ## Development
 

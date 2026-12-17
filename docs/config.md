@@ -638,3 +638,97 @@ and nothing is graded.
 has left. A file that also tags an active rule runs as before, fail-closed (its run errors, broken files and cheats
 still count against the whole run). The static cheat scan still covers every evidence file, run or not.
 `lemmata evidence` drafts no tests for superseded rules; `check-plan` and `init` leave them out.
+
+## Conformance across implementation sites
+
+A rule is often implemented more than once: the same validation in a web form and in the API, the same offline logic
+on web and on mobile, in other repos and other languages. Each implementation is a **site**. Every site runs one shared,
+locked case set through its real code with a small harness and reports what its code did; `verify` checks every site
+against the expected outcomes and the sites against each other. A rule with sites is green only when every site
+conforms. The harness side (case file, result file, `casesHash`, example harnesses in TypeScript and Python) is in
+[conformance-harness.md](conformance-harness.md).
+
+```yaml
+conformance:
+  maxReportAgeDays: 14
+  timeoutSeconds: 300
+  sites:
+    api:
+      label: Kotlin API (orders-service)
+      run: ./gradlew -q conformance
+      cwd: ../orders-service
+    web:
+      label: Angular checkout form
+      run: npx tsx conformance/harness.ts
+      outcomeMap:
+        'reject:*': reject
+    ios:
+      label: iOS app (its CI uploads the result)
+      report: ci-results/ios-*.json
+  rules:
+    R-money-001: [api, web, ios]
+```
+
+| key | default | meaning |
+|---|---|---|
+| `conformance.maxReportAgeDays` | `14` | Positive number. A self-reported result whose `ranAt` is older is `conformance-old:<site>`. Applies to `report` sites only: a `run` result is always fresh. |
+| `conformance.timeoutSeconds` | `300` | Positive integer. Time limit for each `run` command; past it the process tree is killed and the site is `conformance-error`. |
+| `conformance.sites.<id>` | | A site id matches `^[a-z0-9][a-z0-9-]*$`. `label` (required) says which repo and stack; then exactly one of `run` or `report`. |
+| `…<id>.run` | | A shell command lemmata runs (`cmd.exe` on Windows, `sh` elsewhere). `{cases}` is replaced by the locked case file's path and `{out}` by the path to write the result to; the same paths are in `LEMMATA_CASES` and `LEMMATA_OUT`, and the case set's hash in `LEMMATA_CASES_HASH`. lemmata quotes `{cases}` and `{out}` for you: write them bare (`"{cases}"` and `'{cases}'` also work). |
+| `…<id>.cwd` | repo root | `run` sites only. Working directory, relative to the repo root; a path outside the repo (another checkout) is allowed. A missing directory is `conformance-error`. |
+| `…<id>.report` | | A path or glob, relative to the repo root, where the site's own CI places its result file (lemmata fetches nothing). The newest matching file (by modification time) is read; an invalid newest file is an error, never replaced by an older one. No match is `conformance-missing`. |
+| `…<id>.outcomeMap` | none | Coarsens outcomes for a site that cannot say more, e.g. a form that only knows `reject`. Applied to the site's answers and to the expected outcomes before comparing. Exact key first, then the longest `prefix*` key. A value may only coarsen its key: it is the key without its trailing `*` (and `:`), or a `:`-ending prefix of it (`reject:*` → `reject`, `reject:auth:*` → `reject:auth`); `reject:*` → `accept` and a bare `*` key are refused at config load. |
+| `conformance.rules` | `{}` | Rule id → ids of the sites that implement it. Each site must be in `sites`, at most once per rule. A rule id that no rule set has stops `verify` with an error; a superseded rule is skipped. |
+
+Sites, mappings and case sets are locked: changing them needs `lock --accept --allow-changes`, like any locked change.
+
+**Case sets.** `lemmata conformance draft --rule <id...>` asks the model for a case set per rule (from the rule, its
+spec and the site labels) and writes `.lemmata/drafts/<ruleId>.cases.json` with a review file
+`<ruleId>.cases.review.md` listing every example and the first probe inputs. The rule must be locked, not superseded,
+and have sites in `conformance.rules`; a draft already there is kept (delete it to re-draft). Check every expected
+outcome (the examples are the oracle), edit the draft, then `lemmata lock --accept` locks it as
+`.lemmata/conformance/<ruleId>.cases.json`. A case set holds:
+
+- `outcomes`: the vocabulary of the rule: `accept`, `reject`, `reject:<code>`, `value`.
+- `examples` (the oracle): an `input` (any JSON) and `expect`, one of the outcomes or `{ "value": <JSON>, "tolerance": <n> }`
+  for a computed result (`tolerance`, optional, only on values: numbers within it are equal, at any depth; other values
+  compare as canonical JSON). `sites` limits an example to some sites; `notApplicable` excludes sites, each with a reason.
+- `probes`: generators (`string`, `integer`, `number`, `boolean`, `enum`, `object`, `array`, `const`, with ranges and
+  `edge` values), a `seed` (drafted from the rule id) and a `count` (at most 1000). `lock --accept` expands them into
+  `probeInputs`: edge values first, then random inputs, the same on every machine. Generated string lengths count UTF-16
+  code units. A probe has no expected outcome; every site it applies to must agree on it.
+
+A case set needs at least one example, and every site of the rule must be reached by an example: probes only show that
+sites agree, which they may also do on the same mistake, so they never make a rule green alone. `lock --accept` refuses
+(and `--allow-changes` cannot approve) a case set whose rule is not locked or being accepted, is superseded, has no
+sites, or that names a site the rule does not have or leaves a site without an example.
+
+**Collection.** `verify` (with or without `--no-mutation`) runs each `run` site's command with the locked case file,
+one site after another, and reads each `report` site's newest file. `invert` never runs sites. A `run` site of a rule
+with no locked case set is not run (`conformance-missing`). Each site prints a progress line on stderr
+(`conformance R-money-001 api: ran in 3s`, `... ios: reported 2d ago`, `... web: error <why>`); a failed command shows
+the last line it printed on stderr.
+
+**Grading.** Each failure is a reason on the rule:
+
+| reason | meaning |
+|---|---|
+| `conformance-missing:<site>` | No result: no file matches a `report` glob, or no locked cases to run. |
+| `conformance-stale:<site>` | The result's `casesHash` is not the locked case set's; its cases are not checked. The report shows both hashes. |
+| `conformance-old:<site>` | A self-reported result older than `maxReportAgeDays`. |
+| `conformance-error:<site>` | The harness failed (non-zero exit, timeout, no or invalid result file, missing `cwd`), the result is for another site, a self-reported `ranAt` is more than a day in the future, or a case names a site the rule does not have. |
+| `conformance-wrong:<site>:<case>` | An example's outcome or value differs from the expected one, or the site gave no line for a case. |
+| `conformance-diverge:<siteA>/<siteB>:<probe>` | The first pair of sites (by id) that disagree on a probe: different outcomes after either site's `outcomeMap`, different values, or one erred and the other did not. |
+| `conformance-no-cases` | No locked case set, or a site that no example reaches. |
+| `conformance-more:<n>` | More than 20 `wrong`/`diverge` reasons: the first 20 are listed, `n` more are not. |
+
+Any conformance reason makes the rule red when its criticality is in `blockOn`, yellow otherwise; it never lowers a
+color. A rule that also has TypeScript evidence keeps its level, with the sites beside it (`L3 / L3 · sites 3/3`). A
+rule with sites and no tagged tests is conformance-only: `no-evidence` does not apply, its sites alone decide, and its
+level shows `conformance / <target>` (lemmata has no witness or mutation there).
+
+**Report.** Under each rule with sites, `Conformance:` lists every site with its state and how the result arrived:
+`lemmata ran` for a `run` site, `self-reported <file>` for a `report` site, with its `commit` and age (`2d ago`). A
+self-reported result is the site's own word: lemmata did not run that code. Up to 10 failing cases follow, each with its
+input, the expected outcome (or `(probe)`) and what each site returned. The summary adds `conformance: <n> rules, <m>
+failing`.

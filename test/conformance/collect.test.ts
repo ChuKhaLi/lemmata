@@ -86,6 +86,38 @@ describe('run sites', () => {
     expect(r).toMatchObject({ site: 'web', via: 'ran' });
   });
 
+  // Users quote paths by habit; lemmata already quotes the env reference, so a quoted placeholder must not double it.
+  const forms = [
+    ['bare', '{cases} {out}'],
+    ['double-quoted', '"{cases}" "{out}"'],
+    ['single-quoted', "'{cases}' '{out}'"],
+  ];
+  it.each(forms)('a %s placeholder hands the harness the path', async (_form, args) => {
+    const odd = join(root, 'a b');
+    const cases = join(odd, 'cases.json');
+    await put(cases, '{"protocol":1}');
+    await put(
+      join(odd, 'h.js'),
+      `const fs = require('fs');
+       const [c, o] = process.argv.slice(2);
+       if (c !== process.env.LEMMATA_CASES || o !== process.env.LEMMATA_OUT) { console.error('mismatch ' + c); process.exit(4); }
+       fs.writeFileSync(o, ${JSON.stringify(result('web'))});`,
+    );
+    const r = await collectSite(odd, 'web', { label: 'web', run: `${node} h.js ${args}` }, cases, 20_000);
+    expect(r).toMatchObject({ site: 'web', via: 'ran' });
+  });
+
+  it('the harness gets the locked case set hash in LEMMATA_CASES_HASH', async () => {
+    await put(
+      join(root, 'hash.js'),
+      `const r = ${result('web')};
+       r.casesHash = process.env.LEMMATA_CASES_HASH;
+       require('fs').writeFileSync(process.env.LEMMATA_OUT, JSON.stringify(r));`,
+    );
+    const r = await collectSite(root, 'web', { label: 'web', run: `${node} hash.js` }, casesFile, 20_000, 'abc123');
+    expect(r).toMatchObject({ site: 'web', via: 'ran', result: { casesHash: 'abc123' } });
+  });
+
   it('exit 0 without a result file is an error', async () => {
     await put(join(root, 'none.js'), ``);
     const r = await collectSite(root, 'web', { label: 'web', run: `${node} none.js {out}` }, casesFile, 20_000);

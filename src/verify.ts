@@ -439,6 +439,7 @@ async function collectConformance(
   const conf = config.conformance;
   if (!conf) return grades;
   for (const p of plan) {
+    const hash = p.cases === null ? null : casesHash(p.cases);
     const results: SiteResult[] = [];
     for (const id of p.siteIds) {
       const site = conf.sites[id]!;
@@ -447,13 +448,13 @@ async function collectConformance(
       const r: SiteResult =
         p.cases === null && site.run !== undefined
           ? { site: id, problem: 'missing', detail: 'no locked cases to run' }
-          : await collectSite(root, id, site, p.file, conf.timeoutSeconds * 1000);
+          : await collectSite(root, id, site, p.file, conf.timeoutSeconds * 1000, hash ?? undefined);
       onProgress?.(progressLine(p.ruleId, r, Date.now() - start, Date.now()));
       results.push(r);
     }
     const grade = gradeConformance({
       cases: p.cases,
-      casesHash: p.cases === null ? null : casesHash(p.cases),
+      casesHash: hash,
       sites: conf.sites,
       siteIds: p.siteIds,
       results,

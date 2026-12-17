@@ -210,6 +210,11 @@ describe('gradeConformance', () => {
     expect(g.status.sites.find((s) => s.site === 'web')?.state).toBe('stale');
   });
 
+  it('a stale site names the locked hash, which a report site has to put in its result', () => {
+    const g = grade({ results: [res('api', good), res('web', [], { casesHash: 'old' }, 'reported')] });
+    expect(g.status.sites.find((s) => s.site === 'web')?.detail).toBe('ran cases old; the locked cases are h1');
+  });
+
   it('marks a self-reported result older than the limit old', () => {
     const ranAt = new Date(NOW - 15 * DAY).toISOString();
     const g = grade({ results: [res('api', good), res('web', good, { ranAt, commit: 'abc123' }, 'reported')] });

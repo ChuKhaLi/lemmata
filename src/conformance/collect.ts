@@ -20,10 +20,13 @@ const MAX_DETAIL = 200;
 /** Output kept per stream: the message that explains a failure is at the end. */
 const MAX_OUTPUT = 64 * 1024;
 
-/** Never throws for a site's own problems (bad command, timeout, unreadable file): those become `error` results. */
-export async function collectSite(root: string, siteId: string, site: Site, casesFile: string, timeoutMs: number): Promise<SiteResult> {
+/**
+ * Never throws for a site's own problems (bad command, timeout, unreadable file): those become `error` results.
+ * casesHash: the locked case set's hash, handed to a `run` site's harness as LEMMATA_CASES_HASH.
+ */
+export async function collectSite(root: string, siteId: string, site: Site, casesFile: string, timeoutMs: number, casesHash?: string): Promise<SiteResult> {
   try {
-    if (site.run !== undefined) return await runSite(root, siteId, site.run, site.cwd, casesFile, timeoutMs);
+    if (site.run !== undefined) return await runSite(root, siteId, site.run, site.cwd, casesFile, timeoutMs, casesHash);
     if (site.report !== undefined) return await reportedSite(root, siteId, site.report);
     return { site: siteId, problem: 'error', detail: 'site has neither run nor report' };
   } catch (e) {
@@ -52,6 +55,14 @@ function envRef(name: string): string {
   return process.platform === 'win32' ? `"%${name}%"` : `"$${name}"`;
 }
 
+/**
+ * `{name}`, `"{name}"` and `'{name}'` all become the quoted env reference: a quote kept around it would double the
+ * quoting, and POSIX shells do not expand `$VAR` inside single quotes.
+ */
+function placeholder(command: string, name: string, env: string): string {
+  return command.replace(new RegExp(`(["'])\\{${name}\\}\\1|\\{${name}\\}`, 'g'), () => envRef(env));
+}
+
 function removeDir(dir: string): void {
   try {
     rmSync(dir, { recursive: true, force: true });
@@ -62,14 +73,24 @@ function removeDir(dir: string): void {
 
 type Exit = { code: number | null; signal: NodeJS.Signals | null; timedOut: boolean; stdout: string; stderr: string; spawnError?: Error };
 
-async function runSite(root: string, siteId: string, run: string, cwdRel: string | undefined, casesFile: string, timeoutMs: number): Promise<SiteResult> {
+async function runSite(
+  root: string,
+  siteId: string,
+  run: string,
+  cwdRel: string | undefined,
+  casesFile: string,
+  timeoutMs: number,
+  casesHash: string | undefined,
+): Promise<SiteResult> {
   const cwd = path.resolve(root, cwdRel ?? '.');
   if (!isDir(cwd)) return { site: siteId, problem: 'error', detail: `cwd not found: ${cwd}` };
   const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-site-'));
   try {
     const out = path.join(dir, `${siteId}.result.json`);
-    const command = run.replace(/\{cases\}/g, envRef('LEMMATA_CASES')).replace(/\{out\}/g, envRef('LEMMATA_OUT'));
-    const exit = await spawnHarness(command, cwd, { ...process.env, LEMMATA_CASES: casesFile, LEMMATA_OUT: out }, timeoutMs, dir);
+    const command = placeholder(placeholder(run, 'cases', 'LEMMATA_CASES'), 'out', 'LEMMATA_OUT');
+    // The hash saves each harness from reimplementing lemmata's canonical JSON to fill in its result header.
+    const env = { ...process.env, LEMMATA_CASES: casesFile, LEMMATA_OUT: out, ...(casesHash !== undefined ? { LEMMATA_CASES_HASH: casesHash } : {}) };
+    const exit = await spawnHarness(command, cwd, env, timeoutMs, dir);
     if (exit.spawnError) return { site: siteId, problem: 'error', detail: oneLine(`could not start: ${exit.spawnError.message}`) };
     if (exit.timedOut) return { site: siteId, problem: 'error', detail: `timed out after ${timeoutMs / 1000} s` };
     if (exit.code !== 0) {
