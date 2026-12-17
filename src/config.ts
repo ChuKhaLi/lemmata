@@ -320,7 +320,11 @@ const ConfigSchema = z
                 run: z.string().min(1).optional(),
                 cwd: z.string().min(1).optional(),
                 report: z.string().min(1).optional(),
-                outcomeMap: z.record(z.string().min(1), z.string().min(1)).optional(),
+                // A bare `*` would swallow every outcome, hiding real mismatches.
+                outcomeMap: z
+                  .record(z.string().min(1), z.string().min(1))
+                  .refine((m) => !('*' in m), { message: 'outcomeMap key "*" matches everything; use a prefix such as "reject:*"' })
+                  .optional(),
               })
               .strict(),
           )

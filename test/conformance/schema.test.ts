@@ -82,6 +82,11 @@ describe('conformance config', () => {
     await expect(loadConfig(root)).rejects.toThrow(/R-a-001.*"web" more than once/);
   });
 
+  it('a bare * outcomeMap key is an error', async () => {
+    await writeCfg(['conformance:', '  sites:', '    web:', '      label: w', '      run: x', '      outcomeMap:', "        '*': reject"]);
+    await expect(loadConfig(root)).rejects.toThrow(/outcomeMap.*\*/);
+  });
+
   it('cwd on a report site is an error', async () => {
     await writeCfg(['conformance:', '  sites:', '    ios:', '      label: i', '      report: r.json', '      cwd: x']);
     await expect(loadConfig(root)).rejects.toThrow(/cwd/);
