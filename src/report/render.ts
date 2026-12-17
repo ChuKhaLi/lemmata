@@ -59,7 +59,10 @@ function sitesNote(s: RuleStatus, registered: readonly string[] | undefined): st
   const c = s.conformance;
   if (!c) return '';
   const own = registered === undefined ? c.sites : c.sites.filter((x) => registered.includes(x.site));
-  return ` · sites ${own.filter((x) => x.state === 'ok').length}/${registered?.length ?? own.length}`;
+  const passing = own.filter((x) => x.state === 'ok');
+  // lemmata did not see a self-reported site run: a pass resting on one must say so where the pass is shown.
+  const reported = passing.filter((x) => x.via === 'reported').length;
+  return ` · sites ${passing.length}/${registered?.length ?? own.length}${reported > 0 ? ` (${reported} self-reported)` : ''}`;
 }
 
 function levelCell(s: RuleStatus, registered: readonly string[] | undefined): string {
@@ -230,7 +233,9 @@ export function renderSummary(
   const withSites = all.flatMap(({ statuses }) => statuses.filter((s) => s.conformance !== undefined));
   if (withSites.length > 0) {
     const failing = withSites.filter((s) => s.reasons.some((r) => r.startsWith('conformance-'))).length;
-    lines.push(`conformance: ${withSites.length} rule${withSites.length === 1 ? '' : 's'}, ${failing} failing`);
+    const reported = withSites.flatMap((s) => s.conformance!.sites).filter((x) => x.state === 'ok' && x.via === 'reported').length;
+    const reportedNote = reported > 0 ? `, ${reported} passing site${reported === 1 ? '' : 's'} self-reported` : '';
+    lines.push(`conformance: ${withSites.length} rule${withSites.length === 1 ? '' : 's'}, ${failing} failing${reportedNote}`);
   }
   const blocking = opts.blocking ?? [];
   lines.push(...blocking);

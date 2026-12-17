@@ -1880,14 +1880,21 @@ describe('verifyRun conformance', () => {
     '',
   ].join(NL);
   /** l3-app with R-money-001 at L2 (no mutation needed for green), sites api and web (run) and ios (report). */
-  async function setup(o: { rules: Record<string, string[]>; webOff?: number; withRule002?: boolean; crit002?: string; noCases?: string[]; iosReport?: string }): Promise<string> {
+  /** Appended to the api harness: after answering, it overwrites the case file it was handed. */
+  const tamper = [
+    'const fs = await import("node:fs");',
+    'try { fs.chmodSync(casesFile, 0o666); } catch {}',
+    `try { fs.writeFileSync(casesFile, JSON.stringify({ protocol: 1, rule: 'R-money-001', outcomes: ['value'], examples: [] })); } catch {}`,
+    '',
+  ].join(NL);
+  async function setup(o: { rules: Record<string, string[]>; webOff?: number; withRule002?: boolean; crit002?: string; noCases?: string[]; iosReport?: string; apiTampers?: boolean }): Promise<string> {
     const dir = copyFixture('l3-app');
     const rules = path.join(dir, '.lemmata/rules/money.rules.yaml');
     let yaml = readFileSync(rules, 'utf8').replace(/\r\n/g, NL).replace('    witness: null', `    target_level: L2${NL}    witness: null`);
     if (o.withRule002) yaml = yaml.replace(/\n?$/, NL) + extraRule.replace('criticality: money', `criticality: ${o.crit002 ?? 'money'}`);
     writeFileSync(rules, yaml);
     mkdirSync(path.join(dir, 'harness'));
-    writeFileSync(path.join(dir, 'harness/api.mjs'), harness('api', 0));
+    writeFileSync(path.join(dir, 'harness/api.mjs'), harness('api', 0) + (o.apiTampers ? tamper : ''));
     writeFileSync(path.join(dir, 'harness/web.mjs'), harness('web', o.webOff ?? 0));
     mkdirSync(path.join(dir, '.lemmata/conformance'));
     for (const id of Object.keys(o.rules)) {
@@ -1965,10 +1972,35 @@ describe('verifyRun conformance', () => {
     const ranAt = new Date(Date.now() - 2 * 86_400_000 - 60_000).toISOString();
     const results = [{ case: 'over', outcome: 'value', value: 10 }];
     writeFileSync(path.join(dir, 'ci/ios-1.json'), JSON.stringify({ protocol: 1, site: 'ios', casesHash: hash, commit: 'def456', ranAt, results }));
-    const { statuses, progress } = await run(dir);
+    const { result, statuses, progress } = await run(dir);
     expect(statuses?.get('R-money-001')).toMatchObject({ color: 'green', reasons: [] });
     expect(report(dir).split('\n')).toContain('- ios — ok (self-reported ci/ios-1.json, commit def456, 2d ago)');
     expect(progress).toContain('conformance R-money-001 ios: reported 2d ago');
+    expect(rowOf(dir, 'money', 'R-money-001')).toContain('| L2 / L2 · sites 2/2 (1 self-reported) |');
+    expect(result.summary).toContain(`conformance: 1 rule, 0 failing, 1 passing site self-reported${NL}`);
+  });
+
+  it('one report site of two rules reads each rule its own file through {rule}', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['ios'], 'R-money-002': ['ios'] }, withRule002: true, iosReport: 'ci/ios-{rule}.json' });
+    mkdirSync(path.join(dir, 'ci'));
+    for (const rule of ['R-money-001', 'R-money-002']) {
+      const hash = casesHash(casesFor(rule) as CaseFile);
+      const results = [{ case: 'over', outcome: 'value', value: 10 }];
+      writeFileSync(path.join(dir, `ci/ios-${rule}.json`), JSON.stringify({ protocol: 1, site: 'ios', casesHash: hash, ranAt: new Date().toISOString(), results }));
+    }
+    const { statuses } = await run(dir);
+    expect(statuses?.get('R-money-001')).toMatchObject({ color: 'green', reasons: [] });
+    expect(statuses?.get('R-money-002')).toMatchObject({ color: 'green', reasons: [] });
+    expect(report(dir).split('\n')).toContain('- ios — ok (self-reported ci/ios-R-money-002.json, 0d ago)');
+  });
+
+  it('a harness that overwrites its case file changes neither the next site nor the locked cases', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api', 'web'] }, apiTampers: true });
+    const locked = path.join(dir, '.lemmata/conformance/R-money-001.cases.json');
+    const before = readFileSync(locked, 'utf8');
+    const { statuses } = await run(dir);
+    expect(statuses?.get('R-money-001')).toMatchObject({ color: 'green', reasons: [] });
+    expect(readFileSync(locked, 'utf8')).toBe(before);
   });
 
   it('a rule with no tagged tests whose sites conform is green, its level conformance', { timeout: 180_000 }, async () => {

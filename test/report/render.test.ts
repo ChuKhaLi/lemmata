@@ -454,6 +454,14 @@ describe('conformance in the report', () => {
     expect(lines).toContain('… and 2 more failing cases');
   });
 
+  it('says how many passing sites only reported their result', () => {
+    const sites = [ok('api'), ok('ios', { via: 'reported' }), ok('android', { via: 'reported', state: 'old' })];
+    const md = renderMarkdown(set(), [st('R-a-001', 'yellow', { achieved: 'L2', reasons: ['conformance-old:android'], conformance: conf(sites) })]);
+    expect(rowOf(md, 'R-a-001')).toContain('| L2 / L2 (not accepted) · sites 2/3 (1 self-reported) |');
+    const only = st('R-a-001', 'green', { achieved: 'L0', conformance: conf([ok('ios', { via: 'reported' })], { conformanceOnly: true }) });
+    expect(rowOf(renderMarkdown(set(), [only]), 'R-a-001')).toContain('| conformance / L2 · sites 1/1 (1 self-reported) |');
+  });
+
   it('no Conformance block for a rule without sites', () => {
     expect(renderMarkdown(set(), [st('R-a-001', 'red')])).not.toContain('Conformance:');
   });
@@ -473,6 +481,22 @@ describe('renderSummary conformance line', () => {
       },
     ]);
     expect(out.trimEnd().split('\n').slice(-2)).toEqual(['conformance: 2 rules, 1 failing', 'OK']);
+  });
+  it('counts the passing sites that were self-reported', () => {
+    const site = (s: string, via: 'ran' | 'reported', state: SiteState['state'] = 'ok'): SiteState => ({ site: s, state, via });
+    const conf = (sites: SiteState[]): ConformanceStatus => ({ sites, failures: [], conformanceOnly: false });
+    const out = renderSummary([
+      {
+        set: set(),
+        statuses: [
+          st('R-a-001', 'green', { conformance: conf([site('api', 'ran'), site('ios', 'reported')]) }),
+          st('R-a-002', 'green', { conformance: conf([site('ios', 'reported'), site('web', 'reported', 'old')]) }),
+        ],
+      },
+    ]);
+    expect(out).toContain('conformance: 2 rules, 0 failing, 2 passing sites self-reported\n');
+    const one = renderSummary([{ set: set(), statuses: [st('R-a-001', 'green', { conformance: conf([site('ios', 'reported')]) })] }]);
+    expect(one).toContain('conformance: 1 rule, 0 failing, 1 passing site self-reported\n');
   });
   it('no line when no rule has sites', () => {
     expect(renderSummary([{ set: set(), statuses: [st('R-a-001', 'green')] }])).not.toContain('conformance:');

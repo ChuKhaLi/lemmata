@@ -163,7 +163,7 @@ describe('conformance end to end', () => {
     const green = await verifyRun(dir, vitestAdapter, { mutation: false, conformance: true });
     expect(green.statuses?.get(RULE)).toMatchObject({ color: 'green', reasons: [] });
     expect(green.result.exitCode).toBe(0);
-    expect(green.result.summary).toContain(`conformance: 1 rule, 0 failing${NL}`);
+    expect(green.result.summary).toContain(`conformance: 1 rule, 0 failing, 1 passing site self-reported${NL}`);
   });
 
   const python = ['python3', 'python'].find((bin) => spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout?.startsWith('Python 3'));
