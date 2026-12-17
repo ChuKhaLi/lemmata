@@ -1,0 +1,201 @@
+import type { Config, Site } from '../config.js';
+import type { Color, RuleStatus } from '../grade/grade.js';
+import type { SiteResult } from './collect.js';
+import { normaliseOutcome, ranAtMs, type ResultFile } from './results.js';
+import type { CaseFile } from './schema.js';
+import { canonicalJson } from './store.js';
+
+export type SiteState = {
+  site: string;
+  state: 'ok' | 'missing' | 'stale' | 'old' | 'error' | 'failing';
+  via?: 'ran' | 'reported';
+  commit?: string;
+  ageDays?: number;
+  detail?: string;
+};
+/** bySite: what each applicable site returned (its result line without the case id; null when it gave none). */
+export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown> };
+/** conformanceOnly: the rule has no TypeScript evidence, so its sites alone decide its color. */
+export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean };
+export type ConformanceGrade = { reasons: string[]; status: Omit<ConformanceStatus, 'conformanceOnly'> };
+
+export type GradeConformanceInput = {
+  cases: CaseFile | null;
+  casesHash: string | null;
+  sites: Record<string, Site>;
+  siteIds: string[];
+  results: SiteResult[];
+  now: number;
+  maxReportAgeDays: number;
+};
+
+const DAY_MS = 86_400_000;
+/** A rule with many wrong cases would bury the rest of the report; the failures list keeps the detail. */
+const MAX_CASE_REASONS = 20;
+const MAX_FAILURES = 50;
+
+type Line = ResultFile['results'][number];
+
+const shown = (line: Line | undefined): unknown => {
+  if (line === undefined) return null;
+  const { case: _, ...rest } = line;
+  return rest;
+};
+
+/** Numbers within tolerance (when given) count as equal, at any depth; everything else compares as canonical JSON. */
+function sameValue(a: unknown, b: unknown, tolerance: number | undefined): boolean {
+  if (tolerance === undefined) return canonicalJson(a) === canonicalJson(b);
+  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) <= tolerance;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => sameValue(x, b[i], tolerance));
+  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (isObj(a) && isObj(b)) {
+    const keys = Object.keys(a).sort();
+    return canonicalJson(keys) === canonicalJson(Object.keys(b).sort()) && keys.every((k) => sameValue(a[k], b[k], tolerance));
+  }
+  return canonicalJson(a) === canonicalJson(b);
+}
+
+/** Pure. Checks each site's result against the locked cases' expected outcomes and, for probes, against each other. */
+export function gradeConformance(input: GradeConformanceInput): ConformanceGrade {
+  const { cases, casesHash, sites, siteIds, now, maxReportAgeDays } = input;
+  const siteReasons: string[] = [];
+  const caseReasons: string[] = [];
+  const failures: CaseFailure[] = [];
+  const states: SiteState[] = [];
+  // Sites whose result is current: only these have their cases checked.
+  const checked = new Map<string, ResultFile>();
+
+  for (const id of siteIds) {
+    const r = input.results.find((x) => x.site === id);
+    if (r === undefined) {
+      states.push({ site: id, state: 'missing', detail: 'no result' });
+      siteReasons.push(`conformance-missing:${id}`);
+      continue;
+    }
+    if ('problem' in r) {
+      states.push({ site: id, state: r.problem, detail: r.detail });
+      siteReasons.push(`conformance-${r.problem}:${id}`);
+      continue;
+    }
+    const file = r.result;
+    const base: SiteState = { site: id, state: 'ok', via: r.via, ...(file.commit !== undefined ? { commit: file.commit } : {}) };
+    // A `ran` result is fresh by construction; only a self-reported one can be left behind by its CI.
+    const age = now - ranAtMs(file);
+    if (r.via === 'reported') base.ageDays = Math.floor(age / DAY_MS);
+    if (file.site !== id) {
+      states.push({ ...base, state: 'error', detail: `result is for site ${file.site}` });
+      siteReasons.push(`conformance-error:${id}`);
+    } else if (cases === null) {
+      states.push(base);
+    } else if (file.casesHash !== casesHash) {
+      states.push({ ...base, state: 'stale' });
+      siteReasons.push(`conformance-stale:${id}`);
+    } else if (r.via === 'reported' && age > maxReportAgeDays * DAY_MS) {
+      states.push({ ...base, state: 'old' });
+      siteReasons.push(`conformance-old:${id}`);
+    } else {
+      states.push(base);
+      checked.set(id, file);
+    }
+  }
+
+  if (cases === null) return { reasons: [...siteReasons, 'conformance-no-cases'], status: { sites: states, failures: [] } };
+
+  const failing = new Set<string>();
+  const lineOf = (site: string, caseId: string): Line | undefined => checked.get(site)!.results.find((l) => l.case === caseId);
+  const outcome = (site: string, line: Line): string =>
+    line.error !== undefined ? `error:${line.error}` : normaliseOutcome(line.outcome!, sites[site]?.outcomeMap);
+  const applicable = (only: string[] | undefined, notApplicable: Record<string, string> | undefined): string[] =>
+    siteIds.filter((s) => checked.has(s) && (only === undefined || only.includes(s)) && !(notApplicable && s in notApplicable));
+
+  for (const ex of cases.examples) {
+    const at = applicable(ex.sites, ex.notApplicable);
+    const wrongAt = at.filter((site) => {
+      const line = lineOf(site, ex.id);
+      if (line === undefined) return true;
+      const got = outcome(site, line);
+      if (typeof ex.expect === 'string') return got !== normaliseOutcome(ex.expect, sites[site]?.outcomeMap);
+      return got !== 'value' || !sameValue(line.value, ex.expect.value, ex.expect.tolerance);
+    });
+    if (wrongAt.length === 0) continue;
+    for (const site of wrongAt) {
+      caseReasons.push(`conformance-wrong:${site}:${ex.id}`);
+      failing.add(site);
+    }
+    failures.push({ caseId: ex.id, input: ex.input, expected: ex.expect, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, ex.id))])) });
+  }
+
+  for (const probe of cases.probeInputs ?? []) {
+    const at = applicable(probe.sites, undefined);
+    const missing = at.filter((s) => lineOf(s, probe.id) === undefined);
+    for (const site of missing) {
+      caseReasons.push(`conformance-wrong:${site}:${probe.id}`);
+      failing.add(site);
+    }
+    const answered = at.filter((s) => !missing.includes(s)).sort();
+    const pair = firstDivergence(answered, (s) => lineOf(s, probe.id)!, sites);
+    if (pair !== undefined) {
+      caseReasons.push(`conformance-diverge:${pair[0]}/${pair[1]}:${probe.id}`);
+      failing.add(pair[0]).add(pair[1]);
+    }
+    if (missing.length > 0 || pair !== undefined) {
+      failures.push({ caseId: probe.id, input: probe.input, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, probe.id))])) });
+    }
+  }
+
+  const capped =
+    caseReasons.length > MAX_CASE_REASONS
+      ? [...caseReasons.slice(0, MAX_CASE_REASONS), `conformance-more:${caseReasons.length - MAX_CASE_REASONS}`]
+      : caseReasons;
+  return {
+    reasons: [...siteReasons, ...capped],
+    status: {
+      sites: states.map((s) => (failing.has(s.site) ? { ...s, state: 'failing' as const } : s)),
+      failures: failures.slice(0, MAX_FAILURES),
+    },
+  };
+}
+
+/**
+ * Probes have no oracle: two sites agree when their outcomes match after either site's outcomeMap (a site that coarsens
+ * `reject:*` to `reject` cannot say more), values match as canonical JSON, and both errored (messages differ by stack).
+ */
+function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record<string, Site>): [string, string] | undefined {
+  const agree = (a: string, b: string): boolean => {
+    const la = line(a);
+    const lb = line(b);
+    if (la.error !== undefined || lb.error !== undefined) return la.error !== undefined && lb.error !== undefined;
+    const coarse = (o: string, first: Site | undefined, second: Site | undefined) =>
+      normaliseOutcome(normaliseOutcome(o, first?.outcomeMap), second?.outcomeMap);
+    const sameOutcome =
+      coarse(la.outcome!, sites[a], sites[b]) === coarse(lb.outcome!, sites[a], sites[b]) ||
+      coarse(la.outcome!, sites[b], sites[a]) === coarse(lb.outcome!, sites[b], sites[a]);
+    if (!sameOutcome) return false;
+    return la.outcome !== 'value' || lb.outcome !== 'value' || canonicalJson(la.value) === canonicalJson(lb.value);
+  };
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) if (!agree(ids[i]!, ids[j]!)) return [ids[i]!, ids[j]!];
+  }
+  return undefined;
+}
+
+const isConformanceReason = (r: string): boolean => r.startsWith('conformance-');
+const COLOR_RANK: Record<Color, number> = { green: 0, yellow: 1, red: 2 };
+
+/**
+ * Merges a rule's conformance grade into its status. A rule with no TypeScript tests is conformance-only: `no-evidence`
+ * is expected there, so it is dropped and the sites alone decide, unless something else forced it red.
+ */
+export function applyConformance(status: RuleStatus, c: ConformanceGrade, config: Config): RuleStatus {
+  const conformanceOnly = status.tests.length === 0;
+  const own = status.reasons.filter((r) => !isConformanceReason(r) && !(conformanceOnly && r === 'no-evidence'));
+  const reasons = [...new Set([...own, ...c.reasons])];
+  const blocking: Color = config.blockOn.includes(status.rule.criticality) ? 'red' : 'yellow';
+
+  // With no tests every reason gradeRules gives besides no-evidence forces red (lock, cheat, run error, broken file),
+  // so a conformance-only rule may start from green only when none is left: fail closed rather than list them here.
+  const start: Color = conformanceOnly && own.length === 0 ? 'green' : status.color;
+  // Never lowers the start color: a rule is green only when its tests (if any) and its sites all are.
+  const color = c.reasons.length > 0 && COLOR_RANK[blocking] > COLOR_RANK[start] ? blocking : start;
+  return { ...status, color, reasons, conformance: { ...c.status, conformanceOnly } };
+}

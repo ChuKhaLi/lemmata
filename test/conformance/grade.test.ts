@@ -1,0 +1,253 @@
+import { describe, expect, it } from 'vitest';
+import { applyConformance, gradeConformance } from '../../src/conformance/grade.js';
+import type { CaseFile } from '../../src/conformance/schema.js';
+import type { SiteResult } from '../../src/conformance/collect.js';
+import type { ResultFile } from '../../src/conformance/results.js';
+import type { Config, Site } from '../../src/config.js';
+import type { RuleStatus } from '../../src/grade/grade.js';
+import type { Rule } from '../../src/rules/schema.js';
+
+const DAY = 86_400_000;
+const NOW = Date.parse('2026-12-17T12:00:00Z');
+const HASH = 'h1';
+
+const cases: CaseFile = {
+  protocol: 1,
+  rule: 'R-a-001',
+  outcomes: ['accept', 'reject:too-long', 'value'],
+  examples: [
+    { id: 'e1', input: 'ok', expect: 'accept' },
+    { id: 'e2', input: 'x'.repeat(300), expect: 'reject:too-long' },
+  ],
+  probeInputs: [{ id: 'p1', input: 'probe' }],
+};
+
+const sites: Record<string, Site> = {
+  api: { label: 'API', run: 'node api.js' },
+  web: { label: 'Web', report: 'web/*.json' },
+};
+
+type Line = ResultFile['results'][number];
+const good: Line[] = [
+  { case: 'e1', outcome: 'accept' },
+  { case: 'e2', outcome: 'reject:too-long' },
+  { case: 'p1', outcome: 'accept' },
+];
+
+function res(site: string, results: Line[], over: Partial<ResultFile> = {}, via: 'ran' | 'reported' = 'ran'): SiteResult {
+  return {
+    site,
+    via,
+    file: `/tmp/${site}.json`,
+    mtimeMs: NOW,
+    result: { protocol: 1, site, casesHash: HASH, ranAt: '2026-12-17T11:00:00Z', results, ...over },
+  };
+}
+
+function grade(over: Partial<Parameters<typeof gradeConformance>[0]> = {}) {
+  return gradeConformance({
+    cases,
+    casesHash: HASH,
+    sites,
+    siteIds: ['api', 'web'],
+    results: [res('api', good), res('web', good, {}, 'reported')],
+    now: NOW,
+    maxReportAgeDays: 14,
+    ...over,
+  });
+}
+
+const replace = (lines: Line[], line: Line): Line[] => lines.map((l) => (l.case === line.case ? line : l));
+
+describe('gradeConformance', () => {
+  it('gives no reasons when every site matches', () => {
+    const g = grade();
+    expect(g.reasons).toEqual([]);
+    expect(g.status.failures).toEqual([]);
+    expect(g.status.sites.map((s) => [s.site, s.state, s.via])).toEqual([
+      ['api', 'ok', 'ran'],
+      ['web', 'ok', 'reported'],
+    ]);
+  });
+
+  it('names the site and case an example is wrong at, with what each site returned', () => {
+    const g = grade({ results: [res('api', good), res('web', replace(good, { case: 'e2', outcome: 'accept' }), {}, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-wrong:web:e2']);
+    expect(g.status.sites.find((s) => s.site === 'web')?.state).toBe('failing');
+    expect(g.status.sites.find((s) => s.site === 'api')?.state).toBe('ok');
+    expect(g.status.failures).toEqual([
+      { caseId: 'e2', input: 'x'.repeat(300), expected: 'reject:too-long', bySite: { api: { outcome: 'reject:too-long' }, web: { outcome: 'accept' } } },
+    ]);
+  });
+
+  it('counts a missing result line and a harness error as wrong', () => {
+    const lines = good.filter((l) => l.case !== 'e1');
+    const g = grade({ results: [res('api', lines), res('web', replace(good, { case: 'e2', error: 'boom' }), {}, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-wrong:api:e1', 'conformance-wrong:web:e2']);
+    expect(g.status.failures.find((f) => f.caseId === 'e1')?.bySite.api).toBeNull();
+  });
+
+  it('applies the site outcomeMap, so a coarse reject matches reject:too-long', () => {
+    const coarse = { ...sites, web: { ...sites.web!, outcomeMap: { 'reject:*': 'reject' } } };
+    const g = grade({ sites: coarse, results: [res('api', good), res('web', replace(good, { case: 'e2', outcome: 'reject' }), {}, 'reported')] });
+    expect(g.reasons).toEqual([]);
+  });
+
+  it('reports the first diverging pair for a probe', () => {
+    const g = grade({ results: [res('api', good), res('web', replace(good, { case: 'p1', outcome: 'reject:too-long' }), {}, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-diverge:api/web:p1']);
+    expect(g.status.failures).toEqual([
+      { caseId: 'p1', input: 'probe', bySite: { api: { outcome: 'accept' }, web: { outcome: 'reject:too-long' } } },
+    ]);
+  });
+
+  it('compares probes through outcome maps and treats two errors as equal', () => {
+    const coarse = { ...sites, web: { ...sites.web!, outcomeMap: { 'reject:*': 'reject' } } };
+    const a = replace(good, { case: 'p1', outcome: 'reject:too-long' });
+    expect(grade({ sites: coarse, results: [res('api', a), res('web', replace(good, { case: 'p1', outcome: 'reject' }), {}, 'reported')] }).reasons).toEqual([]);
+    const e1 = replace(good, { case: 'p1', error: 'one' });
+    const e2 = replace(good, { case: 'p1', error: 'two' });
+    expect(grade({ results: [res('api', e1), res('web', e2, {}, 'reported')] }).reasons).toEqual([]);
+    expect(grade({ results: [res('api', e1), res('web', good, {}, 'reported')] }).reasons).toEqual(['conformance-diverge:api/web:p1']);
+  });
+
+  it('never compares a probe that applies to one site', () => {
+    const one = { ...cases, probeInputs: [{ id: 'p1', input: 'probe', sites: ['api'] }] };
+    const g = grade({ cases: one, results: [res('api', good), res('web', replace(good, { case: 'p1', outcome: 'reject:too-long' }), {}, 'reported')] });
+    expect(g.reasons).toEqual([]);
+  });
+
+  it('skips sites a case does not apply to', () => {
+    const scoped: CaseFile = {
+      ...cases,
+      examples: [
+        { id: 'e1', input: 'ok', expect: 'accept', sites: ['api'] },
+        { id: 'e2', input: 'x', expect: 'reject:too-long', notApplicable: { web: 'web truncates' } },
+      ],
+    };
+    const g = grade({ cases: scoped, results: [res('api', good), res('web', [{ case: 'p1', outcome: 'accept' }], {}, 'reported')] });
+    expect(g.reasons).toEqual([]);
+  });
+
+  it('marks a site with another case hash stale and does not check its cases', () => {
+    const g = grade({ results: [res('api', good), res('web', [], { casesHash: 'old' }, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-stale:web']);
+    expect(g.status.sites.find((s) => s.site === 'web')?.state).toBe('stale');
+  });
+
+  it('marks a self-reported result older than the limit old', () => {
+    const ranAt = new Date(NOW - 15 * DAY).toISOString();
+    const g = grade({ results: [res('api', good), res('web', good, { ranAt, commit: 'abc123' }, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-old:web']);
+    expect(g.status.sites.find((s) => s.site === 'web')).toMatchObject({ state: 'old', ageDays: 15, commit: 'abc123', via: 'reported' });
+  });
+
+  it('never marks a result lemmata ran old', () => {
+    const ranAt = new Date(NOW - 30 * DAY).toISOString();
+    expect(grade({ results: [res('api', good, { ranAt }), res('web', good, {}, 'reported')] }).reasons).toEqual([]);
+  });
+
+  it('turns missing, errored and absent results into reasons', () => {
+    const g = grade({
+      siteIds: ['api', 'web', 'ios', 'cli'],
+      sites: { ...sites, ios: { label: 'iOS', report: 'ios.json' }, cli: { label: 'CLI', run: 'x' } },
+      results: [
+        { site: 'api', problem: 'error', detail: 'exit 1' },
+        { site: 'web', problem: 'missing', detail: 'no file matches web/*.json' },
+        res('ios', good, { site: 'android' }, 'reported'),
+      ],
+    });
+    expect(g.reasons).toEqual(['conformance-error:api', 'conformance-missing:web', 'conformance-error:ios', 'conformance-missing:cli']);
+    expect(g.status.sites.find((s) => s.site === 'ios')).toMatchObject({ state: 'error', detail: 'result is for site android' });
+  });
+
+  it('accepts a value within the tolerance and rejects one outside it', () => {
+    const valued: CaseFile = { ...cases, examples: [{ id: 'v1', input: 2, expect: { value: { total: 1.5 }, tolerance: 0.01 } }], probeInputs: [] };
+    const at = (v: number) => grade({ cases: valued, results: [res('api', [{ case: 'v1', outcome: 'value', value: { total: v } }]), res('web', [{ case: 'v1', outcome: 'value', value: { total: 1.5 } }], {}, 'reported')] });
+    expect(at(1.505).reasons).toEqual([]);
+    expect(at(1.6).reasons).toEqual(['conformance-wrong:api:v1']);
+  });
+
+  it('compares values exactly after canonical JSON without a tolerance', () => {
+    const valued: CaseFile = { ...cases, examples: [{ id: 'v1', input: 2, expect: { value: { a: 1, b: 2 } } }], probeInputs: [] };
+    const g = grade({ cases: valued, results: [res('api', [{ case: 'v1', outcome: 'value', value: { b: 2, a: 1 } }]), res('web', [{ case: 'v1', outcome: 'value', value: { a: 1, b: 3 } }], {}, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-wrong:web:v1']);
+  });
+
+  it('caps the case reasons and says how many more there are', () => {
+    const many: CaseFile = { ...cases, examples: Array.from({ length: 30 }, (_, i) => ({ id: `e${i}`, input: i, expect: 'accept' })), probeInputs: [] };
+    const g = grade({ cases: many, results: [res('api', []), res('web', [], {}, 'reported')] });
+    expect(g.reasons).toHaveLength(21);
+    expect(g.reasons[20]).toBe('conformance-more:40');
+    expect(g.status.failures).toHaveLength(30);
+  });
+
+  it('says when the rule has no locked cases', () => {
+    expect(grade({ cases: null, casesHash: null }).reasons).toEqual(['conformance-no-cases']);
+  });
+});
+
+const config = { blockOn: ['money', 'security', 'data-loss'] } as Config;
+function rule(over: Partial<Rule> = {}): Rule {
+  return {
+    id: 'R-a-001',
+    statement: 's',
+    source: { file: 'spec.md', line: 1 },
+    kind: 'behavior',
+    criticality: 'normal',
+    pinned: {},
+    target_level: 'L2',
+    witness: 'w',
+    ...over,
+  };
+}
+function status(over: Partial<RuleStatus> = {}): RuleStatus {
+  return {
+    rule: rule(),
+    achieved: 'L2',
+    color: 'green',
+    reasons: [],
+    tests: [{ file: 'tests/lemmata/a.test.ts', name: 'n', status: 'pass', ruleIds: ['R-a-001'] }],
+    property: null,
+    mutation: null,
+    ...over,
+  };
+}
+const ok = { reasons: [], status: { sites: [{ site: 'api', state: 'ok' as const, via: 'ran' as const }], failures: [] } };
+const wrong = { reasons: ['conformance-wrong:web:e2'], status: { sites: [], failures: [] } };
+
+describe('applyConformance', () => {
+  it('turns a green rule with tests red when a site is wrong and the criticality blocks', () => {
+    const s = applyConformance(status({ rule: rule({ criticality: 'money' }) }), wrong, config);
+    expect(s.color).toBe('red');
+    expect(s.reasons).toEqual(['conformance-wrong:web:e2']);
+    expect(s.conformance?.conformanceOnly).toBe(false);
+  });
+
+  it('turns it yellow otherwise, and never lowers a red', () => {
+    expect(applyConformance(status(), wrong, config).color).toBe('yellow');
+    expect(applyConformance(status({ color: 'red', reasons: ['test-failed'] }), wrong, config).color).toBe('red');
+    expect(applyConformance(status({ color: 'red', reasons: ['test-failed'] }), ok, config).color).toBe('red');
+  });
+
+  it('greens a conformance-only rule whose sites all conform', () => {
+    const s = applyConformance(status({ tests: [], achieved: 'L0', color: 'yellow', reasons: ['no-evidence'] }), ok, config);
+    expect(s.color).toBe('green');
+    expect(s.reasons).toEqual([]);
+    expect(s.conformance).toEqual({ ...ok.status, conformanceOnly: true });
+  });
+
+  it('grades a conformance-only rule by its conformance reasons', () => {
+    const s = applyConformance(status({ tests: [], achieved: 'L0', color: 'yellow', reasons: ['no-evidence'] }), wrong, config);
+    expect(s.color).toBe('yellow');
+    expect(s.reasons).toEqual(['conformance-wrong:web:e2']);
+    const blocked = status({ rule: rule({ criticality: 'security' }), tests: [], achieved: 'L0', color: 'red', reasons: ['no-evidence'] });
+    expect(applyConformance(blocked, wrong, config).color).toBe('red');
+  });
+
+  it('keeps a conformance-only rule red for a lock reason', () => {
+    const s = applyConformance(status({ tests: [], achieved: 'L0', color: 'red', reasons: ['no-evidence', 'lock:modified:x.ts'] }), ok, config);
+    expect(s.color).toBe('red');
+    expect(s.reasons).toEqual(['lock:modified:x.ts']);
+  });
+});

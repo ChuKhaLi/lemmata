@@ -1,4 +1,5 @@
 import type { Config } from '../config.js';
+import type { ConformanceStatus } from '../conformance/grade.js';
 import type { Cheat } from '../evidence/cheats.js';
 import type { LockViolation } from '../lock/lock.js';
 import type { RunResult, TestOutcome } from '../adapters/types.js';
@@ -25,6 +26,8 @@ export type RuleStatus = {
   mutation: MutationScore | null;
   /** The cheats that turned the rule red (paths normalized), for the report's per-rule detail; absent when none. */
   cheats?: Cheat[];
+  /** The rule's sites and failing cases; absent when the rule has no registered sites. */
+  conformance?: ConformanceStatus;
 };
 
 export type GradeInput = {
