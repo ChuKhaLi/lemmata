@@ -137,7 +137,8 @@ describe('gradeConformance', () => {
     expect(g.reasons).toEqual(['conformance-stale:web', 'conformance-no-cases']);
     const fresh = grade({ cases: scoped });
     expect(fresh.reasons).toEqual(['conformance-no-cases']);
-    expect(fresh.status.sites.find((s) => s.site === 'web')?.detail).toBe('no example applies to this site');
+    expect(fresh.status.sites.find((s) => s.site === 'web')).toMatchObject({ state: 'no-cases', detail: 'no example applies to this site' });
+    expect(fresh.status.sites.find((s) => s.site === 'api')?.state).toBe('ok');
   });
 
   it('a site named after an Object.prototype key (constructor) is not taken as not applicable', () => {
@@ -257,7 +258,12 @@ describe('gradeConformance', () => {
   });
 
   it('says when the rule has no locked cases', () => {
-    expect(grade({ cases: null, casesHash: null }).reasons).toEqual(['conformance-no-cases']);
+    const g = grade({ cases: null, casesHash: null });
+    expect(g.reasons).toEqual(['conformance-no-cases']);
+    expect(g.status.sites.map((s) => [s.site, s.state, s.detail])).toEqual([
+      ['api', 'no-cases', 'no locked cases'],
+      ['web', 'no-cases', 'no locked cases'],
+    ]);
   });
 });
 

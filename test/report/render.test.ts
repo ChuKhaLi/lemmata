@@ -416,6 +416,14 @@ describe('conformance in the report', () => {
     expect(md).toContain('- wbe — error: case e3 names unknown site wbe');
   });
 
+  it('a site no example reaches does not count as conforming', () => {
+    const sites = [ok('api'), ok('web', { state: 'no-cases', detail: 'no example applies to this site' })];
+    const s = st('R-a-001', 'red', { achieved: 'L0', reasons: ['conformance-no-cases'], conformance: conf(sites, { conformanceOnly: true }) });
+    const md = renderMarkdown(set(), [s], { conformanceRules: { 'R-a-001': ['api', 'web'] } });
+    expect(rowOf(md, 'R-a-001')).toContain('| conformance / L2 · sites 1/2 |');
+    expect(md).toContain('- web — no-cases (lemmata ran): no example applies to this site');
+  });
+
   it('lists each site with how its result arrived, also for a green rule', () => {
     const sites = [ok('api', { commit: 'abc123' }), ok('ios', { via: 'reported', file: 'ci/ios.json', commit: 'def456', ageDays: 2 }), { site: 'web', state: 'missing' as const, detail: 'no file matches web/*.json' }];
     const md = renderMarkdown(set(), [st('R-a-001', 'green', { conformance: conf(sites) })]);

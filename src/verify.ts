@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join, relative, resolve, isAbsolute } from 'node:path';
+import { join, relative, resolve, isAbsolute, sep } from 'node:path';
 import { angularAdapter } from './adapters/angular.js';
 import { judgeInsideRepo, witnessModulePath } from './adapters/guardSettings.js';
 import { packageAdapter } from './adapters/packageRoot.js';
@@ -466,7 +466,9 @@ async function collectConformance(
       const file = reported.get(s.site);
       if (file === undefined) return s;
       const rel = relative(root, file);
-      return { ...s, file: rel.startsWith('..') || isAbsolute(rel) ? file : posix(rel) };
+      // A folder named ..ci inside the root is still inside it.
+      const outside = rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
+      return { ...s, file: outside ? file : posix(rel) };
     });
     grades.set(p.ruleId, grade);
   }

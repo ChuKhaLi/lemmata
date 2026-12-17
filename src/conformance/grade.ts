@@ -7,7 +7,8 @@ import { canonicalJson } from './store.js';
 
 export type SiteState = {
   site: string;
-  state: 'ok' | 'missing' | 'stale' | 'old' | 'error' | 'failing';
+  /** no-cases: the result is current but no example reaches the site, so nothing showed it conforms. */
+  state: 'ok' | 'missing' | 'stale' | 'old' | 'error' | 'failing' | 'no-cases';
   via?: 'ran' | 'reported';
   commit?: string;
   ageDays?: number;
@@ -108,7 +109,8 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   }
 
   if (cases === null || siteIds.length === 0) {
-    return { reasons: [...siteReasons, 'conformance-no-cases'], status: { sites: states, failures: [] } };
+    const noCases = (s: SiteState): SiteState => (s.state === 'ok' ? { ...s, state: 'no-cases', detail: cases === null ? 'no locked cases' : 'no example applies to this site' } : s);
+    return { reasons: [...siteReasons, 'conformance-no-cases'], status: { sites: states.map(noCases), failures: [] } };
   }
 
   // A case naming a site the rule does not have is a typo or a removed site: its scoping would silently mean nothing.
@@ -128,7 +130,9 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     (only === undefined || only.includes(s)) && !(notApplicable && Object.hasOwn(notApplicable, s));
   const unreached = siteIds.filter((s) => !cases.examples.some((ex) => scoped(ex.sites, ex.notApplicable, s)));
   if (unreached.length > 0) siteReasons.push('conformance-no-cases');
-  for (const st of states) if (unreached.includes(st.site) && st.detail === undefined) st.detail = 'no example applies to this site';
+  for (const st of states) {
+    if (unreached.includes(st.site) && st.state === 'ok') Object.assign(st, { state: 'no-cases', detail: 'no example applies to this site' });
+  }
 
   const failing = new Set<string>();
   const lineOf = (site: string, caseId: string): Line | undefined => checked.get(site)!.results.find((l) => l.case === caseId);
