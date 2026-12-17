@@ -48,13 +48,15 @@ describe('expandProbes', () => {
     }
   });
 
-  it('respects string length bounds in code points', () => {
+  it('keeps every string within its bounds counted in UTF-16 units, edge inputs included', () => {
     for (const chars of ['alnum', 'ascii', 'unicode'] as const) {
       const g: Record<string, Gen> = { s: { type: 'string', minLength: 2, maxLength: 5, chars } };
-      for (const p of expandProbes({ seed: 4, count: 60, generators: g })) {
-        const n = [...(p.input as { s: string }).s].length;
-        expect(n).toBeGreaterThanOrEqual(2);
-        expect(n).toBeLessThanOrEqual(5);
+      for (const p of expandProbes({ seed: 4, count: 200, generators: g })) {
+        const s = (p.input as { s: string }).s;
+        expect(s.length).toBeGreaterThanOrEqual(2);
+        expect(s.length).toBeLessThanOrEqual(5);
+        // no lone surrogate: a pair is never split
+        expect(s.isWellFormed()).toBe(true);
       }
     }
   });
@@ -66,27 +68,54 @@ describe('expandProbes', () => {
     expect([...all].some((c) => c.codePointAt(0)! > 0xffff)).toBe(true);
   });
 
-  it('covers integer, number, enum, const, object and array generators', () => {
+  it('first values (used beside an edge) respect minItems and email bounds', () => {
     const g: Record<string, Gen> = {
-      i: { type: 'integer', min: 3, max: 5 },
-      n: { type: 'number', min: 0, max: 1 },
-      e: { type: 'enum', values: ['a', 'b'] },
-      c: { type: 'const', value: { k: 1 } },
-      o: { type: 'object', fields: { x: { type: 'integer', min: 0, max: 9, edge: [42] } } },
-      a: { type: 'array', items: { type: 'boolean' }, minItems: 1, maxItems: 3 },
+      a: { type: 'array', items: { type: 'integer', min: 4, max: 9 }, minItems: 2, maxItems: 3 },
+      m: { type: 'string', chars: 'email', minLength: 7, maxLength: 9 },
+      z: { type: 'integer', min: 0, max: 1, edge: [1] },
     };
-    const out = expandProbes({ seed: 9, count: 30, generators: g });
+    const first = expandProbes({ seed: 1, count: 1, generators: g })[0]!.input as { a: number[]; m: string };
+    expect(first.a).toEqual([4, 4]);
+    expect(first.m).toBe('a@bbbbb');
+  });
+
+  const covering: Record<string, Gen> = {
+    i: { type: 'integer', min: 3, max: 5 },
+    n: { type: 'number', min: 0, max: 1 },
+    e: { type: 'enum', values: ['a', 'b'] },
+    c: { type: 'const', value: { k: 1 } },
+    o: { type: 'object', fields: { x: { type: 'integer', min: 0, max: 9, edge: [42] } } },
+    a: { type: 'array', items: { type: 'boolean' }, minItems: 1, maxItems: 3 },
+    s: { type: 'string', minLength: 1, maxLength: 4, chars: 'unicode', edge: ['', 'zz'] },
+    m: { type: 'string', chars: 'email', minLength: 5, maxLength: 8 },
+  };
+
+  it('covers every generator type and respects bounds in every output', () => {
+    const out = expandProbes({ seed: 9, count: 40, generators: covering });
     expect((out[0]!.input as { o: { x: number } }).o.x).toBe(42);
     for (const { input } of out) {
-      const v = input as { i: number; n: number; e: string; c: unknown; a: boolean[] };
+      const v = input as { i: number; n: number; e: string; c: unknown; a: boolean[]; m: string };
       expect(Number.isInteger(v.i) && v.i >= 3 && v.i <= 5).toBe(true);
       expect(v.n >= 0 && v.n <= 1).toBe(true);
       expect(['a', 'b']).toContain(v.e);
       expect(v.c).toEqual({ k: 1 });
+      expect(v.a.length >= 1 && v.a.length <= 3).toBe(true);
+      expect(v.m.length >= 5 && v.m.length <= 8).toBe(true);
     }
-    for (const { input } of out.slice(1)) {
-      const a = (input as { a: boolean[] }).a;
-      expect(a.length >= 0 && a.length <= 3).toBe(true);
+  });
+
+  it('turns a field named __proto__ into an own key', () => {
+    const g: Record<string, Gen> = JSON.parse('{"__proto__":{"type":"integer","min":1,"max":1,"edge":[7]},"b":{"type":"boolean"}}');
+    const out = expandProbes({ seed: 1, count: 3, generators: g });
+    for (const { input } of out) {
+      expect(Object.getPrototypeOf(input)).toBe(Object.prototype);
+      expect(Object.keys(input as object).sort()).toEqual(['__proto__', 'b']);
     }
+    expect(Object.getOwnPropertyDescriptor(out[0]!.input, '__proto__')!.value).toBe(7);
+  });
+
+  // The expansion is hashed and locked: any drift in it must fail here, never pass silently.
+  it('matches the golden expansion for a fixed seed', () => {
+    expect(JSON.stringify(expandProbes({ seed: 12345, count: 8, generators: covering }))).toBe("[{\"id\":\"p1\",\"input\":{\"a\":[false],\"c\":{\"k\":1},\"e\":\"a\",\"i\":3,\"m\":\"a@bbb\",\"n\":0,\"o\":{\"x\":42},\"s\":\"\"}},{\"id\":\"p2\",\"input\":{\"a\":[false],\"c\":{\"k\":1},\"e\":\"a\",\"i\":3,\"m\":\"a@bbb\",\"n\":0,\"o\":{\"x\":42},\"s\":\"\"}},{\"id\":\"p3\",\"input\":{\"a\":[false],\"c\":{\"k\":1},\"e\":\"a\",\"i\":3,\"m\":\"a@bbb\",\"n\":0,\"o\":{\"x\":42},\"s\":\"zz\"}},{\"id\":\"p4\",\"input\":{\"a\":[true,true,false],\"c\":{\"k\":1},\"e\":\"b\",\"i\":4,\"m\":\"9ZC@6\",\"n\":0.8906230411957949,\"o\":{\"x\":9},\"s\":\"fjg\"}},{\"id\":\"p5\",\"input\":{\"a\":[false,false,false],\"c\":{\"k\":1},\"e\":\"b\",\"i\":4,\"m\":\"u@mUgr\",\"n\":0.06543207750655711,\"o\":{\"x\":6},\"s\":\"heañ\"}},{\"id\":\"p6\",\"input\":{\"a\":[true,false,false],\"c\":{\"k\":1},\"e\":\"b\",\"i\":3,\"m\":\"K0Cqq@G\",\"n\":0.7188429650850594,\"o\":{\"x\":3},\"s\":\"ж\"}},{\"id\":\"p7\",\"input\":{\"a\":[false,true],\"c\":{\"k\":1},\"e\":\"a\",\"i\":3,\"m\":\"TAe@w88V\",\"n\":0.299545269459486,\"o\":{\"x\":0},\"s\":\"dkd\"}},{\"id\":\"p8\",\"input\":{\"a\":[false,true,false],\"c\":{\"k\":1},\"e\":\"a\",\"i\":5,\"m\":\"1@6HaJRO\",\"n\":0.6039299801923335,\"o\":{\"x\":9},\"s\":\" 😀k\"}}]");
   });
 });

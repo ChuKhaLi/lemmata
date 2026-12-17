@@ -30,7 +30,7 @@ export const GenSchema: z.ZodType<Gen> = z.lazy(() =>
       })
       .strict(),
     z.object({ type: z.literal('integer'), min: z.number().int(), max: z.number().int(), edge: z.array(z.number().int()).optional() }).strict(),
-    z.object({ type: z.literal('number'), min: z.number(), max: z.number(), edge: z.array(z.number()).optional() }).strict(),
+    z.object({ type: z.literal('number'), min: z.number().finite(), max: z.number().finite(), edge: z.array(z.number().finite()).optional() }).strict(),
     z.object({ type: z.literal('boolean') }).strict(),
     z.object({ type: z.literal('enum'), values: z.array(z.unknown()).min(1) }).strict(),
     z.object({ type: z.literal('object'), fields: z.record(GenSchema) }).strict(),
@@ -38,6 +38,12 @@ export const GenSchema: z.ZodType<Gen> = z.lazy(() =>
     z.object({ type: z.literal('const'), value: z.unknown() }).strict(),
   ]).superRefine((g, ctx) => {
     // z.unknown() also accepts a missing key; a const must say its value, even if that is null.
+    const order = (lo: number | undefined, hi: number | undefined, path: string, message: string) => {
+      if (lo !== undefined && hi !== undefined && lo > hi) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
+    };
+    if (g.type === 'integer' || g.type === 'number') order(g.min, g.max, 'max', 'max must not be below min');
+    if (g.type === 'string') order(g.minLength, g.maxLength, 'maxLength', 'maxLength must not be below minLength');
+    if (g.type === 'array') order(g.minItems, g.maxItems, 'maxItems', 'maxItems must not be below minItems');
     if (g.type === 'const' && !('value' in g)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['value'], message: 'const generator needs a value' });
   }),
 ) as z.ZodType<Gen>;
@@ -63,7 +69,7 @@ export const CaseFileSchema = z
     rule: z.string().regex(RULE_ID_PATTERN, 'rule must be a rule id'),
     outcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'outcome must be accept, reject, reject:<code> or value')).min(1),
     examples: z.array(ExampleSchema),
-    probes: z.object({ seed: z.number().int(), count: count, generators: z.record(GenSchema) }).strict().optional(),
+    probes: z.object({ seed: z.number().int().min(0).max(4294967295), count: count, generators: z.record(GenSchema) }).strict().optional(),
     probeInputs: z.array(ProbeInputSchema).optional(),
   })
   .strict()

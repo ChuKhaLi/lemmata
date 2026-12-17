@@ -6,7 +6,10 @@ const ALNUM = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 // Printable ASCII, space through tilde.
 const ASCII = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
 // Mixed so a probe reaches accents, CJK and astral code points (surrogate pairs).
+const ALNUM_LIST = [...ALNUM];
+const ASCII_LIST = [...ASCII];
 const UNICODE = [...ALNUM.slice(0, 12), 'é', 'ü', 'ñ', '中', '日', 'ж', '😀', '𝒳', ' '];
+const BMP = UNICODE.filter((c) => c.length === 1);
 
 /** mulberry32: small, fast, and identical on every Node version and platform. */
 function mulberry32(seed: number): () => number {
@@ -22,26 +25,34 @@ function mulberry32(seed: number): () => number {
 
 const between = (rnd: () => number, lo: number, hi: number): number => (hi <= lo ? lo : lo + Math.floor(rnd() * (hi - lo + 1)));
 
+/** An own data property even for the key `__proto__`, which plain assignment would turn into a prototype change. */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+// Lengths count UTF-16 code units (what JS, Java, Kotlin, C# and Dart measure), and a surrogate pair is never split.
 function randomString(g: Extract<Gen, { type: 'string' }>, rnd: () => number): string {
   const min = g.minLength ?? 0;
   const max = Math.max(min, g.maxLength ?? 16);
   const chars = g.chars ?? 'alnum';
-  const pick = (alphabet: string | string[]) => {
-    const list = typeof alphabet === 'string' ? [...alphabet] : alphabet;
-    return list[Math.floor(rnd() * list.length)]!;
-  };
+  const pick = (list: string[]) => list[Math.floor(rnd() * list.length)]!;
   if (chars === 'email') {
-    // One '@' with something on both sides; shorter than 3 is impossible.
+    // One '@' with something on both sides, so shorter than 3 is impossible: min 3 wins over a smaller maxLength.
     const len = Math.max(3, between(rnd, min, max));
     const at = between(rnd, 1, len - 2);
     let out = '';
-    for (let i = 0; i < len; i++) out += i === at ? '@' : pick(ALNUM);
+    for (let i = 0; i < len; i++) out += i === at ? '@' : pick(ALNUM_LIST);
     return out;
   }
-  const alphabet = chars === 'alnum' ? ALNUM : chars === 'ascii' ? ASCII : UNICODE;
+  const alphabet = chars === 'alnum' ? ALNUM_LIST : chars === 'ascii' ? ASCII_LIST : UNICODE;
   const len = between(rnd, min, max);
   let out = '';
-  for (let i = 0; i < len; i++) out += pick(alphabet);
+  while (out.length < len) {
+    let c = pick(alphabet);
+    // An astral character needs two units; with one left, take a one-unit character instead.
+    if (out.length + c.length > len) c = pick(BMP);
+    out += c;
+  }
   return out;
 }
 
@@ -72,7 +83,7 @@ function randomValue(g: Gen, rnd: () => number): unknown {
 // Sorted so the stream of random draws does not depend on key order in the config.
 function randomObject(g: ObjectGen, rnd: () => number): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const name of Object.keys(g.fields).sort()) out[name] = randomValue(g.fields[name]!, rnd);
+  for (const name of Object.keys(g.fields).sort()) setOwn(out, name, randomValue(g.fields[name]!, rnd));
   return out;
 }
 
@@ -81,7 +92,8 @@ function firstValue(g: Gen): unknown {
   switch (g.type) {
     case 'string':
       if (g.edge && g.edge.length > 0) return g.edge[0];
-      return g.chars === 'email' ? 'a@b.co' : 'a'.repeat(g.minLength ?? 0);
+      // An email is at least 3 long ('a@b'), padded on the domain side up to minLength.
+      return g.chars === 'email' ? 'a@' + 'b'.repeat(Math.max(3, g.minLength ?? 0) - 2) : 'a'.repeat(g.minLength ?? 0);
     case 'integer':
     case 'number':
       return g.edge && g.edge.length > 0 ? g.edge[0] : g.min;
@@ -94,13 +106,13 @@ function firstValue(g: Gen): unknown {
     case 'object':
       return firstObject(g);
     case 'array':
-      return [];
+      return Array.from({ length: g.minItems ?? 0 }, () => firstValue(g.items));
   }
 }
 
 function firstObject(g: ObjectGen): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const name of Object.keys(g.fields).sort()) out[name] = firstValue(g.fields[name]!);
+  for (const name of Object.keys(g.fields).sort()) setOwn(out, name, firstValue(g.fields[name]!));
   return out;
 }
 
@@ -114,7 +126,11 @@ function edgeValues(g: Gen): unknown[] {
     case 'object': {
       const out: unknown[] = [];
       for (const name of Object.keys(g.fields).sort()) {
-        for (const edge of edgeValues(g.fields[name]!)) out.push({ ...firstObject(g), [name]: edge });
+        for (const edge of edgeValues(g.fields[name]!)) {
+          const input = firstObject(g);
+          setOwn(input, name, edge);
+          out.push(input);
+        }
       }
       return out;
     }

@@ -120,6 +120,15 @@ describe('CaseFileSchema', () => {
     expect(JSON.stringify(r.error!.issues)).toMatch(/e1/);
   });
 
+  it('the probe seed is an integer in [0, 2^32-1]', () => {
+    const withSeed = (seed: number) => CaseFileSchema.safeParse({ ...ok, probes: { ...ok.probes, seed } }).success;
+    expect(withSeed(0)).toBe(true);
+    expect(withSeed(4294967295)).toBe(true);
+    expect(withSeed(-1)).toBe(false);
+    expect(withSeed(4294967296)).toBe(false);
+    expect(withSeed(1.5)).toBe(false);
+  });
+
   it('outcomes must use the vocabulary', () => {
     for (const o of ['ok', 'reject:', 'value:3', 'Accept']) {
       expect(CaseFileSchema.safeParse({ ...ok, outcomes: [...ok.outcomes, o] }).success).toBe(false);
@@ -181,5 +190,14 @@ describe('GenSchema', () => {
     expect(GenSchema.safeParse({ type: 'integer', min: 0.5, max: 2 }).success).toBe(false);
     expect(GenSchema.safeParse({ type: 'object', fields: { a: { type: 'nope' } } }).success).toBe(false);
     expect(GenSchema.safeParse({ type: 'const' }).success).toBe(false);
+  });
+
+  it('refuses inverted or non-finite bounds', () => {
+    expect(GenSchema.safeParse({ type: 'integer', min: 5, max: 1 }).success).toBe(false);
+    expect(GenSchema.safeParse({ type: 'number', min: 2, max: 1 }).success).toBe(false);
+    expect(GenSchema.safeParse({ type: 'number', min: 0, max: Infinity }).success).toBe(false);
+    expect(GenSchema.safeParse({ type: 'string', minLength: 4, maxLength: 2 }).success).toBe(false);
+    expect(GenSchema.safeParse({ type: 'array', items: { type: 'boolean' }, minItems: 3, maxItems: 1 }).success).toBe(false);
+    expect(GenSchema.safeParse({ type: 'integer', min: 2, max: 2 }).success).toBe(true);
   });
 });
