@@ -136,7 +136,9 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   }
 
   const failing = new Set<string>();
-  const lineOf = (site: string, caseId: string): Line | undefined => checked.get(site)!.results.find((l) => l.case === caseId);
+  // Each site's lines by case id, built once: a rule may have up to a thousand probes and several sites.
+  const linesBySite = new Map([...checked].map(([site, file]) => [site, new Map(file.results.map((l) => [l.case, l]))]));
+  const lineOf = (site: string, caseId: string): Line | undefined => linesBySite.get(site)!.get(caseId);
   const outcome = (site: string, line: Line): string =>
     line.error !== undefined ? `error:${line.error}` : normaliseOutcome(line.outcome!, sites[site]?.outcomeMap);
   const applicable = (only: string[] | undefined, notApplicable: Record<string, string> | undefined): string[] =>
@@ -219,6 +221,7 @@ function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record
 
 const isConformanceReason = (r: string): boolean => r.startsWith('conformance-');
 const COLOR_RANK: Record<Color, number> = { green: 0, yellow: 1, red: 2 };
+const UNREACHABLE_L4 = 'target-unreachable:L4';
 
 /**
  * Merges a rule's conformance grade into its status. A rule with no TypeScript tests is conformance-only: `no-evidence`
@@ -227,12 +230,14 @@ const COLOR_RANK: Record<Color, number> = { green: 0, yellow: 1, red: 2 };
 export function applyConformance(status: RuleStatus, c: ConformanceGrade, config: Config): RuleStatus {
   const conformanceOnly = status.tests.length === 0;
   const own = status.reasons.filter((r) => !isConformanceReason(r) && !(conformanceOnly && r === 'no-evidence'));
-  const reasons = [...new Set([...own, ...c.reasons])];
+  // verify never awards L4, so an L4 target never shows green; with no level in the report, the reason says why.
+  const unreachable = conformanceOnly && status.rule.target_level === 'L4' ? [UNREACHABLE_L4] : [];
+  const reasons = [...new Set([...own, ...unreachable, ...c.reasons])];
   const blocking: Color = config.blockOn.includes(status.rule.criticality) ? 'red' : 'yellow';
 
   // With no tests every reason gradeRules gives besides no-evidence forces red (lock, cheat, run error, broken file),
   // so a conformance-only rule may start from green only when none is left: fail closed rather than list them here.
-  const start: Color = conformanceOnly && own.length === 0 ? 'green' : status.color;
+  const start: Color = conformanceOnly && own.length === 0 ? (unreachable.length > 0 ? blocking : 'green') : status.color;
   // Never lowers the start color: a rule is green only when its tests (if any) and its sites all are.
   const color = c.reasons.length > 0 && COLOR_RANK[blocking] > COLOR_RANK[start] ? blocking : start;
   return { ...status, color, reasons, conformance: { ...c.status, conformanceOnly } };

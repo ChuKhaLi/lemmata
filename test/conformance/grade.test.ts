@@ -337,6 +337,16 @@ describe('applyConformance', () => {
     expect(s.color).toBe('yellow');
   });
 
+  it('never greens a conformance-only rule with an L4 target, and says why', () => {
+    const l4 = (criticality: Rule['criticality']) =>
+      status({ rule: rule({ target_level: 'L4', criticality }), tests: [], achieved: 'L0', color: 'yellow', reasons: ['no-evidence'] });
+    const s = applyConformance(l4('normal'), ok, config);
+    expect(s.color).toBe('yellow');
+    expect(s.reasons).toEqual(['target-unreachable:L4']);
+    expect(applyConformance(l4('money'), ok, config).color).toBe('red');
+    expect(applyConformance(l4('normal'), wrong, config).reasons).toEqual(['target-unreachable:L4', 'conformance-wrong:web:e2']);
+  });
+
   it('keeps a conformance-only rule red for a lock reason', () => {
     const s = applyConformance(status({ tests: [], achieved: 'L0', color: 'red', reasons: ['no-evidence', 'lock:modified:x.ts'] }), ok, config);
     expect(s.color).toBe('red');
