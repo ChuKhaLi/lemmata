@@ -25,7 +25,12 @@ import { fold, scanReach } from './verify/reach.js';
 import { prepareFailed, runAllPrepares } from './verify/prepare.js';
 import { byPlace, cheatLine, META_WITNESS_LINE, renderMarkdown, renderSummary, suiteWitnessLine } from './report/render.js';
 import { loadRuleSets } from './rules/store.js';
-import { activeRules, isSuperseded, ruleKey, supersedeState } from './rules/supersede.js';
+import { activeRules, isSuperseded, ruleKey, supersedeState, type SupersedeState } from './rules/supersede.js';
+import { collectSite, type SiteResult } from './conformance/collect.js';
+import { applyConformance, gradeConformance, type ConformanceGrade } from './conformance/grade.js';
+import { ranAtMs } from './conformance/results.js';
+import type { CaseFile } from './conformance/schema.js';
+import { casesHash, casesPath, loadCases } from './conformance/store.js';
 
 export type CliResult = { exitCode: 0 | 1 | 2; summary: string };
 
@@ -86,6 +91,7 @@ export async function verify(
     prepareMs,
     ...(opts.mutation === false ? { mutation: false } : {}),
     ...(opts.acceptTimeouts === true ? { acceptTimeouts: true } : {}),
+    conformance: true,
     onProgress: (line) => void process.stderr.write(line + String.fromCharCode(10)),
   })).result;
 }
@@ -101,8 +107,10 @@ export async function verifyRun(
    * launcher: the process facts launcherLine reads (default process; tests).
    * cache: read and write the per-rule mutation score cache (default false; only `verify` sets it).
    * acceptTimeouts: serve a cached timeout from its first strike (default false; only `verify` sets it).
+   * conformance: collect and grade the implementation sites of config.conformance (default false; only `verify` sets
+   * it: invert's reverted trees change no site, and their harnesses may be heavy).
    */
-  opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; acceptTimeouts?: boolean; prepareMs?: number; onProgress?: (line: string) => void } = {},
+  opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; acceptTimeouts?: boolean; prepareMs?: number; onProgress?: (line: string) => void; conformance?: boolean } = {},
 ): Promise<VerifyRun> {
   // The static scan's cheats (approved findings left out), kept for the summary when the test runner then fails.
   let scanned: Cheat[] = [];
@@ -120,6 +128,8 @@ export async function verifyRun(
     };
     const superseded = (set: RuleSet) =>
       set.rules.filter((r) => isSuperseded(state, set.specId, r.id)).map((rule) => ({ rule, by: state.superseded.get(ruleKey(set.specId, rule.id))! }));
+    // Before any test runs: an unknown rule id or a case file that does not load stops the run.
+    const conformancePlan = opts.conformance === true ? await planConformance(root, config, sets, state, opts.only) : [];
     const suites = listSuites(config);
     const mainSuite = suites[0]!;
     const adapters = new Map<string, LanguageAdapter>(
@@ -277,12 +287,25 @@ export async function verifyRun(
       cacheWarning = `mutation cache not saved: ${(e as Error).message}`;
     }
     if (scores) graded = gradeAll(scores);
+    const conformanceStart = Date.now();
+    const conformance = await collectConformance(root, config, conformancePlan, opts.onProgress);
+    const conformanceMs = conformancePlan.length > 0 ? Date.now() - conformanceStart : null;
+    if (conformance.size > 0) {
+      graded = graded.map((g) => ({
+        ...g,
+        statuses: g.statuses.map((s) => {
+          const c = conformance.get(s.rule.id);
+          return c ? applyConformance(s, c, config) : s;
+        }),
+      }));
+    }
     const targets = graded.map(({ set }) => reportPath(root, set.specId));
     // A runner: vitest suite runs under the import guard; an angular suite does not.
     const guardedSuites = new Set(suites.filter((s) => s.name !== MAIN_SUITE && s.runner === 'vitest').map((s) => s.name));
     await mkdir(join(root, '.lemmata', 'reports'), { recursive: true });
     for (const [i, { set, statuses }] of graded.entries()) {
-      await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites, superseded: superseded(set) }));
+      const conformanceRules = config.conformance ? { conformanceRules: config.conformance.rules } : {};
+      await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites, superseded: superseded(set), ...conformanceRules }));
     }
     // A broken or missing lock fails the run on its own: with every rule superseded or removed by a hand edit,
     // nothing is graded to turn red.
@@ -338,7 +361,7 @@ export async function verifyRun(
     if (judgeInsideRepo(root, judge)) summary += `WARNING: the judge runs from inside the repo it checks: ${judge}` + String.fromCharCode(10);
     if (files.length === 0) summary += `WARNING: no evidence files under ${suites.map((s) => s.evidenceDir).join(', ')}` + String.fromCharCode(10);
     const statuses = new Map(graded.flatMap((g) => g.statuses).map((s: RuleStatus) => [s.rule.id, { color: s.color, achieved: s.achieved, reasons: s.reasons }] as const));
-    summary += timeLine({ prepare: opts.prepareMs ?? null, typecheck: typecheckMs, tests: testsMs, mutation: mutationMs }) + String.fromCharCode(10);
+    summary += timeLine({ prepare: opts.prepareMs ?? null, typecheck: typecheckMs, tests: testsMs, mutation: mutationMs, conformance: conformanceMs }) + String.fromCharCode(10);
     return { result: { exitCode: red ? 1 : 0, summary }, statuses };
   } catch (e) {
     if (e instanceof AdapterError) {
@@ -369,6 +392,85 @@ async function lockedScopes(root: string, sets: { specId: string; rules: { id: s
     }
   }
   return scopes;
+}
+
+type ConformancePlan = { ruleId: string; siteIds: string[]; cases: CaseFile | null; file: string };
+
+/**
+ * The rules of config.conformance to grade, in id order, each with its locked cases. A rule id no rule set has throws
+ * (a typo or a dropped rule would otherwise go ungraded unseen); a superseded rule is skipped, like its evidence.
+ * A locked case file that does not load throws naming it: grading cannot proceed without the oracle.
+ */
+async function planConformance(root: string, config: Config, sets: RuleSet[], state: SupersedeState, only: string[] | undefined): Promise<ConformancePlan[]> {
+  const rules = config.conformance?.rules ?? {};
+  const known = new Set(sets.flatMap((set) => set.rules.map((r) => r.id)));
+  const unknown = Object.keys(rules).filter((id) => !known.has(id)).sort();
+  if (unknown.length > 0) throw new Error(`conformance.rules names ${unknown.length === 1 ? 'a rule' : 'rules'} no rule set has: ${unknown.join(', ')}`);
+  const active = new Set(sets.flatMap((set) => activeRules(set, state).map((r) => r.id)));
+  const plan: ConformancePlan[] = [];
+  for (const ruleId of Object.keys(rules).sort()) {
+    if (!active.has(ruleId) || (only !== undefined && !only.includes(ruleId))) continue;
+    plan.push({ ruleId, siteIds: rules[ruleId]!, cases: await loadCases(root, ruleId, 'locked'), file: casesPath(root, ruleId) });
+  }
+  return plan;
+}
+
+const DAY_MS = 86_400_000;
+
+/** `conformance R-x api: ran in 3s` / `... ios: reported 2d ago` / `... web: error <detail>`. */
+function progressLine(ruleId: string, r: SiteResult, ms: number, now: number): string {
+  const what =
+    'problem' in r
+      ? `${r.problem} ${r.detail}`
+      : r.via === 'ran'
+        ? `ran in ${Math.round(ms / 1000)}s`
+        : `reported ${Math.max(0, Math.floor((now - ranAtMs(r.result)) / DAY_MS))}d ago`;
+  return `conformance ${ruleId} ${r.site}: ${what}`;
+}
+
+/** Each (rule, site) pair collected once, sites one after another (harnesses can be heavy), then graded per rule. */
+async function collectConformance(
+  root: string,
+  config: Config,
+  plan: ConformancePlan[],
+  onProgress: ((line: string) => void) | undefined,
+): Promise<Map<string, ConformanceGrade>> {
+  const grades = new Map<string, ConformanceGrade>();
+  const conf = config.conformance;
+  if (!conf) return grades;
+  for (const p of plan) {
+    const results: SiteResult[] = [];
+    for (const id of p.siteIds) {
+      const site = conf.sites[id]!;
+      const start = Date.now();
+      // With no locked cases a harness has nothing to run; a reported result is still read and listed.
+      const r: SiteResult =
+        p.cases === null && site.run !== undefined
+          ? { site: id, problem: 'missing', detail: 'no locked cases to run' }
+          : await collectSite(root, id, site, p.file, conf.timeoutSeconds * 1000);
+      onProgress?.(progressLine(p.ruleId, r, Date.now() - start, Date.now()));
+      results.push(r);
+    }
+    const grade = gradeConformance({
+      cases: p.cases,
+      casesHash: p.cases === null ? null : casesHash(p.cases),
+      sites: conf.sites,
+      siteIds: p.siteIds,
+      results,
+      now: Date.now(),
+      maxReportAgeDays: conf.maxReportAgeDays,
+    });
+    // A `ran` result's file was a temp file, gone by now; a reported one is named so the reader can find it.
+    const reported = new Map(results.flatMap((r) => ('via' in r && r.via === 'reported' ? [[r.site, r.file] as const] : [])));
+    grade.status.sites = grade.status.sites.map((s) => {
+      const file = reported.get(s.site);
+      if (file === undefined) return s;
+      const rel = relative(root, file);
+      return { ...s, file: rel.startsWith('..') || isAbsolute(rel) ? file : posix(rel) };
+    });
+    grades.set(p.ruleId, grade);
+  }
+  return grades;
 }
 
 function metaUnavailable(candidates: string[]): Map<string, MutationScore> | null {

@@ -140,6 +140,25 @@ describe('gradeConformance', () => {
     expect(fresh.status.sites.find((s) => s.site === 'web')?.detail).toBe('no example applies to this site');
   });
 
+  it('a site named after an Object.prototype key (constructor) is not taken as not applicable', () => {
+    const named: Record<string, Site> = { constructor: { label: 'C', run: 'node c.js' }, web: sites.web! };
+    const scoped: CaseFile = {
+      ...cases,
+      examples: [
+        { id: 'e1', input: 'ok', expect: 'accept', notApplicable: { web: 'n/a' } },
+        { id: 'e2', input: 'ok', expect: 'accept', sites: ['web'] },
+      ],
+      probeInputs: [],
+    };
+    const g = grade({
+      cases: scoped,
+      sites: named,
+      siteIds: ['constructor', 'web'],
+      results: [res('constructor', [{ case: 'e1', outcome: 'reject:too-long' }]), res('web', [{ case: 'e2', outcome: 'accept' }], {}, 'reported')],
+    });
+    expect(g.reasons).toEqual(['conformance-wrong:constructor:e1']);
+  });
+
   it('says no-cases for probes only: they have no oracle, even when every site errors alike', () => {
     const probesOnly: CaseFile = { ...cases, outcomes: ['accept'], examples: [] };
     const errs = [{ case: 'p1', error: 'boom' }];

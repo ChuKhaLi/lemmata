@@ -77,6 +77,11 @@ describe('conformance config', () => {
     await expect(loadConfig(root)).rejects.toThrow(/R-a-001.*android|android.*R-a-001/);
   });
 
+  it('a rule naming an unregistered site called after an Object.prototype key (constructor) is an error', async () => {
+    await writeCfg(['conformance:', '  sites:', '    web:', '      label: w', '      run: x', '  rules:', '    R-a-001: [web, constructor]']);
+    await expect(loadConfig(root)).rejects.toThrow(/R-a-001.*"constructor"/);
+  });
+
   it('a site repeated in one rule is an error', async () => {
     await writeCfg(['conformance:', '  sites:', '    web:', '      label: w', '      run: x', '  rules:', '    R-a-001: [web, web]']);
     await expect(loadConfig(root)).rejects.toThrow(/R-a-001.*"web" more than once/);

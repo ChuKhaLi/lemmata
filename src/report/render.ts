@@ -1,3 +1,4 @@
+import type { CaseFailure, ConformanceStatus, SiteState } from '../conformance/grade.js';
 import type { Color, RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
 import type { Cheat } from '../evidence/cheats.js';
@@ -53,11 +54,63 @@ function count(statuses: RuleStatus[]): Record<Color, number> {
   return c;
 }
 
-function levelCell(s: RuleStatus): string {
+/** `sites n/m`: the rule's registered sites that conform, out of all of them (a site only a case names is not one). */
+function sitesNote(s: RuleStatus, registered: readonly string[] | undefined): string {
+  const c = s.conformance;
+  if (!c) return '';
+  const own = registered === undefined ? c.sites : c.sites.filter((x) => registered.includes(x.site));
+  return ` · sites ${own.filter((x) => x.state === 'ok').length}/${registered?.length ?? own.length}`;
+}
+
+function levelCell(s: RuleStatus, registered: readonly string[] | undefined): string {
+  // No TypeScript evidence: lemmata has no witness or mutation there, so no level to show.
+  if (s.conformance?.conformanceOnly) return `conformance / ${s.rule.target_level}${sitesNote(s, registered)}`;
   const base = `${s.achieved} / ${s.rule.target_level}`;
   // Level reached but not accepted (lock problem, cheat): must not read as a pass.
   const reached = LEVELS.indexOf(s.achieved) >= LEVELS.indexOf(s.rule.target_level);
-  return s.color !== 'green' && reached ? `${base} (not accepted)` : base;
+  return (s.color !== 'green' && reached ? `${base} (not accepted)` : base) + sitesNote(s, registered);
+}
+
+const MAX_CONFORMANCE_FAILURES = 10;
+const MAX_JSON = 120;
+const json = (v: unknown): string => {
+  const t = JSON.stringify(v) ?? 'undefined';
+  return t.length > MAX_JSON ? t.slice(0, MAX_JSON) + '...' : t;
+};
+
+/** `- api — ok (lemmata ran, commit abc)`; a `ran` result's temp file is gone, so only a reported file is named. */
+function siteLine(x: SiteState): string {
+  const how = [
+    ...(x.via === 'ran' ? ['lemmata ran'] : x.via === 'reported' ? [x.file === undefined ? 'self-reported' : `self-reported ${x.file}`] : []),
+    ...(x.commit !== undefined ? [`commit ${x.commit}`] : []),
+    ...(x.ageDays !== undefined ? [`${x.ageDays}d ago`] : []),
+  ];
+  return `- ${esc(x.site)} — ${x.state}${how.length > 0 ? ` (${esc(how.join(', '))})` : ''}${x.detail !== undefined ? `: ${esc(x.detail)}` : ''}`;
+}
+
+const expectedText = (e: CaseFailure['expected']): string => {
+  if (e === undefined) return '(probe)';
+  if (typeof e === 'string') return e;
+  const v = e as { value: unknown; tolerance?: number };
+  return `value ${json(v.value)}${v.tolerance !== undefined ? ` ± ${v.tolerance}` : ''}`;
+};
+
+const gotText = (line: unknown): string => {
+  if (line === null || typeof line !== 'object') return 'no result';
+  const l = line as { outcome?: string; value?: unknown; error?: string };
+  if (l.error !== undefined) return `error ${l.error}`;
+  return l.outcome === 'value' ? ('value' in l ? `value ${json(l.value)}` : 'value (none)') : String(l.outcome);
+};
+
+function conformanceLines(c: ConformanceStatus): string[] {
+  const lines = ['', 'Conformance:', '', ...c.sites.map(siteLine)];
+  if (c.failures.length > 0) lines.push('');
+  for (const f of c.failures.slice(0, MAX_CONFORMANCE_FAILURES)) {
+    const got = Object.entries(f.bySite).map(([site, line]) => `${site}: ${gotText(line)}`);
+    lines.push(`- ${esc(`${f.caseId} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}`)}`);
+  }
+  if (c.failures.length > MAX_CONFORMANCE_FAILURES) lines.push(`… and ${c.failures.length - MAX_CONFORMANCE_FAILURES} more failing cases`);
+  return lines;
 }
 
 const DASH = '—';
@@ -88,8 +141,16 @@ const mutationCell = (s: RuleStatus): string =>
 export function renderMarkdown(
   set: RuleSet,
   statuses: RuleStatus[],
-  opts: { witness?: WitnessMode; guardedSuites?: ReadonlySet<string>; superseded?: { rule: Rule; by: SupersededBy }[] } = {},
+  opts: {
+    witness?: WitnessMode;
+    guardedSuites?: ReadonlySet<string>;
+    superseded?: { rule: Rule; by: SupersededBy }[];
+    /** config.conformance.rules: each rule's registered sites, the only ones `sites n/m` counts. */
+    conformanceRules?: Record<string, string[]>;
+  } = {},
 ): string {
+  const registered = (id: string): string[] | undefined =>
+    opts.conformanceRules && Object.hasOwn(opts.conformanceRules, id) ? opts.conformanceRules[id] : undefined;
   const c = count(statuses);
   const sorted = [...statuses].sort(
     (a, b) => COLOR_ORDER[a.color] - COLOR_ORDER[b.color] || cmp(a.rule.id, b.rule.id),
@@ -110,13 +171,18 @@ export function renderMarkdown(
   for (const s of sorted) {
     const suiteCell = bySuite ? ` ${esc(s.rule.suite ?? MAIN_SUITE)} |` : '';
     lines.push(
-      `| ${esc(s.rule.id)} |${suiteCell} ${esc(s.rule.kind)} | ${esc(s.rule.criticality)} | ${levelCell(s)} | ${propertyCell(s)} | ${mutationCell(s)} | ${LABEL[s.color]} | ${esc(s.reasons.join('; '))} |`,
+      `| ${esc(s.rule.id)} |${suiteCell} ${esc(s.rule.kind)} | ${esc(s.rule.criticality)} | ${esc(levelCell(s, registered(s.rule.id)))} | ${propertyCell(s)} | ${mutationCell(s)} | ${LABEL[s.color]} | ${esc(s.reasons.join('; '))} |`,
     );
   }
   for (const s of sorted) {
     const cheats = s.cheats ?? [];
-    if (s.color === 'green' || (s.tests.length === 0 && cheats.length === 0)) continue;
-    lines.push('', `### ${esc(s.rule.id)} — ${esc(s.rule.statement)}`, '');
+    // A green rule's sites are still listed: a self-reported result must say so even when it conforms.
+    const evidence = s.color !== 'green' && (s.tests.length > 0 || cheats.length > 0);
+    if (!evidence && !s.conformance) continue;
+    lines.push('', `### ${esc(s.rule.id)} — ${esc(s.rule.statement)}`);
+    if (s.conformance) lines.push(...conformanceLines(s.conformance));
+    if (!evidence) continue;
+    lines.push('');
     for (const t of s.tests) lines.push(`- ${esc(t.file)} — ${esc(t.name)} — ${t.status}${failureNote(t)}`);
     for (const l of new Set([...cheats].sort(byPlace).map(cheatLine))) lines.push(`- ${esc(l)}`);
     const survivors = s.mutation?.survivors;
@@ -161,6 +227,11 @@ export function renderSummary(
     const c = count(statuses);
     return `${esc(set.specId)}: 🔴 ${c.red} 🟡 ${c.yellow} 🟢 ${c.green}${superseded > 0 ? ` · ${superseded} superseded` : ''}`;
   });
+  const withSites = all.flatMap(({ statuses }) => statuses.filter((s) => s.conformance !== undefined));
+  if (withSites.length > 0) {
+    const failing = withSites.filter((s) => s.reasons.some((r) => r.startsWith('conformance-'))).length;
+    lines.push(`conformance: ${withSites.length} rule${withSites.length === 1 ? '' : 's'}, ${failing} failing`);
+  }
   const blocking = opts.blocking ?? [];
   lines.push(...blocking);
   const blocked = blocking.length > 0 || all.some(({ statuses }) => statuses.some((s) => s.color === 'red'));

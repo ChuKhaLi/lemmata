@@ -7,6 +7,8 @@ import { AdapterError, StrykerRunError, type LanguageAdapter, type RunOpts } fro
 import { mutationCacheFile } from '../src/evidence/mutationCache.js';
 import { lockAccept, reportPath, unguardedSuiteOf, verify, verifyRun } from '../src/verify.js';
 import { loadConfig } from '../src/config.js';
+import { casesHash } from '../src/conformance/store.js';
+import type { CaseFile } from '../src/conformance/schema.js';
 import { skipTempFiles } from './helpers/fixtureFilter.js';
 
 // `verify` opens the mutation score cache; keep it out of the real user cache dir.
@@ -1793,6 +1795,23 @@ describe('verifyRun superseded rules', () => {
     expect(log.runs[0]).toContain('tests/lemmata/old.test.ts');
   });
 
+  it('a superseded rule listed in conformance.rules is not collected and gives no reason', { timeout: 120_000 }, async () => {
+    const { dir, adapter } = await setup();
+    mkdirSync(path.join(dir, 'harness'));
+    writeFileSync(path.join(dir, 'harness/mark.mjs'), "import { writeFileSync } from 'node:fs'; writeFileSync('ran.txt', 'x');" + NL);
+    writeFileSync(
+      path.join(dir, '.lemmata/config.yaml'),
+      ['conformance:', '  sites:', '    api:', '      label: API', '      run: node harness/mark.mjs', '  rules:', '    R-demo-001: [api]', ''].join(NL),
+    );
+    await lockAccept(dir, { allowChanges: true });
+    const { result, statuses } = await verifyRun(dir, adapter, { mutation: false, conformance: true });
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(path.join(dir, 'ran.txt'))).toBe(false);
+    expect(statuses?.has('R-demo-001')).toBe(false);
+    expect([...statuses!.values()].flatMap((s) => s.reasons).filter((r) => r.startsWith('conformance-'))).toEqual([]);
+    expect(result.summary).not.toContain('conformance:');
+  });
+
   it('the static cheat scan still covers a file that is not run', { timeout: 120_000 }, async () => {
     const { dir, adapter, log } = await setup({ oldSkip: true });
     const { result } = await verifyRun(dir, adapter, { mutation: false });
@@ -1824,5 +1843,178 @@ describe('verifyRun superseded rules', () => {
     expect(statuses?.get('R-new-001')?.reasons).toContain('cheat:any-cast');
     expect(statuses?.get('R-demo-002')?.color).toBe('red');
     expect(result.exitCode).toBe(1);
+  });
+});
+
+describe('verifyRun conformance', () => {
+  const casesFor = (rule: string) => ({
+    protocol: 1,
+    rule,
+    outcomes: ['value'],
+    examples: [{ id: 'over', input: { paid: 10, asked: 15 }, expect: { value: 10 } }],
+  });
+  /** A harness that answers every example with the capped refund plus `off`, for the cases file it is handed. */
+  const harness = (site: string, off: number) =>
+    [
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      "import { createHash } from 'node:crypto';",
+      "const sort = (v) => (Array.isArray(v) ? v.map(sort) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);",
+      'const [casesFile, out] = process.argv.slice(2);',
+      "const cases = JSON.parse(readFileSync(casesFile, 'utf8'));",
+      "const casesHash = createHash('sha256').update(JSON.stringify(sort(cases))).digest('hex');",
+      `const results = cases.examples.map((e) => ({ case: e.id, outcome: 'value', value: Math.min(e.input.paid, e.input.asked) + ${off} }));`,
+      `writeFileSync(out, JSON.stringify({ protocol: 1, site: '${site}', casesHash, commit: 'abc123', ranAt: new Date().toISOString(), results }));`,
+      '',
+    ].join(NL);
+  const extraRule = [
+    '  - id: R-money-002',
+    '    statement: A refund is never negative',
+    '    source:',
+    '      file: spec.md',
+    '      line: 4',
+    '    kind: limit',
+    '    criticality: money',
+    '    pinned: {}',
+    '    target_level: L2',
+    '    witness: null',
+    '',
+  ].join(NL);
+  /** l3-app with R-money-001 at L2 (no mutation needed for green), sites api and web (run) and ios (report). */
+  async function setup(o: { rules: Record<string, string[]>; webOff?: number; withRule002?: boolean }): Promise<string> {
+    const dir = copyFixture('l3-app');
+    const rules = path.join(dir, '.lemmata/rules/money.rules.yaml');
+    let yaml = readFileSync(rules, 'utf8').replace(/\r\n/g, NL).replace('    witness: null', `    target_level: L2${NL}    witness: null`);
+    if (o.withRule002) yaml = yaml.replace(/\n?$/, NL) + extraRule;
+    writeFileSync(rules, yaml);
+    mkdirSync(path.join(dir, 'harness'));
+    writeFileSync(path.join(dir, 'harness/api.mjs'), harness('api', 0));
+    writeFileSync(path.join(dir, 'harness/web.mjs'), harness('web', o.webOff ?? 0));
+    mkdirSync(path.join(dir, '.lemmata/conformance'));
+    for (const id of Object.keys(o.rules)) {
+      if (id !== 'R-money-999') writeFileSync(path.join(dir, `.lemmata/conformance/${id}.cases.json`), JSON.stringify(casesFor(id), null, 2) + NL);
+    }
+    writeFileSync(
+      path.join(dir, '.lemmata/config.yaml'),
+      [
+        'verify:',
+        '  mutationMinMutants: 0',
+        'conformance:',
+        '  sites:',
+        '    api:',
+        '      label: API',
+        "      run: 'node harness/api.mjs {cases} {out}'",
+        '    web:',
+        '      label: Web',
+        "      run: 'node harness/web.mjs {cases} {out}'",
+        '    ios:',
+        '      label: iOS',
+        "      report: 'ci/ios-*.json'",
+        '  rules:',
+        ...Object.entries(o.rules).map(([id, sites]) => `    ${id}: [${sites.join(', ')}]`),
+        '',
+      ].join(NL),
+    );
+    await lockAccept(dir, { allowChanges: true });
+    return dir;
+  }
+  const report = (dir: string) => readFileSync(path.join(dir, '.lemmata/reports/money.md'), 'utf8');
+  const run = async (dir: string, o: { only?: string[] } = {}) => {
+    const progress: string[] = [];
+    const r = await verifyRun(dir, vitestAdapter, { mutation: false, conformance: true, onProgress: (l) => progress.push(l), ...o });
+    return { ...r, progress: progress.filter((l) => l.startsWith('conformance ')) };
+  };
+
+  it('two run sites that both conform: green, each listed as lemmata ran, one progress line per site', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api', 'web'] } });
+    const { result, statuses, progress } = await run(dir);
+    expect(result.exitCode).toBe(0);
+    expect(statuses?.get('R-money-001')).toMatchObject({ color: 'green', reasons: [] });
+    expect(rowOf(dir, 'money', 'R-money-001')).toContain('| L2 / L2 · sites 2/2 |');
+    const md = report(dir).split('\n');
+    expect(md).toContain('- api — ok (lemmata ran, commit abc123)');
+    expect(md).toContain('- web — ok (lemmata ran, commit abc123)');
+    expect(progress).toHaveLength(2);
+    expect(progress[0]).toMatch(/^conformance R-money-001 api: ran in \d+s$/);
+    expect(progress[1]).toMatch(/^conformance R-money-001 web: ran in \d+s$/);
+    expect(result.summary).toContain(`conformance: 1 rule, 0 failing${NL}`);
+    expect(result.summary).toMatch(/^time: .* · conformance \d+\.\ds$/m);
+  });
+
+  it('a site returning the wrong value: red (money is in blockOn), the case shown with what each site returned', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api', 'web'] }, webOff: 1 });
+    const { result, statuses } = await run(dir);
+    expect(result.exitCode).toBe(1);
+    expect(statuses?.get('R-money-001')?.color).toBe('red');
+    expect(statuses?.get('R-money-001')?.reasons).toEqual(['conformance-wrong:web:over']);
+    expect(report(dir).split('\n')).toContain('- over — {"paid":10,"asked":15} — value 10 — api: value 10; web: value 11');
+    expect(result.summary).toContain(`conformance: 1 rule, 1 failing${NL}`);
+  });
+
+  it('a report site with no file: conformance-missing, said in the progress line', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api', 'ios'] } });
+    const { statuses, progress } = await run(dir);
+    expect(statuses?.get('R-money-001')?.reasons).toContain('conformance-missing:ios');
+    expect(statuses?.get('R-money-001')?.color).toBe('red');
+    expect(progress).toContain('conformance R-money-001 ios: missing no file matches ci/ios-*.json');
+  });
+
+  it('a self-reported result shows its file relative to the root and its age', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api', 'ios'] } });
+    const hash = casesHash(casesFor('R-money-001') as CaseFile);
+    mkdirSync(path.join(dir, 'ci'));
+    const ranAt = new Date(Date.now() - 2 * 86_400_000 - 60_000).toISOString();
+    const results = [{ case: 'over', outcome: 'value', value: 10 }];
+    writeFileSync(path.join(dir, 'ci/ios-1.json'), JSON.stringify({ protocol: 1, site: 'ios', casesHash: hash, commit: 'def456', ranAt, results }));
+    const { statuses, progress } = await run(dir);
+    expect(statuses?.get('R-money-001')).toMatchObject({ color: 'green', reasons: [] });
+    expect(report(dir).split('\n')).toContain('- ios — ok (self-reported ci/ios-1.json, commit def456, 2d ago)');
+    expect(progress).toContain('conformance R-money-001 ios: reported 2d ago');
+  });
+
+  it('a rule with no tagged tests whose sites conform is green, its level conformance', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-002': ['api', 'web'] }, withRule002: true });
+    const { statuses } = await run(dir);
+    expect(statuses?.get('R-money-002')).toMatchObject({ color: 'green', reasons: [] });
+    expect(rowOf(dir, 'money', 'R-money-002')).toContain('| conformance / L2 · sites 2/2 |');
+    // A rule without sites is graded as before.
+    expect(rowOf(dir, 'money', 'R-money-001')).toContain('| L2 / L2 |');
+  });
+
+  it('only: conformance is collected for those rules alone', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api'], 'R-money-002': ['web'] }, withRule002: true });
+    const { progress } = await run(dir, { only: ['R-money-001'] });
+    expect(progress).toHaveLength(1);
+    expect(progress[0]).toMatch(/^conformance R-money-001 api: /);
+  });
+
+  it('a rule id no rule set has: exit 2 naming it, before any test runs', { timeout: 60_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api'], 'R-money-999': ['web'] } });
+    const spy: LanguageAdapter = { ...vitestAdapter, runTests: () => { throw new Error('must not run'); } };
+    const { result, statuses } = await verifyRun(dir, spy, { mutation: false, conformance: true });
+    expect(result.exitCode).toBe(2);
+    expect(statuses).toBeNull();
+    expect(result.summary).toContain('R-money-999');
+  });
+
+  it('a locked case file that does not load: exit 2 naming the file', { timeout: 60_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api'] } });
+    writeFileSync(path.join(dir, '.lemmata/conformance/R-money-001.cases.json'), '{ nope');
+    const { result } = await verifyRun(dir, vitestAdapter, { mutation: false, conformance: true });
+    expect(result.exitCode).toBe(2);
+    expect(result.summary).toContain('R-money-001.cases.json');
+  });
+
+  it('without conformance: true (invert) no site is collected', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api', 'web'] }, webOff: 1 });
+    const { statuses } = await verifyRun(dir, vitestAdapter, { mutation: false });
+    expect(statuses?.get('R-money-001')).toMatchObject({ color: 'green', reasons: [] });
+  });
+
+  it('verify --no-mutation still grades conformance', { timeout: 180_000 }, async () => {
+    const dir = await setup({ rules: { 'R-money-001': ['api', 'web'] }, webOff: 1 });
+    const r = await verify(dir, vitestAdapter, { mutation: false });
+    expect(r.exitCode).toBe(1);
+    expect(rowOf(dir, 'money', 'R-money-001')).toContain('conformance-wrong:web:over');
+    expect(report(dir)).toContain('- api — ok (lemmata ran, commit abc123)');
   });
 });

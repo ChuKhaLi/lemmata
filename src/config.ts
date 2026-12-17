@@ -433,7 +433,7 @@ export async function loadConfig(root: string): Promise<Config> {
       const dup = ids.find((id, i) => ids.indexOf(id) !== i);
       if (dup !== undefined) throw new Error(`conformance.rules.${rule} names site "${dup}" more than once`);
       for (const id of ids) {
-        if (!config.conformance!.sites[id]) throw new Error(`conformance.rules.${rule} names site "${id}", which is not in conformance.sites`);
+        if (!Object.hasOwn(config.conformance!.sites, id)) throw new Error(`conformance.rules.${rule} names site "${id}", which is not in conformance.sites`);
       }
     }
     config.evidenceDir = normalizeEvidenceDir(config.evidenceDir);

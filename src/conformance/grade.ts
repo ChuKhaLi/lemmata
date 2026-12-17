@@ -12,6 +12,8 @@ export type SiteState = {
   commit?: string;
   ageDays?: number;
   detail?: string;
+  /** A self-reported result's file, relative to the repo root when inside it (set by verify, not the grader). */
+  file?: string;
 };
 /** bySite: what each applicable site returned (its result line without the case id; null when it gave none). */
 export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown> };
@@ -123,7 +125,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   // Examples are the only oracle: a site no example reaches (or a rule with probes only) would be green comparing
   // nothing, or only agreeing with other sites on what may be the same mistake.
   const scoped = (only: string[] | undefined, notApplicable: Record<string, string> | undefined, s: string): boolean =>
-    (only === undefined || only.includes(s)) && !(notApplicable && s in notApplicable);
+    (only === undefined || only.includes(s)) && !(notApplicable && Object.hasOwn(notApplicable, s));
   const unreached = siteIds.filter((s) => !cases.examples.some((ex) => scoped(ex.sites, ex.notApplicable, s)));
   if (unreached.length > 0) siteReasons.push('conformance-no-cases');
   for (const st of states) if (unreached.includes(st.site) && st.detail === undefined) st.detail = 'no example applies to this site';

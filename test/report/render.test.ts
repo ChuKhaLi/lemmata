@@ -3,6 +3,7 @@ import { renderMarkdown, renderSummary, suiteWitnessLine } from '../../src/repor
 import type { Rule, RuleSet } from '../../src/rules/schema.js';
 import type { Color, RuleStatus } from '../../src/grade/grade.js';
 import type { SurvivorRecord } from '../../src/evidence/survivors.js';
+import type { CaseFailure, ConformanceStatus, SiteState } from '../../src/conformance/grade.js';
 
 function rule(id: string, over: Partial<Rule> = {}): Rule {
   return {
@@ -394,5 +395,78 @@ describe('suiteWitnessLine', () => {
   });
   it('suiteWitnessLine unguarded', () => {
     expect(suiteWitnessLine('web', false)).toBe('web suite: witness meta, no runtime import guard');
+  });
+});
+
+describe('conformance in the report', () => {
+  const ok = (site: string, over: Partial<SiteState> = {}): SiteState => ({ site, state: 'ok', via: 'ran', ...over });
+  const conf = (sites: SiteState[], over: Partial<ConformanceStatus> = {}): ConformanceStatus => ({ sites, failures: [], conformanceOnly: false, ...over });
+  const rowOf = (md: string, id: string) => md.split('\n').find((l) => l.startsWith(`| ${id} |`)) ?? '';
+
+  it('a conformance-only rule shows conformance instead of a level, with its sites', () => {
+    const s = st('R-a-001', 'green', { achieved: 'L0', conformance: conf([ok('api'), ok('web')], { conformanceOnly: true }) });
+    expect(rowOf(renderMarkdown(set(), [s]), 'R-a-001')).toContain('| conformance / L2 · sites 2/2 |');
+  });
+
+  it('a rule with tests shows its sites beside the level; a site a case names but the rule lacks is listed, not counted', () => {
+    const sites = [ok('api'), ok('web', { state: 'failing' }), { site: 'wbe', state: 'error' as const, detail: 'case e3 names unknown site wbe' }];
+    const s = st('R-a-001', 'red', { achieved: 'L2', reasons: ['conformance-wrong:web:e1', 'conformance-error:wbe'], conformance: conf(sites) });
+    const md = renderMarkdown(set(), [s], { conformanceRules: { 'R-a-001': ['api', 'web'] } });
+    expect(rowOf(md, 'R-a-001')).toContain('| L2 / L2 (not accepted) · sites 1/2 |');
+    expect(md).toContain('- wbe — error: case e3 names unknown site wbe');
+  });
+
+  it('lists each site with how its result arrived, also for a green rule', () => {
+    const sites = [ok('api', { commit: 'abc123' }), ok('ios', { via: 'reported', file: 'ci/ios.json', commit: 'def456', ageDays: 2 }), { site: 'web', state: 'missing' as const, detail: 'no file matches web/*.json' }];
+    const md = renderMarkdown(set(), [st('R-a-001', 'green', { conformance: conf(sites) })]);
+    const lines = md.split('\n');
+    expect(lines).toContain('### R-a-001 — s');
+    const at = lines.indexOf('Conformance:');
+    expect(at).toBeGreaterThan(0);
+    expect(lines.slice(at + 2, at + 5)).toEqual([
+      '- api — ok (lemmata ran, commit abc123)',
+      '- ios — ok (self-reported ci/ios.json, commit def456, 2d ago)',
+      '- web — missing: no file matches web/*.json',
+    ]);
+  });
+
+  it('lists up to 10 failing cases with input, expected and what each site returned', () => {
+    const failures: CaseFailure[] = Array.from({ length: 12 }, (_, i) => ({
+      caseId: `e${i}`,
+      input: { paid: 10, asked: i },
+      expected: { value: 10 },
+      bySite: { api: { outcome: 'value', value: 10 }, web: { error: 'boom|bang' }, ios: null },
+    }));
+    failures[0] = { caseId: 'p1', input: 'x', bySite: { api: { outcome: 'accept' }, web: { outcome: 'reject:too-long' } } };
+    const md = renderMarkdown(set(), [st('R-a-001', 'red', { conformance: conf([ok('api')], { failures }) })]);
+    const lines = md.split('\n');
+    expect(lines).toContain('- p1 — "x" — (probe) — api: accept; web: reject:too-long');
+    expect(lines).toContain('- e1 — {"paid":10,"asked":1} — value 10 — api: value 10; web: error boom' + '\\' + '|bang; ios: no result');
+    expect(lines.filter((l) => /^- (e|p)\d+ — /.test(l))).toHaveLength(10);
+    expect(lines).toContain('… and 2 more failing cases');
+  });
+
+  it('no Conformance block for a rule without sites', () => {
+    expect(renderMarkdown(set(), [st('R-a-001', 'red')])).not.toContain('Conformance:');
+  });
+});
+
+describe('renderSummary conformance line', () => {
+  it('counts the rules with sites and those failing, above OK', () => {
+    const conf: ConformanceStatus = { sites: [], failures: [], conformanceOnly: false };
+    const out = renderSummary([
+      {
+        set: set(),
+        statuses: [
+          st('R-a-001', 'green', { conformance: conf }),
+          st('R-a-002', 'yellow', { reasons: ['conformance-missing:ios'], conformance: conf }),
+          st('R-a-003', 'yellow'),
+        ],
+      },
+    ]);
+    expect(out.trimEnd().split('\n').slice(-2)).toEqual(['conformance: 2 rules, 1 failing', 'OK']);
+  });
+  it('no line when no rule has sites', () => {
+    expect(renderSummary([{ set: set(), statuses: [st('R-a-001', 'green')] }])).not.toContain('conformance:');
   });
 });
