@@ -39,7 +39,8 @@ export type SuiteConfig = AngularSuiteConfig | VitestSuiteConfig;
 
 /**
  * An implementation site of a rule: exactly one of `run` (a command lemmata runs in `cwd`; `{cases}` and `{out}` are
- * replaced by the case file and result file paths) or `report` (a path or glob where the site's CI places its result).
+ * replaced by the case file and result file paths) or `report` (a path or glob where the site's CI places its result;
+ * `{rule}` is replaced by the rule id).
  * outcomeMap coarsens the expected outcome for this site; a key ending in `*` matches by prefix.
  */
 export type Site = { label: string; run?: string; cwd?: string; report?: string; outcomeMap?: Record<string, string> };
