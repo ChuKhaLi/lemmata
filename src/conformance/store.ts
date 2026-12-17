@@ -8,19 +8,21 @@ export const caseDraftPath = (root: string, ruleId: string): string => join(root
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function sortKeys(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(sortKeys);
-  if (!isRecord(v)) return v;
-  return Object.fromEntries(
-    Object.keys(v)
-      .sort()
-      .map((k) => [k, sortKeys(v[k])]),
-  );
-}
-
-/** JSON with every object's keys sorted, so equal content gives equal text whatever order a writer used. */
+/**
+ * JSON with every object's keys sorted by UTF-16 code unit, so equal content gives equal text whatever order a writer
+ * used. Written out by hand: a rebuilt JS object would list integer-like keys ("9", "10") first, whatever the sort.
+ */
 export function canonicalJson(v: unknown): string {
-  return JSON.stringify(sortKeys(v) ?? null);
+  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonicalJson(x))).join(',')}]`;
+  if (isRecord(v)) {
+    const parts = Object.keys(v)
+      .sort()
+      // JSON.stringify drops a key whose value is undefined; so does the canonical form.
+      .filter((k) => v[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`);
+    return `{${parts.join(',')}}`;
+  }
+  return JSON.stringify(v) ?? 'null';
 }
 
 /** What a harness result names to say which case set it ran: sha256 hex of the canonical JSON. */

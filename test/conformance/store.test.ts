@@ -63,6 +63,12 @@ describe('canonicalJson and casesHash', () => {
     expect(canonicalJson({ b: 1, a: [2, { d: 1, c: 2 }] })).toBe('{"a":[2,{"c":2,"d":1}],"b":1}');
   });
 
+  it('integer-like keys sort as strings, not first', () => {
+    // A JS object lists integer-like keys first whatever their insertion order; the documented order is by UTF-16 unit.
+    expect(canonicalJson({ a: 1, '9': 2, '10': 3, x: { '2': 0, '10': 0 } })).toBe('{"10":3,"9":2,"a":1,"x":{"10":0,"2":0}}');
+    expect(canonicalJson([undefined, 'é', null])).toBe('[null,"é",null]');
+  });
+
   it('hash is equal for two key orders of the same content, and differs for other content', () => {
     const reordered = JSON.parse(
       '{"examples":[{"expect":"accept","input":{"a":[2,{"c":2,"d":1}],"b":1},"id":"e1"}],"outcomes":["accept","reject"],"rule":"R-a-001","protocol":1}',

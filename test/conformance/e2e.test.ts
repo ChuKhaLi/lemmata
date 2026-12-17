@@ -196,7 +196,7 @@ describe('conformance end to end', () => {
       ...locked,
       probeInputs: [
         { id: 'n', input: { b: [0.1, 1e-7, 0.00001, 1.5e-5, 123456.789, 1e21, 2.5e25, -0.000001, 1e16, 1.5e16, -3.25] } },
-        { id: 's', input: { é: 'é中😀\n"\\', Z: 1, a: 2, '😀': 3, '！': 4, '\u0001': true, n: null } },
+        { id: 's', input: { é: 'é中😀\n"\\', Z: 1, a: 2, '😀': 3, '！': 4, '\u0001': true, n: null, '10': 'ten', '9': 'nine' } },
       ],
     };
     const oddFile = path.join(py, 'odd.cases.json');
