@@ -123,10 +123,65 @@ describe('gradeConformance', () => {
       examples: [
         { id: 'e1', input: 'ok', expect: 'accept', sites: ['api'] },
         { id: 'e2', input: 'x', expect: 'reject:too-long', notApplicable: { web: 'web truncates' } },
+        { id: 'e3', input: 'web', expect: 'accept', sites: ['web'] },
       ],
     };
-    const g = grade({ cases: scoped, results: [res('api', good), res('web', [{ case: 'p1', outcome: 'accept' }], {}, 'reported')] });
+    const web: Line[] = [{ case: 'e3', outcome: 'accept' }, { case: 'p1', outcome: 'accept' }];
+    const g = grade({ cases: scoped, results: [res('api', good), res('web', web, {}, 'reported')] });
     expect(g.reasons).toEqual([]);
+  });
+
+  it('says no-cases when a site has no example that applies to it, whatever its result', () => {
+    const scoped: CaseFile = { ...cases, examples: [{ id: 'e1', input: 'ok', expect: 'accept', notApplicable: { web: 'n/a' } }] };
+    const g = grade({ cases: scoped, results: [res('api', good), res('web', [], { casesHash: 'old' }, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-stale:web', 'conformance-no-cases']);
+    const fresh = grade({ cases: scoped });
+    expect(fresh.reasons).toEqual(['conformance-no-cases']);
+    expect(fresh.status.sites.find((s) => s.site === 'web')?.detail).toBe('no example applies to this site');
+  });
+
+  it('says no-cases for probes only: they have no oracle, even when every site errors alike', () => {
+    const probesOnly: CaseFile = { ...cases, outcomes: ['accept'], examples: [] };
+    const errs = [{ case: 'p1', error: 'boom' }];
+    expect(grade({ cases: probesOnly, results: [res('api', errs), res('web', errs, {}, 'reported')] }).reasons).toEqual(['conformance-no-cases']);
+  });
+
+  it('says no-cases for a rule with no sites', () => {
+    expect(grade({ siteIds: [], results: [] }).reasons).toEqual(['conformance-no-cases']);
+  });
+
+  it('names a site a case points at that the rule does not have', () => {
+    const typo: CaseFile = {
+      ...cases,
+      examples: [...cases.examples, { id: 'e3', input: 1, expect: 'accept', notApplicable: { wbe: 'typo' } }],
+      probeInputs: [{ id: 'p1', input: 'probe', sites: ['api', 'ios'] }],
+    };
+    const g = grade({ cases: typo, results: [res('api', [...good, { case: 'e3', outcome: 'accept' }]), res('web', [...good, { case: 'e3', outcome: 'accept' }], {}, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-error:wbe', 'conformance-error:ios']);
+    expect(g.status.sites.find((s) => s.site === 'wbe')).toEqual({ site: 'wbe', state: 'error', detail: 'case e3 names unknown site wbe' });
+  });
+
+  it('refuses a self-reported ranAt more than a day ahead, and never shows a negative age', () => {
+    const future = grade({ results: [res('api', good), res('web', good, { ranAt: new Date(NOW + 2 * DAY).toISOString() }, 'reported')] });
+    expect(future.reasons).toEqual(['conformance-error:web']);
+    expect(future.status.sites.find((s) => s.site === 'web')).toMatchObject({ state: 'error', detail: 'ranAt is in the future', ageDays: 0 });
+    const skew = grade({ results: [res('api', good), res('web', good, { ranAt: new Date(NOW + DAY / 2).toISOString() }, 'reported')] });
+    expect(skew.reasons).toEqual([]);
+    expect(skew.status.sites.find((s) => s.site === 'web')?.ageDays).toBe(0);
+  });
+
+  it('never matches or agrees on a value outcome that gives no value', () => {
+    const nullable: CaseFile = { ...cases, examples: [{ id: 'v1', input: 2, expect: { value: null } }], probeInputs: [{ id: 'p1', input: 3 }] };
+    const lines: Line[] = [{ case: 'v1', outcome: 'value' }, { case: 'p1', outcome: 'value' }];
+    const g = grade({ cases: nullable, results: [res('api', lines), res('web', lines, {}, 'reported')] });
+    expect(g.reasons).toEqual(['conformance-wrong:api:v1', 'conformance-wrong:web:v1', 'conformance-diverge:api/web:p1']);
+  });
+
+  it('caps the failures list at 50', () => {
+    const many: CaseFile = { ...cases, examples: Array.from({ length: 60 }, (_, i) => ({ id: `e${i}`, input: i, expect: 'accept' })), probeInputs: [] };
+    const g = grade({ cases: many, results: [res('api', []), res('web', [], {}, 'reported')] });
+    expect(g.status.failures).toHaveLength(50);
+    expect(g.status.failures[49]?.caseId).toBe('e49');
   });
 
   it('marks a site with another case hash stale and does not check its cases', () => {
@@ -243,6 +298,13 @@ describe('applyConformance', () => {
     expect(s.reasons).toEqual(['conformance-wrong:web:e2']);
     const blocked = status({ rule: rule({ criticality: 'security' }), tests: [], achieved: 'L0', color: 'red', reasons: ['no-evidence'] });
     expect(applyConformance(blocked, wrong, config).color).toBe('red');
+  });
+
+  it('leaves a conformance-only rule with nothing to compare not green', () => {
+    const noCases = gradeConformance({ cases: { ...cases, examples: [] }, casesHash: HASH, sites, siteIds: ['api'], results: [res('api', good)], now: NOW, maxReportAgeDays: 14 });
+    const s = applyConformance(status({ tests: [], achieved: 'L0', color: 'yellow', reasons: ['no-evidence'] }), noCases, config);
+    expect(s.reasons).toEqual(['conformance-no-cases']);
+    expect(s.color).toBe('yellow');
   });
 
   it('keeps a conformance-only rule red for a lock reason', () => {

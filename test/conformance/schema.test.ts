@@ -87,6 +87,18 @@ describe('conformance config', () => {
     await expect(loadConfig(root)).rejects.toThrow(/outcomeMap.*\*/);
   });
 
+  it('an outcomeMap may only coarsen its key', async () => {
+    const map = (entry: string) => ['conformance:', '  sites:', '    web:', '      label: w', '      run: x', '      outcomeMap:', `        ${entry}`];
+    await writeCfg(map("'reject:*': accept"));
+    await expect(loadConfig(root)).rejects.toThrow(/outcomeMap.*"reject:\*" -> "accept"/);
+    await writeCfg(map("'reject:auth:*': reject:other"));
+    await expect(loadConfig(root)).rejects.toThrow(/coarser/);
+    for (const ok of ["'reject:*': reject", "'reject:auth:*': reject:auth", "'reject:auth:*': reject", "'reject:too-long': reject", 'accept: accept']) {
+      await writeCfg(map(ok));
+      await expect(loadConfig(root)).resolves.toBeDefined();
+    }
+  });
+
   it('cwd on a report site is an error', async () => {
     await writeCfg(['conformance:', '  sites:', '    ios:', '      label: i', '      report: r.json', '      cwd: x']);
     await expect(loadConfig(root)).rejects.toThrow(/cwd/);

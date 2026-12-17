@@ -33,6 +33,8 @@ const DAY_MS = 86_400_000;
 /** A rule with many wrong cases would bury the rest of the report; the failures list keeps the detail. */
 const MAX_CASE_REASONS = 20;
 const MAX_FAILURES = 50;
+/** Clocks on CI runners drift; a ranAt further ahead than this was not written by a sane clock. */
+const MAX_CLOCK_SKEW_MS = DAY_MS;
 
 type Line = ResultFile['results'][number];
 
@@ -81,9 +83,13 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     const base: SiteState = { site: id, state: 'ok', via: r.via, ...(file.commit !== undefined ? { commit: file.commit } : {}) };
     // A `ran` result is fresh by construction; only a self-reported one can be left behind by its CI.
     const age = now - ranAtMs(file);
-    if (r.via === 'reported') base.ageDays = Math.floor(age / DAY_MS);
+    if (r.via === 'reported') base.ageDays = Math.max(0, Math.floor(age / DAY_MS));
     if (file.site !== id) {
       states.push({ ...base, state: 'error', detail: `result is for site ${file.site}` });
+      siteReasons.push(`conformance-error:${id}`);
+    } else if (r.via === 'reported' && age < -MAX_CLOCK_SKEW_MS) {
+      // A future ranAt would keep a self-reported result from ever going old.
+      states.push({ ...base, state: 'error', detail: 'ranAt is in the future' });
       siteReasons.push(`conformance-error:${id}`);
     } else if (cases === null) {
       states.push(base);
@@ -99,14 +105,35 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     }
   }
 
-  if (cases === null) return { reasons: [...siteReasons, 'conformance-no-cases'], status: { sites: states, failures: [] } };
+  if (cases === null || siteIds.length === 0) {
+    return { reasons: [...siteReasons, 'conformance-no-cases'], status: { sites: states, failures: [] } };
+  }
+
+  // A case naming a site the rule does not have is a typo or a removed site: its scoping would silently mean nothing.
+  const unknown = new Map<string, string>();
+  for (const c of [...cases.examples, ...(cases.probeInputs ?? [])]) {
+    const named = [...(c.sites ?? []), ...Object.keys(('notApplicable' in c ? c.notApplicable : undefined) ?? {})];
+    for (const s of named) if (!siteIds.includes(s) && !unknown.has(s)) unknown.set(s, c.id);
+  }
+  for (const [s, caseId] of unknown) {
+    states.push({ site: s, state: 'error', detail: `case ${caseId} names unknown site ${s}` });
+    siteReasons.push(`conformance-error:${s}`);
+  }
+
+  // Examples are the only oracle: a site no example reaches (or a rule with probes only) would be green comparing
+  // nothing, or only agreeing with other sites on what may be the same mistake.
+  const scoped = (only: string[] | undefined, notApplicable: Record<string, string> | undefined, s: string): boolean =>
+    (only === undefined || only.includes(s)) && !(notApplicable && s in notApplicable);
+  const unreached = siteIds.filter((s) => !cases.examples.some((ex) => scoped(ex.sites, ex.notApplicable, s)));
+  if (unreached.length > 0) siteReasons.push('conformance-no-cases');
+  for (const st of states) if (unreached.includes(st.site) && st.detail === undefined) st.detail = 'no example applies to this site';
 
   const failing = new Set<string>();
   const lineOf = (site: string, caseId: string): Line | undefined => checked.get(site)!.results.find((l) => l.case === caseId);
   const outcome = (site: string, line: Line): string =>
     line.error !== undefined ? `error:${line.error}` : normaliseOutcome(line.outcome!, sites[site]?.outcomeMap);
   const applicable = (only: string[] | undefined, notApplicable: Record<string, string> | undefined): string[] =>
-    siteIds.filter((s) => checked.has(s) && (only === undefined || only.includes(s)) && !(notApplicable && s in notApplicable));
+    siteIds.filter((s) => checked.has(s) && scoped(only, notApplicable, s));
 
   for (const ex of cases.examples) {
     const at = applicable(ex.sites, ex.notApplicable);
@@ -115,7 +142,8 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       if (line === undefined) return true;
       const got = outcome(site, line);
       if (typeof ex.expect === 'string') return got !== normaliseOutcome(ex.expect, sites[site]?.outcomeMap);
-      return got !== 'value' || !sameValue(line.value, ex.expect.value, ex.expect.tolerance);
+      // A `value` outcome with no value key returned nothing: it matches no expected value, not even null.
+      return got !== 'value' || !('value' in line) || !sameValue(line.value, ex.expect.value, ex.expect.tolerance);
     });
     if (wrongAt.length === 0) continue;
     for (const site of wrongAt) {
@@ -158,13 +186,16 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
 
 /**
  * Probes have no oracle: two sites agree when their outcomes match after either site's outcomeMap (a site that coarsens
- * `reject:*` to `reject` cannot say more), values match as canonical JSON, and both errored (messages differ by stack).
+ * `reject:*` to `reject` cannot say more) and values match as canonical JSON, or when both errored (messages differ by
+ * stack).
  */
 function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record<string, Site>): [string, string] | undefined {
   const agree = (a: string, b: string): boolean => {
     const la = line(a);
     const lb = line(b);
     if (la.error !== undefined || lb.error !== undefined) return la.error !== undefined && lb.error !== undefined;
+    // A `value` outcome with no value key returned nothing, so there is nothing to agree on.
+    if ((la.outcome === 'value' && !('value' in la)) || (lb.outcome === 'value' && !('value' in lb))) return false;
     const coarse = (o: string, first: Site | undefined, second: Site | undefined) =>
       normaliseOutcome(normaliseOutcome(o, first?.outcomeMap), second?.outcomeMap);
     const sameOutcome =

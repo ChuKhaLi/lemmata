@@ -81,6 +81,15 @@ export type Config = {
 
 const CONFORMANCE_DEFAULTS = { maxReportAgeDays: 14, timeoutSeconds: 300 };
 
+/**
+ * An outcomeMap may only coarsen: `reject:*` -> `reject`, never `reject:*` -> `accept`, which would turn a site's wrong
+ * answer into the expected one.
+ */
+function coarsens(key: string, value: string): boolean {
+  const base = (key.endsWith('*') ? key.slice(0, -1) : key).replace(/:$/, '');
+  return value === base || base.startsWith(`${value}:`);
+}
+
 const DEFAULTS: Config = {
   evidenceDir: 'tests/lemmata',
   protected: [
@@ -324,6 +333,17 @@ const ConfigSchema = z
                 outcomeMap: z
                   .record(z.string().min(1), z.string().min(1))
                   .refine((m) => !('*' in m), { message: 'outcomeMap key "*" matches everything; use a prefix such as "reject:*"' })
+                  .superRefine((m, ctx) => {
+                    for (const [key, value] of Object.entries(m)) {
+                      if (!coarsens(key, value)) {
+                        ctx.addIssue({
+                          code: z.ZodIssueCode.custom,
+                          path: [key],
+                          message: `outcomeMap "${key}" -> "${value}" must map to a coarser form of the key, such as "reject:*" -> "reject"`,
+                        });
+                      }
+                    }
+                  })
                   .optional(),
               })
               .strict(),
