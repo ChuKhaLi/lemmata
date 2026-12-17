@@ -9,11 +9,13 @@ const ResultSchema = z
   })
   .strict();
 
-const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/;
+const ISO_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?:([Zz])|([+-]\d{2})(?::?(\d{2}))?)?$/;
 
 function ranAtToMs(s: string): number | undefined {
-  if (!ISO_DATE_TIME.test(s)) return undefined;
-  const ms = Date.parse(/(Z|[+-]\d{2}:\d{2})$/.test(s) ? s : `${s}Z`);
+  const m = ISO_DATE_TIME.exec(s);
+  if (!m) return undefined;
+  const offset = m[3] ? 'Z' : m[4] ? `${m[4]}:${m[5] ?? '00'}` : 'Z';
+  const ms = Date.parse(`${m[1]}T${m[2]}${offset}`);
   return Number.isNaN(ms) ? undefined : ms;
 }
 
