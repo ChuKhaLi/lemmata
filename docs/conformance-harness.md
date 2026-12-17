@@ -33,7 +33,9 @@ did, lemmata compares). A case with `sites` applies only to those sites, and `no
 reason; a harness may still answer every case, lines for cases that do not apply to its site are ignored.
 
 **Where the path comes from.** A `run` site's command gets it as `{cases}` and in the environment variable
-`LEMMATA_CASES`. A `report` site's CI reads the file from a checkout of this repo.
+`LEMMATA_CASES`: a read-only temp copy of the locked file (the same bytes), fresh for every run and removed after, so a
+harness that writes to it changes nothing else. A site that implements several rules runs once per rule, each time with
+that rule's case file. A `report` site's CI reads the file from a checkout of this repo.
 
 ## Output: the result file
 
@@ -68,7 +70,8 @@ then matches no expected outcome). A missing case line is `conformance-wrong`.
 
 Write the file as UTF-8 JSON; a BOM is accepted (C# and PowerShell write one). A `run` site writes it to `{out}` /
 `LEMMATA_OUT` (a temp file lemmata removes after reading); a `report` site's CI writes it anywhere its `report` glob
-matches, and lemmata reads the newest matching file.
+matches, and lemmata reads the newest matching file. The result names no rule, so a `report` site of several rules
+writes one file per rule, named by `{rule}` in its `report` glob (`ci/ios-{rule}.json` → `ci/ios-R-money-001.json`).
 
 ## `casesHash`
 
@@ -77,11 +80,13 @@ matches, and lemmata reads the newest matching file.
 it), UTF-8 encoded.
 
 - **`run` sites:** lemmata passes it in `LEMMATA_CASES_HASH`; copy it into the result.
-- **`report` sites:** compute it in the harness (both examples below do), or read it from the report: a stale site
-  says `ran cases <hash>; the locked cases are <hash>`. Never hardcode it: a result must name the case set it really
-  ran, and a hardcoded hash would pass old results off as current.
+- **`report` sites:** compute it in the harness from the case file it ran (both examples below do). Never hardcode it,
+  nor copy it from a report: a result must name the case set it really ran, and a fixed hash would pass old results
+  off as current.
 
-Two details matter outside JavaScript: keys sort by UTF-16 code units (sort by the UTF-16BE bytes of each key), and
+Keys sort as strings everywhere: `"10"` comes before `"9"`. (A JavaScript object rebuilt with sorted keys still lists
+integer-like keys first, so write the JSON out key by key, as both examples do.) Two details matter outside JavaScript:
+keys sort by UTF-16 code units (sort by the UTF-16BE bytes of each key), and
 numbers that are not integers are written the way JavaScript writes them (`1e-7`, not `1e-07`; `0.00001`, not
 `1e-05`). The Python example does both.
 
@@ -118,15 +123,17 @@ function outcomeOf(input: { paid: number; asked: number }): Answer {
   }
 }
 
-const sortKeys = (v: unknown): unknown =>
-  Array.isArray(v) ? v.map(sortKeys)
-  : v !== null && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])]))
-  : v;
+// Canonical JSON written key by key: an object rebuilt with sorted keys would still list "9" before "10".
+const canonical = (v: unknown): string =>
+  Array.isArray(v) ? `[${v.map(canonical).join(',')}]`
+  : v !== null && typeof v === 'object'
+    ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(',')}}`
+  : JSON.stringify(v);
 
 const casesFile = process.argv[2] ?? process.env.LEMMATA_CASES!;
 const outFile = process.argv[3] ?? process.env.LEMMATA_OUT!;
 const cases = JSON.parse(readFileSync(casesFile, 'utf8'));
-const casesHash = process.env.LEMMATA_CASES_HASH ?? createHash('sha256').update(JSON.stringify(sortKeys(cases))).digest('hex');
+const casesHash = process.env.LEMMATA_CASES_HASH ?? createHash('sha256').update(canonical(cases)).digest('hex');
 let commit: string | undefined;
 try {
   commit = execSync('git rev-parse --short HEAD', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -183,7 +190,8 @@ with open(out_file, "w", encoding="utf-8") as f: json.dump({**header, "results":
 ```
 
 `json.dump` writes `value` numbers Python's way; only the case file's hash needs JavaScript's number format, values are
-compared after parsing.
+compared after parsing. The example's `canonical` does not handle integers beyond 2^53, `-0.0`, lone surrogates or
+non-finite numbers (`NaN`, `Infinity`); lemmata never writes them in a case set.
 
 Both examples are run by lemmata's own tests (`test/conformance/e2e.test.ts`) against a real case set, so they stay
 in step with this page.

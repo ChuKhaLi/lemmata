@@ -674,9 +674,9 @@ conformance:
 | `conformance.maxReportAgeDays` | `14` | Positive number. A self-reported result whose `ranAt` is older is `conformance-old:<site>`. Applies to `report` sites only: a `run` result is always fresh. |
 | `conformance.timeoutSeconds` | `300` | Positive integer. Time limit for each `run` command; past it the process tree is killed and the site is `conformance-error`. |
 | `conformance.sites.<id>` | | A site id matches `^[a-z0-9][a-z0-9-]*$`. `label` (required) says which repo and stack; then exactly one of `run` or `report`. |
-| `…<id>.run` | | A shell command lemmata runs (`cmd.exe` on Windows, `sh` elsewhere). `{cases}` is replaced by the locked case file's path and `{out}` by the path to write the result to; the same paths are in `LEMMATA_CASES` and `LEMMATA_OUT`, and the case set's hash in `LEMMATA_CASES_HASH`. lemmata quotes `{cases}` and `{out}` for you: write them bare (`"{cases}"` and `'{cases}'` also work). |
+| `…<id>.run` | | A shell command lemmata runs (`cmd.exe` on Windows, `sh` elsewhere). `{cases}` is replaced by the path of a read-only temp copy of the locked case file (the same bytes, a fresh copy for every run, removed after) and `{out}` by the path to write the result to; the same paths are in `LEMMATA_CASES` and `LEMMATA_OUT`, and the case set's hash in `LEMMATA_CASES_HASH`. lemmata quotes `{cases}` and `{out}` for you: write them bare (`"{cases}"` and `'{cases}'` also work). The command gets lemmata's environment without its model credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`, `CLAUDE_CODE_OAUTH_TOKEN`, `GEMINI_API_KEY`). A site mapped to several rules runs once per rule, each time with that rule's case file. |
 | `…<id>.cwd` | repo root | `run` sites only. Working directory, relative to the repo root; a path outside the repo (another checkout) is allowed. A missing directory is `conformance-error`. |
-| `…<id>.report` | | A path or glob, relative to the repo root, where the site's own CI places its result file (lemmata fetches nothing). The newest matching file (by modification time) is read; an invalid newest file is an error, never replaced by an older one. No match is `conformance-missing`. |
+| `…<id>.report` | | A path or glob, relative to the repo root, where the site's own CI places its result file (lemmata fetches nothing). The newest matching file (by modification time) is read; an invalid newest file is an error, never replaced by an older one. No match is `conformance-missing`. `{rule}` is replaced by the rule id (`ci-results/ios-{rule}.json`): a result file names no rule, so a site mapped to more than one rule needs `{rule}` in its `report`, one file per rule, or the config is refused. |
 | `…<id>.outcomeMap` | none | Coarsens outcomes for a site that cannot say more, e.g. a form that only knows `reject`. Applied to the site's answers and to the expected outcomes before comparing. Exact key first, then the longest `prefix*` key. A value may only coarsen its key: it is the key without its trailing `*` (and `:`), or a `:`-ending prefix of it (`reject:*` → `reject`, `reject:auth:*` → `reject:auth`); `reject:*` → `accept` and a bare `*` key are refused at config load. |
 | `conformance.rules` | `{}` | Rule id → ids of the sites that implement it. Each site must be in `sites`, at most once per rule. A rule id that no rule set has stops `verify` with an error; a superseded rule is skipped. |
 
@@ -704,7 +704,7 @@ sites agree, which they may also do on the same mistake, so they never make a ru
 sites, or that names a site the rule does not have or leaves a site without an example.
 
 **Collection.** `verify` (with or without `--no-mutation`) runs each `run` site's command with the locked case file,
-one site after another, and reads each `report` site's newest file. `invert` never runs sites. A `run` site of a rule
+one site after another (once per rule the site implements), and reads each `report` site's newest file. `invert` never runs sites. A `run` site of a rule
 with no locked case set is not run (`conformance-missing`). Each site prints a progress line on stderr
 (`conformance R-money-001 api: ran in 3s`, `... ios: reported 2d ago`, `... web: error <why>`); a failed command shows
 the last line it printed on stderr.
@@ -725,10 +725,12 @@ the last line it printed on stderr.
 Any conformance reason makes the rule red when its criticality is in `blockOn`, yellow otherwise; it never lowers a
 color. A rule that also has TypeScript evidence keeps its level, with the sites beside it (`L3 / L3 · sites 3/3`). A
 rule with sites and no tagged tests is conformance-only: `no-evidence` does not apply, its sites alone decide, and its
-level shows `conformance / <target>` (lemmata has no witness or mutation there).
+level shows `conformance / <target>` (lemmata has no witness or mutation there). Like any rule, a conformance-only
+rule with target `L4` never shows green; its reasons say `target-unreachable:L4`. A passing site that was
+self-reported is counted beside the sites: `sites 3/3 (1 self-reported)`.
 
 **Report.** Under each rule with sites, `Conformance:` lists every site with its state and how the result arrived:
 `lemmata ran` for a `run` site, `self-reported <file>` for a `report` site, with its `commit` and age (`2d ago`). A
 self-reported result is the site's own word: lemmata did not run that code. Up to 10 failing cases follow, each with its
 input, the expected outcome (or `(probe)`) and what each site returned. The summary adds `conformance: <n> rules, <m>
-failing`.
+failing`, then `, <k> passing sites self-reported` when any passing site was.

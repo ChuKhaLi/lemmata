@@ -164,6 +164,18 @@ describe('conformance end to end', () => {
     expect(green.statuses?.get(RULE)).toMatchObject({ color: 'green', reasons: [] });
     expect(green.result.exitCode).toBe(0);
     expect(green.result.summary).toContain(`conformance: 1 rule, 0 failing, 1 passing site self-reported${NL}`);
+
+    // The TypeScript harness of the docs, run as a report site's CI would (no LEMMATA_CASES_HASH), hashes like lemmata,
+    // integer-like keys included.
+    const locked = (await loadCases(dir, RULE, 'locked'))!;
+    const odd = { ...locked, probeInputs: [{ id: 'k', input: { a: 1, '10': 2, '9': 3, é: 4 } }] };
+    const oddFile = path.join(dir, 'odd.cases.json');
+    writeFileSync(oddFile, JSON.stringify(odd));
+    const env = { ...process.env };
+    delete env.LEMMATA_CASES_HASH;
+    const ran = spawnSync(process.execPath, ['harness/api.mjs', oddFile, path.join(dir, 'odd.out.json')], { cwd: dir, env, encoding: 'utf8' });
+    expect(ran.stderr).toBe('');
+    expect(parseResultFile(readFileSync(path.join(dir, 'odd.out.json'), 'utf8'), 'odd').casesHash).toBe(casesHash(odd));
   });
 
   const python = ['python3', 'python'].find((bin) => spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout?.startsWith('Python 3'));
