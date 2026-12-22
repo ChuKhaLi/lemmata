@@ -4,7 +4,7 @@ import type { Cheat } from '../evidence/cheats.js';
 import type { LockViolation } from '../lock/lock.js';
 import type { RunResult, TestOutcome } from '../adapters/types.js';
 import type { MutationScore } from '../evidence/mutation.js';
-import type { Level, Rule } from '../rules/schema.js';
+import { NO_EVIDENCE_KINDS, type Level, type Rule } from '../rules/schema.js';
 
 export type BrokenFile = {
   file: string;
@@ -14,7 +14,8 @@ export type BrokenFile = {
   ruleIds: string[];
 };
 
-export type Color = 'red' | 'yellow' | 'green';
+/** assumed: nothing checks the rule and nothing is meant to (see `isAssumption`); not green, and it does not block. */
+export type Color = 'red' | 'yellow' | 'green' | 'assumed';
 export type RuleStatus = {
   rule: Rule;
   /** Evidence level reached. May be L2 while color is red (lock violation / not-locked / cheat color forcing). */
@@ -51,6 +52,18 @@ export type GradeInput = {
 const norm = (p: string): string => p.replaceAll('\\', '/').replace(/^(\.\/)+/, '');
 
 const LEVEL_ORDER: Level[] = ['L0', 'L1', 'L2', 'L3', 'L4'];
+/** The one reason of a rule colored `assumed`; it stands where `no-evidence` would. */
+export const ASSUMPTION = 'assumption';
+
+/**
+ * A rule of a kind no evidence is written for, with nothing else checking it. One with sites in the config is not an
+ * assumption even in a run that does not collect them (invert), so its state never depends on who called verify.
+ */
+const isAssumption = (rule: Rule, tests: readonly TestOutcome[], config: Config): boolean => {
+  const sites = config.conformance?.rules;
+  return NO_EVIDENCE_KINDS.has(rule.kind) && tests.length === 0 && !(sites && Object.hasOwn(sites, rule.id) && sites[rule.id]!.length > 0);
+};
+
 const EVIDENCE_GAPS = ['no-evidence', 'test-failed', 'test-skipped', 'witness-not-hit'];
 const rank = (l: Level): number => LEVEL_ORDER.indexOf(l);
 
@@ -156,7 +169,10 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
 
     let color: Color;
     if (forcedRed) color = 'red';
-    else if (
+    else if (isAssumption(rule, tests, config)) {
+      color = 'assumed';
+      reasons.splice(reasons.indexOf('no-evidence'), 1, ASSUMPTION);
+    } else if (
       !reasons.some((r) => EVIDENCE_GAPS.includes(r)) &&
       rank(achieved) >= Math.max(rank(rule.target_level), rank('L2'))
     )

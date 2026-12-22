@@ -72,6 +72,30 @@ describe('verify wiring', () => {
     expect(r1).not.toContain('type-error');
   });
 
+  it('an assumption about the outside does not block, and the report and summary say it is not checked', { timeout: 180_000 }, async () => {
+    const dir = copyFixture('sample-app');
+    const rules = path.join(dir, '.lemmata/rules/demo.rules.yaml');
+    writeFileSync(
+      rules,
+      readFileSync(rules, 'utf8')
+        .replace('    kind: behavior', '    kind: external-contract')
+        .replace('    criticality: normal', '    criticality: security')
+        .replace('    witness: null', '    target_level: L2' + NL + '    witness: null'),
+    );
+    // The fixture tags a test with this rule; a rule with a tagged test is graded, not assumed.
+    const evidence = path.join(dir, 'tests/lemmata/cap.test.ts');
+    writeFileSync(evidence, readFileSync(evidence, 'utf8').replace(' [R-demo-002]', ''));
+    await lockAccept(dir);
+    const r = await verify(dir, vitestAdapter, { mutation: false });
+    expect(r.summary).toContain('demo: 🔴 0 🟡 0 🟢 1 ⚪ 1 assumed');
+    expect(r.summary).toContain('OK (1 rule assumed, not checked: 1 security)');
+    expect(r.exitCode).toBe(0);
+    expect(rowOf(dir, 'demo', 'R-demo-002')).toBe('');
+    const md = readFileSync(path.join(dir, '.lemmata/reports/demo.md'), 'utf8');
+    expect(md).toContain('- R-demo-002 (external-contract, security) — Clip order is preserved — spec.md:5');
+    expect(md).toContain('- mutation testing was skipped in this run');
+  });
+
   it('evidence that typechecks but throws on import -> evidence-load-failed, others graded', { timeout: 180_000 }, async () => {
     const dir = copyFixture('sample-app');
     writeFileSync(

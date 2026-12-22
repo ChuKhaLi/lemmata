@@ -6,7 +6,7 @@ import { loadConfig } from '../config.js';
 import { ContractSchema } from '../evidence/contract.js';
 import { listCovered } from '../lock/lock.js';
 import { existsSync } from 'node:fs';
-import type { Color } from '../grade/grade.js';
+import { ASSUMPTION, type Color } from '../grade/grade.js';
 import { readLock } from '../lock/lock.js';
 import { LEVELS, type Level } from '../rules/schema.js';
 import { verifyRun, type CliResult, type VerifyRun } from '../verify.js';
@@ -356,7 +356,7 @@ export async function runInvert(
       .map(([id]) => id)
       .sort();
   const evidenceNotRunning = (statuses: NonNullable<VerifyRun['statuses']>): string | null => {
-    const ev = [...statuses.values()].filter((s) => !s.reasons.includes('no-evidence') || s.reasons.some((r) => LOAD_REASON.test(r)));
+    const ev = [...statuses.values()].filter((s) => !s.reasons.some((r) => r === 'no-evidence' || r === ASSUMPTION) || s.reasons.some((r) => LOAD_REASON.test(r)));
     if (ev.length === 0 || !ev.every((s) => s.color === 'red' && s.reasons.some((r) => LOAD_REASON.test(r)))) return null;
     const why = ev.flatMap((s) => s.reasons).find((r) => LOAD_REASON.test(r)) ?? 'evidence is red';
     return `every evidenced rule is red (${why.slice(0, 200)})`;

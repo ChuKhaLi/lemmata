@@ -1,9 +1,9 @@
 import type { CaseFailure, ConformanceStatus, SiteState } from '../conformance/grade.js';
-import type { Color, RuleStatus } from '../grade/grade.js';
+import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
 import type { Cheat } from '../evidence/cheats.js';
 import { normalizeFindingText } from '../evidence/findings.js';
-import type { Level, Rule, RuleSet, SupersededBy } from '../rules/schema.js';
+import { CRITICALITIES, type Level, type Rule, type RuleSet, type SupersededBy } from '../rules/schema.js';
 import { MAIN_SUITE } from '../suites.js';
 
 /**
@@ -21,8 +21,8 @@ export const suiteWitnessLine = (suite: string, guarded: boolean): string =>
   guarded ? `${suite} suite: witness meta` : `${suite} suite: witness meta, no runtime import guard`;
 
 const LEVELS: Level[] = ['L0', 'L1', 'L2', 'L3', 'L4'];
-const COLOR_ORDER: Record<Color, number> = { red: 0, yellow: 1, green: 2 };
-const LABEL: Record<Color, string> = { red: '🔴 red', yellow: '🟡 yellow', green: '🟢 green' };
+const COLOR_ORDER: Record<Color, number> = { red: 0, yellow: 1, green: 2, assumed: 3 };
+const LABEL: Record<Color, string> = { red: '🔴 red', yellow: '🟡 yellow', green: '🟢 green', assumed: '⚪ assumed' };
 
 const MAX_SURVIVOR_LINES = 30;
 
@@ -49,7 +49,7 @@ export const cheatLine = (c: Cheat): string => {
 export const byPlace = (a: Cheat, b: Cheat): number => cmp(a.file, b.file) || a.line - b.line || cmp(a.code, b.code);
 
 function count(statuses: RuleStatus[]): Record<Color, number> {
-  const c: Record<Color, number> = { red: 0, yellow: 0, green: 0 };
+  const c: Record<Color, number> = { red: 0, yellow: 0, green: 0, assumed: 0 };
   for (const s of statuses) c[s.color]++;
   return c;
 }
@@ -137,7 +137,15 @@ const mutationCell = (s: RuleStatus): string =>
       (s.mutation.cached ? ' (cached)' : '')
     : DASH;
 
+/** `- R-x (external-contract, money) — <statement> — <file>:<line>`, then any reason besides the assumption itself. */
+function assumptionLine(s: RuleStatus): string {
+  const { id, kind, criticality, statement, source } = s.rule;
+  const others = s.reasons.filter((r) => r !== ASSUMPTION);
+  return `- ${esc(`${id} (${kind}, ${criticality}) — ${statement} — ${source.file}:${source.line}${others.length > 0 ? ` — ${others.join('; ')}` : ''}`)}`;
+}
+
 /**
+ * reliesOn: what the result took on trust, one line each (see `reliesOn` in relies.ts).
  * guardedSuites: names of the non-main suites that run under the import guard (runner: vitest).
  * superseded: the set's rules that newer rules replace; not graded, listed under `## Superseded`.
  */
@@ -150,12 +158,15 @@ export function renderMarkdown(
     superseded?: { rule: Rule; by: SupersededBy }[];
     /** config.conformance.rules: each rule's registered sites, the only ones `sites n/m` counts. */
     conformanceRules?: Record<string, string[]>;
+    reliesOn?: readonly string[];
   } = {},
 ): string {
   const registered = (id: string): string[] | undefined =>
     opts.conformanceRules && Object.hasOwn(opts.conformanceRules, id) ? opts.conformanceRules[id] : undefined;
   const c = count(statuses);
-  const sorted = [...statuses].sort(
+  // Never in the table of graded rules: an assumption must not read as a checked one.
+  const assumed = statuses.filter((s) => s.color === 'assumed').sort((a, b) => cmp(a.rule.id, b.rule.id));
+  const sorted = statuses.filter((s) => s.color !== 'assumed').sort(
     (a, b) => COLOR_ORDER[a.color] - COLOR_ORDER[b.color] || cmp(a.rule.id, b.rule.id),
   );
   // A Suite column only when some rule runs outside main, so single-suite reports stay as they were.
@@ -164,7 +175,7 @@ export function renderMarkdown(
   const lines: string[] = [
     `# lemmata — ${esc(set.specId)}`,
     '',
-    `🔴 ${c.red} · 🟡 ${c.yellow} · 🟢 ${c.green}`,
+    `🔴 ${c.red} · 🟡 ${c.yellow} · 🟢 ${c.green}${c.assumed > 0 ? ` · ⚪ ${c.assumed} assumed` : ''}`,
     '',
     ...(opts.witness === 'meta' ? [META_WITNESS_LINE, ''] : []),
     ...(bySuite ? [...others.map((n) => esc(suiteWitnessLine(n, opts.guardedSuites?.has(n) === true))), ''] : []),
@@ -208,6 +219,9 @@ export function renderMarkdown(
       lines.push(`+ ${s.mutation.outOfScope} outside the rule's scope`);
     }
   }
+  if (assumed.length > 0) lines.push('', '## Assumptions (not checked)', '', ...assumed.map(assumptionLine));
+  const relied = opts.reliesOn ?? [];
+  if (relied.length > 0) lines.push('', '## This result also relies on', '', ...relied.map((l) => `- ${esc(l)}`));
   const superseded = [...(opts.superseded ?? [])].sort((a, b) => cmp(a.rule.id, b.rule.id));
   if (superseded.length > 0) {
     lines.push('', '## Superseded', '');
@@ -216,6 +230,14 @@ export function renderMarkdown(
     }
   }
   return lines.join('\n') + '\n';
+}
+
+/** ` (3 rules assumed, not checked: 1 money, 2 normal)`: an OK that rests on assumptions says so on the same line. */
+function assumedNote(statuses: readonly RuleStatus[]): string {
+  const assumed = statuses.filter((s) => s.color === 'assumed');
+  if (assumed.length === 0) return '';
+  const by = CRITICALITIES.map((k) => [k, assumed.filter((s) => s.rule.criticality === k).length] as const).filter(([, n]) => n > 0);
+  return ` (${assumed.length} rule${assumed.length === 1 ? '' : 's'} assumed, not checked: ${by.map(([k, n]) => `${n} ${k}`).join(', ')})`;
 }
 
 /**
@@ -228,7 +250,7 @@ export function renderSummary(
 ): string {
   const lines = all.map(({ set, statuses, superseded = 0 }) => {
     const c = count(statuses);
-    return `${esc(set.specId)}: 🔴 ${c.red} 🟡 ${c.yellow} 🟢 ${c.green}${superseded > 0 ? ` · ${superseded} superseded` : ''}`;
+    return `${esc(set.specId)}: 🔴 ${c.red} 🟡 ${c.yellow} 🟢 ${c.green}${c.assumed > 0 ? ` ⚪ ${c.assumed} assumed` : ''}${superseded > 0 ? ` · ${superseded} superseded` : ''}`;
   });
   const withSites = all.flatMap(({ statuses }) => statuses.filter((s) => s.conformance !== undefined));
   if (withSites.length > 0) {
@@ -240,6 +262,6 @@ export function renderSummary(
   const blocking = opts.blocking ?? [];
   lines.push(...blocking);
   const blocked = blocking.length > 0 || all.some(({ statuses }) => statuses.some((s) => s.color === 'red'));
-  lines.push(blocked ? 'BLOCKED' : 'OK');
+  lines.push(blocked ? 'BLOCKED' : `OK${assumedNote(all.flatMap(({ statuses }) => statuses))}`);
   return lines.join('\n') + '\n';
 }

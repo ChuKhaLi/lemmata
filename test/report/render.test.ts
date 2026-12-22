@@ -502,3 +502,49 @@ describe('renderSummary conformance line', () => {
     expect(renderSummary([{ set: set(), statuses: [st('R-a-001', 'green')] }])).not.toContain('conformance:');
   });
 });
+
+describe('assumptions', () => {
+  const assumed = (id: string, over: Partial<Rule> = {}): RuleStatus =>
+    st(id, 'assumed', { reasons: ['assumption'] }, { kind: 'external-contract', source: { file: 'docs/pay.md', line: 41 }, ...over });
+
+  it('are counted in the header and listed apart from the graded rules', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green'), assumed('R-a-003', { kind: 'global' }), assumed('R-a-002', { criticality: 'money', statement: 'The API must return a|b' })]);
+    expect(md).toContain('🔴 0 · 🟡 0 · 🟢 1 · ⚪ 2 assumed');
+    expect(md).not.toContain('| R-a-002 |');
+    expect(md).toContain(
+      [
+        '## Assumptions (not checked)',
+        '',
+        '- R-a-002 (external-contract, money) — The API must return a\\|b — docs/pay.md:41',
+        '- R-a-003 (global, normal) — s — docs/pay.md:41',
+      ].join('\n'),
+    );
+  });
+  it('show a reason besides the assumption itself', () => {
+    const md = renderMarkdown(set(), [{ ...assumed('R-a-002'), reasons: ['assumption', 'superseded-by-missing'] }]);
+    expect(md).toContain('docs/pay.md:41 — superseded-by-missing');
+  });
+  it('leave a report without them as it was', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green')]);
+    expect(md).toContain('🔴 0 · 🟡 0 · 🟢 1\n');
+    expect(md).not.toMatch(/assum|relies on/i);
+  });
+  it('are named on the last summary line when the run is OK', () => {
+    const out = renderSummary([
+      { set: set(), statuses: [st('R-a-001', 'green'), assumed('R-a-002', { criticality: 'money' }), assumed('R-a-003')] },
+      { set: { ...set(), specId: 'other' }, statuses: [assumed('R-b-001')] },
+    ]);
+    const lines = out.trimEnd().split('\n');
+    expect(lines[0]).toBe('checkout: 🔴 0 🟡 0 🟢 1 ⚪ 2 assumed');
+    expect(lines[1]).toBe('other: 🔴 0 🟡 0 🟢 0 ⚪ 1 assumed');
+    expect(lines.at(-1)).toBe('OK (3 rules assumed, not checked: 1 money, 2 normal)');
+  });
+  it('do not change BLOCKED', () => {
+    expect(renderSummary([{ set: set(), statuses: [st('R-a-001', 'red'), assumed('R-a-002')] }]).trimEnd().split('\n').at(-1)).toBe('BLOCKED');
+  });
+  it('the report lists what the result relies on', () => {
+    const md = renderMarkdown(set(), [st('R-a-001', 'green')], { reliesOn: ['2 approved findings', 'a <b> | c'] });
+    expect(md).toContain('## This result also relies on\n\n- 2 approved findings\n- a &lt;b> \\| c\n');
+    expect(renderMarkdown(set(), [], { reliesOn: [] })).not.toContain('relies on');
+  });
+});

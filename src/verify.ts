@@ -24,6 +24,7 @@ import { emptyRun, gradeSuites } from './verify/suites.js';
 import { fold, scanReach } from './verify/reach.js';
 import { prepareFailed, runAllPrepares } from './verify/prepare.js';
 import { byPlace, cheatLine, META_WITNESS_LINE, renderMarkdown, renderSummary, suiteWitnessLine } from './report/render.js';
+import { reliesOn } from './report/relies.js';
 import { loadRuleSets } from './rules/store.js';
 import { activeRules, isSuperseded, ruleKey, supersedeState, type SupersedeState } from './rules/supersede.js';
 import { collectSite, type SiteResult } from './conformance/collect.js';
@@ -302,10 +303,25 @@ export async function verifyRun(
     const targets = graded.map(({ set }) => reportPath(root, set.specId));
     // A runner: vitest suite runs under the import guard; an angular suite does not.
     const guardedSuites = new Set(suites.filter((s) => s.name !== MAIN_SUITE && s.runner === 'vitest').map((s) => s.name));
+    // Suites other than main that have rules, run or not: their witness and guard are weaker than main's.
+    const withRules = new Set(sets.flatMap((set) => activeRules(set, state).map((r) => suiteOf(r).name)));
+    // File-mode vitest and ng test children run under Node's permission model when this Node has it (meta mode is the
+    // Workers pool: tests run in workerd); without it they run unrestricted, the run-time process guard only.
+    const sandboxed = suites.some((s) => (s.runner === 'angular' || s.witness === 'file') && selected.some(inSuite(s)));
+    const unrestricted = sandboxed && permissionFlag(opts.nodeFlags ?? runningNodeFlags) === null;
+    const trusted = {
+      approvedFindings: approvedFindings.length,
+      buildOutputs: config.verify.buildOutputs,
+      allowBuiltins: config.evidence.allowBuiltins,
+      unrestricted,
+      metaWitness: meta,
+      unguardedSuites: suites.map((s) => s.name).filter((n) => n !== MAIN_SUITE && withRules.has(n) && !guardedSuites.has(n)),
+      mutationSkipped: opts.mutation === false,
+    };
     await mkdir(join(root, '.lemmata', 'reports'), { recursive: true });
     for (const [i, { set, statuses }] of graded.entries()) {
       const conformanceRules = config.conformance ? { conformanceRules: config.conformance.rules } : {};
-      await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites, superseded: superseded(set), ...conformanceRules }));
+      await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites, superseded: superseded(set), reliesOn: reliesOn({ ...trusted, statuses }), ...conformanceRules }));
     }
     // A broken or missing lock fails the run on its own: with every rule superseded or removed by a hand edit,
     // nothing is graded to turn red.
@@ -331,7 +347,6 @@ export async function verifyRun(
       if (opts.mutation !== false) summary += 'mutation: not available in the Workers pool (verify.witness: meta)' + String.fromCharCode(10);
     }
     // Whenever a set has rules of a non-main suite (run or not), say how that suite's evidence is witnessed and guarded.
-    const withRules = new Set(sets.flatMap((set) => activeRules(set, state).map((r) => suiteOf(r).name)));
     for (const s of suites) if (s.name !== MAIN_SUITE && withRules.has(s.name)) summary += suiteWitnessLine(s.name, guardedSuites.has(s.name)) + String.fromCharCode(10);
     if (refusals.length > 0) {
       summary += `import guard refused ${refusals.length} import(s):` + String.fromCharCode(10);
@@ -352,10 +367,7 @@ export async function verifyRun(
     // POSIX without process.execve: the CLI's launcher (no --disable-sigusr1) is still alive as the evidence's ancestor.
     const launcher = launcherLine(opts.launcher);
     if (selected.length > 0 && launcher !== null) summary += launcher + String.fromCharCode(10);
-    // File-mode vitest and ng test children run under Node's permission model when this Node has it (meta mode is the
-    // Workers pool: tests run in workerd); without it they run unrestricted, the run-time process guard only.
-    const sandboxed = suites.some((s) => (s.runner === 'angular' || s.witness === 'file') && selected.some(inSuite(s)));
-    if (sandboxed && permissionFlag(nodeFlags) === null) summary += permissionLine(nodeVersion) + String.fromCharCode(10);
+    if (unrestricted) summary += permissionLine(nodeVersion) + String.fromCharCode(10);
     // The judge is the code under test when the CLI runs from inside the repo it checks (lemmata checking itself).
     const judge = witnessModulePath();
     if (judgeInsideRepo(root, judge)) summary += `WARNING: the judge runs from inside the repo it checks: ${judge}` + String.fromCharCode(10);

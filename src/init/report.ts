@@ -17,11 +17,12 @@ export type InitSpecResult = {
   lockClean?: boolean;
 };
 
-const MARK: Record<Color, string> = { red: '🔴', yellow: '🟡', green: '🟢' };
+type FindingColor = Exclude<Color, 'assumed'>;
+const MARK: Record<FindingColor, string> = { red: '🔴', yellow: '🟡', green: '🟢' };
 const DASH = '—';
 
 /** An L1 result is never green: satisfied is yellow; the rest are red only for blocking criticalities. */
-export function colorOfFinding(f: AuditFinding, rule: Rule, config: Config): Color {
+export function colorOfFinding(f: AuditFinding, rule: Rule, config: Config): FindingColor {
   if (f.verdict === 'satisfied') return 'yellow';
   return config.blockOn.includes(rule.criticality) ? 'red' : 'yellow';
 }

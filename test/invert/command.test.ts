@@ -336,6 +336,8 @@ describe('runInvert', () => {
     const statuses = new Map([
       ['R-demo-001', { color: 'red' as const, achieved: 'L0' as const, reasons: ['no-evidence', "evidence-load-failed:x.test.ts:1 Cannot find module 'lemmata/witness'"] }],
       ['R-demo-002', { color: 'yellow' as const, achieved: 'L0' as const, reasons: ['no-evidence'] }],
+      // An assumption has no evidence either: it must not hide that no evidence runs.
+      ['R-demo-003', { color: 'assumed' as const, achieved: 'L0' as const, reasons: ['assumption'] }],
     ]);
     const verifyRun = vi.fn(async () => ({ result: { exitCode: 1 as const, summary: '' }, statuses }));
     const r = await runInvert(root, [c.fix], {}, { install, verifyRun });

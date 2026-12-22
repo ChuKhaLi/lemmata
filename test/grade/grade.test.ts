@@ -436,3 +436,34 @@ describe('gradeRules', () => {
     });
   });
 });
+
+describe('assumptions (rules no evidence is written for)', () => {
+  it.each(['external-contract', 'global'] as const)('a %s rule with no tests is assumed, never red for its criticality', (kind) => {
+    const [s] = grade([rule({ kind, criticality: 'money', target_level: 'L3' })]);
+    expect(s).toMatchObject({ color: 'assumed', achieved: 'L0', reasons: ['assumption'] });
+  });
+  it('is graded like any rule once a test is tagged with it', () => {
+    const r = rule({ kind: 'external-contract', criticality: 'money' });
+    expect(grade([r], { outcomes: [t('fail')] })[0]).toMatchObject({ color: 'red', reasons: ['test-failed'] });
+    expect(grade([r], { outcomes: [t('pass')], witnessed: new Map([['R-a-001', new Set([A])]]) })[0]!.color).toBe('green');
+  });
+  it('stays red, with the same reasons as any rule, when something forces red', () => {
+    const r = rule({ kind: 'global' });
+    expect(grade([r], {}, { lock: 'missing' })[0]).toMatchObject({ color: 'red', reasons: ['no-evidence', 'not-locked'] });
+    expect(grade([r], { runErrors: ['boom'] })[0]).toMatchObject({ color: 'red', reasons: ['no-evidence', 'run-error'] });
+    const broken: BrokenFile[] = [{ file: A, reason: 'type-error', detail: A + ':1', ruleIds: ['R-a-001'] }];
+    expect(grade([r], {}, { broken })[0]).toMatchObject({ color: 'red' });
+  });
+  it('is not an assumption when the config registers sites for it', () => {
+    const withSites = { ...config, conformance: { rules: { 'R-a-001': ['api'] } } } as unknown as Config;
+    const [s] = gradeRules({
+      rules: [rule({ kind: 'external-contract', criticality: 'money' })],
+      run: { outcomes: [], witnessed: new Map(), runErrors: [], properties: new Map(), loadFailures: [] },
+      cheats: [], lock: [], broken: [], mutation: null, config: withSites,
+    });
+    expect(s).toMatchObject({ color: 'red', reasons: ['no-evidence'] });
+  });
+  it('leaves a behavior rule with no tests as it was', () => {
+    expect(grade([rule()])[0]).toMatchObject({ color: 'yellow', reasons: ['no-evidence'] });
+  });
+});

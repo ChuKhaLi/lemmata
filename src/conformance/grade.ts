@@ -220,7 +220,7 @@ function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record
 }
 
 const isConformanceReason = (r: string): boolean => r.startsWith('conformance-');
-const COLOR_RANK: Record<Color, number> = { green: 0, yellow: 1, red: 2 };
+const COLOR_RANK: Record<Color, number> = { green: 0, assumed: 0, yellow: 1, red: 2 };
 const UNREACHABLE_L4 = 'target-unreachable:L4';
 
 /**
