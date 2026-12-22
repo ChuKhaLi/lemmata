@@ -11,9 +11,13 @@ import { draftsDir, loadRuleSets } from '../rules/store.js';
 import { isSuperseded, supersedeState } from '../rules/supersede.js';
 import type { CliResult } from '../verify.js';
 import { expandProbes } from './probes.js';
-import { CASES_SYSTEM, casesUser, type SiteLabel } from './prompt.js';
+import type { Site } from '../config.js';
+import { inputShape } from './inputShape.js';
+import { answerText, disagreementLine } from './lockReferences.js';
+import { CASES_SYSTEM, casesUser, REFERENCE_SYSTEM, referenceRetry, referenceUser, type SiteLabel } from './prompt.js';
+import { disagreements, measureStrength, parseFor, readReference, referenceRel, withProbeOutcomes, type MissedMistake } from './reference.js';
 import { CaseFileSchema, caseSiteProblems, type CaseFile } from './schema.js';
-import { caseDraftPath } from './store.js';
+import { caseDraftPath, loadCases } from './store.js';
 
 const NL = '\n';
 const fail = (msg: string): CliResult => ({ exitCode: 2, summary: msg.endsWith(NL) ? msg : msg + NL });
@@ -88,11 +92,63 @@ function exampleLine(e: CaseFile['examples'][number]): string {
   const scope = [
     ...(e.sites ? [`sites: ${e.sites.join(', ')}`] : []),
     ...Object.entries(e.notApplicable ?? {}).map(([s, why]) => `not applicable: ${s} - ${why}`),
+    ...(e.offReference !== undefined ? [`off the reference: ${e.offReference}`] : []),
   ];
   return `- ${e.id}: ${JSON.stringify(e.input)} → ${shownExpect(e.expect)}${scope.length > 0 ? ` (${scope.join('; ')})` : ''}`;
 }
 
-function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile } | { problems: string[] }, costUsd: number): string {
+const MAX_MISSED = 20;
+/** The model's answer for a reference. */
+export const ReferenceAnswerSchema = z.object({ source: z.string() });
+
+type ReferenceReview = { top: string[]; bottom: string[] };
+
+const missedLine = (m: MissedMistake): string =>
+  `- line ${m.line}: \`${m.from}\` → \`${m.to}\` — add ${JSON.stringify(m.input)}: the reference says ${answerText(m.reference)}, the mistake says ${answerText(m.mistake)}${m.outside ? ' (beyond what the probes generate)' : ''}${m.caughtByProbes ? ' (a probe catches it)' : ''}`;
+
+/** What the review says about the reference: first what the person must decide, last the function itself. */
+function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', file: CaseFile, conformance: { sites: Record<string, Site>; siteIds: string[] }): ReferenceReview {
+  const bottom = [`## Reference function (${referenceRel(rule.id, where)})`, '', '```ts', source.trimEnd(), '```', ''];
+  const parsed = parseFor(rule.id, where, source);
+  if ('problems' in parsed) return { top: ['## The reference cannot be used', '', ...parsed.problems.map((p) => `- ${p}`), ''], bottom };
+  const top: string[] = [];
+  const differ = disagreements(parsed.program, file);
+  if (differ.length > 0) {
+    top.push(
+      `## Reference and examples disagree (${differ.length}): decide each`,
+      '',
+      'Read the spec and fix the side that is wrong. Where a site is meant to differ, give the example `"offReference": "<reason>"` and its `sites`.',
+      '',
+      ...differ.map((d) => `- ${disagreementLine(d)}`),
+      '',
+    );
+  }
+  const filled = withProbeOutcomes(parsed.program, { ...file, ...(file.probes ? { probeInputs: expandProbes(file.probes) } : {}) });
+  if ('problems' in filled) {
+    top.push(`## The reference gives no outcome for ${filled.problems.length} probe(s)`, '', ...filled.problems.slice(0, SAMPLE_PROBES).map((p) => `- ${p}`), '');
+    return { top, bottom };
+  }
+  const s = measureStrength(parsed.program, filled.file, conformance, { suggest: true });
+  const missed = s.missed;
+  if (missed.length > 0) {
+    top.push(
+      `## Mistakes the examples would miss (${s.total - s.byExamples} of ${s.total})`,
+      '',
+      'Each line plants one mistake in the reference and gives an input that shows it. Check the outcome against the spec before you add it as an example.',
+      '',
+      ...missed.slice(0, MAX_MISSED).map(missedLine),
+      ...(missed.length > MAX_MISSED ? [`- ... and ${missed.length - MAX_MISSED} more`] : []),
+      '',
+    );
+  } else {
+    top.push('## Mistakes the examples would miss', '', `None of the ${s.total} planted mistakes.`, '');
+  }
+  if (s.same.length > 0) top.push(`No input showed a difference for ${s.same.length} more: ${s.same.map((m) => `line ${m.line} \`${m.from}\` → \`${m.to}\``).join('; ')}.`, '');
+  if (s.untried > 0) top.push(`${s.untried} mistakes were not tried: the reference takes too many steps.`, '');
+  return { top, bottom };
+}
+
+function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile } | { problems: string[] }, costUsd: number, reference?: ReferenceReview): string {
   const out = [`# Case set review: ${rule.id}`, '', rule.statement, ''];
   const sitesSection = ['## Sites', '', ...sites.map((s) => `- ${s.id}: ${s.label}`), ''];
   if ('problems' in result) {
@@ -113,6 +169,7 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
     '',
     `${f.examples.length} examples · ${f.probes ? `${f.probes.count} probes (seed ${f.probes.seed})` : 'no probes'} · outcomes ${f.outcomes.join(', ')} · cost $${costUsd.toFixed(2)}`,
     '',
+    ...(reference?.top ?? []),
     '## Examples',
     '',
     ...f.examples.map(exampleLine),
@@ -123,7 +180,7 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
     out.push(
       '## Probes',
       '',
-      'Generators (every site must give the same outcome for each probe):',
+      reference === undefined ? 'Generators (every site must give the same outcome for each probe):' : 'Generators (every site must give the outcome of the reference for each probe):',
       '',
       '```json',
       JSON.stringify(f.probes.generators, null, 2),
@@ -135,20 +192,26 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
       '',
     );
   }
-  out.push(...sitesSection);
+  out.push(...(reference?.bottom ?? []), ...sitesSection);
   return out.join(NL);
 }
 
 type Target = { rule: Rule; set: RuleSet; sites: SiteLabel[] };
 
-/** Draft a case set per rule with the model into .lemmata/drafts/, each with a review file; `lock --accept` locks it. */
-export async function draftCases(root: string, deps: { llm: LlmClient; meter: CostMeter }, ruleIds: string[]): Promise<CliResult> {
+/**
+ * Draft a case set per rule with the model into .lemmata/drafts/, each with a review file; `lock --accept` locks it.
+ * reference: also draft the rule's reference function, in a call that sees none of the examples. Files already there
+ * (drafted, else locked) are used as they are, and the review is always written again from what is on disk.
+ */
+export async function draftCases(root: string, deps: { llm: LlmClient; meter: CostMeter }, ruleIds: string[], opts: { reference?: boolean } = {}): Promise<CliResult> {
   const refused = await tamperRefusal(root);
   if (refused) return refused;
   let targets: Target[];
   const specText = new Map<string, string>();
+  let siteConfig: Record<string, Site> = {};
   try {
     const config = await loadConfig(root);
+    siteConfig = config.conformance?.sites ?? {};
     const sets = await loadRuleSets(root);
     const state = supersedeState(sets);
     targets = [];
@@ -175,13 +238,77 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
   const lines: string[] = [];
   const done: string[] = [];
   let notDrafted = 0;
+  /** Draft the reference unless there is one, then write the review from the case set and the reference on disk. */
+  const addReference = async (t: Target, file: CaseFile, before: number): Promise<void> => {
+    const id = t.rule.id;
+    await mkdir(draftsDir(root), { recursive: true });
+    const review = (reference?: ReferenceReview): Promise<void> =>
+      writeFile(join(root, reviewRel(id)), renderReview(t.rule, t.sites, { file }, deps.meter.spentUsd - before, reference), 'utf8');
+    const conformance = { sites: siteConfig, siteIds: t.sites.map((s) => s.id) };
+    for (const where of ['draft', 'locked'] as const) {
+      const source = await readReference(root, id, where);
+      if (source === null) continue;
+      lines.push(`reference kept: ${referenceRel(id, where)}; review written again: ${reviewRel(id)}`);
+      return review(reviewReference(t.rule, source, where, file, conformance));
+    }
+    const shape = inputShape(file);
+    if ('problem' in shape) {
+      notDrafted++;
+      lines.push(`${id}: no reference drafted: ${shape.problem}`);
+      return review({ top: ['## No reference function', '', shape.problem, ''], bottom: [] });
+    }
+    const user = referenceUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, file.outcomes, shape.type);
+    const ask = async (label: string, text: string): Promise<{ source: string; problems: string[] }> => {
+      const { data } = await deps.llm.call({ label, system: REFERENCE_SYSTEM, user: text, schema: ReferenceAnswerSchema });
+      const source = data.source.trimEnd() + NL;
+      const parsed = parseFor(id, 'draft', source);
+      return { source, problems: 'problems' in parsed ? parsed.problems : [] };
+    };
+    let got = await ask(`reference:${id}`, user);
+    if (got.problems.length > 0) got = await ask(`reference:${id}:retry`, user + referenceRetry(got.source, got.problems));
+    // review first, like the case file: a reference is never promotable without the page that explains it
+    await review(reviewReference(t.rule, got.source, 'draft', file, conformance));
+    if (got.problems.length > 0) {
+      notDrafted++;
+      lines.push(`${id}: no reference drafted, the model's file is outside the allowed syntax; see ${reviewRel(id)}`);
+      return;
+    }
+    await writeFile(join(root, referenceRel(id, 'draft')), got.source, 'utf8');
+    if (!done.includes(id)) done.push(id);
+    lines.push(`${id}: reference function -> ${referenceRel(id, 'draft')}`);
+  };
+  const aborted = (e: unknown, i: number): CliResult => {
+    if (!(e instanceof LlmError || e instanceof CostCeilingError)) throw e;
+    return fail(
+      [
+        `lemmata: ${e.message}`,
+        ...lines,
+        ...(i < targets.length ? [`not done (nothing written for them): ${targets.slice(i).map((x) => x.rule.id).join(', ')}`] : []),
+        `cost so far: $${deps.meter.spentUsd.toFixed(2)}`,
+      ].join(NL),
+    );
+  };
   for (const [i, t] of targets.entries()) {
     const id = t.rule.id;
-    if (await exists(caseDraftPath(root, id))) {
-      lines.push(`draft kept: ${draftRel(id)} (delete it to re-draft)`);
-      continue;
-    }
     const before = deps.meter.spentUsd;
+    const hasDraft = await exists(caseDraftPath(root, id));
+    if (hasDraft) lines.push(`draft kept: ${draftRel(id)} (delete it to re-draft)`);
+    if (opts.reference === true) {
+      let file: CaseFile | null;
+      try {
+        file = (hasDraft ? await loadCases(root, id, 'draft') : null) ?? (await loadCases(root, id, 'locked'));
+      } catch (e) {
+        notDrafted++;
+        lines.push(`${id}: no reference drafted: ${(e as Error).message}`);
+        continue;
+      }
+      if (file !== null) {
+        const r = await addReference(t, file, before).catch((e: unknown) => aborted(e, i));
+        if (r) return r;
+        continue;
+      }
+    }
+    if (hasDraft) continue;
     let answer: CasesAnswer;
     try {
       ({ data: answer } = await deps.llm.call({
@@ -191,15 +318,7 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
         schema: CasesAnswerSchema,
       }));
     } catch (e) {
-      if (!(e instanceof LlmError || e instanceof CostCeilingError)) throw e;
-      return fail(
-        [
-          `lemmata: ${e.message}`,
-          ...lines,
-          `not done (nothing written for them): ${targets.slice(i).map((x) => x.rule.id).join(', ')}`,
-          `cost so far: $${deps.meter.spentUsd.toFixed(2)}`,
-        ].join(NL),
-      );
+      return aborted(e, i);
     }
     const result = toCaseFile(id, answer, t.sites.map((s) => s.id));
     await mkdir(draftsDir(root), { recursive: true });
@@ -213,6 +332,13 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
     await writeFile(caseDraftPath(root, id), JSON.stringify(result.file, null, 2) + NL, 'utf8');
     done.push(id);
     lines.push(`${id}: ${result.file.examples.length} examples, ${result.file.probes?.count ?? 0} probes -> ${draftRel(id)}`);
+    if (opts.reference === true) {
+      const r = await addReference(t, result.file, before).catch((e: unknown) => {
+        lines.push(`${id}: no reference drafted`);
+        return aborted(e, i + 1);
+      });
+      if (r) return r;
+    }
   }
   return {
     exitCode: notDrafted > 0 ? 1 : 0,

@@ -9,6 +9,7 @@ Outcomes:
 
 Examples (the oracle; a person reviews them):
 - Cover both sides: inputs that must be accepted and inputs that must be rejected, and each boundary of the rule exactly at, just inside and just outside it.
+- For each condition of the rule, give a pair of examples whose inputs differ only in that condition, one where it holds and one where it does not, so that an implementation missing the condition fails one of them.
 - "inputJson" is the input as JSON text (an object with the fields the behavior takes; add context such as caller or role as fields when the rule depends on it).
 - "sites" lists the site ids a case applies to; empty means every site. "notApplicable" names sites the case does not apply to, each with a short reason.
 - Every site must be reached by at least one example. Use only the site ids shown to you. Case ids are short, unique and readable.
@@ -16,6 +17,41 @@ Examples (the oracle; a person reviews them):
 Probes (no expected outcome; every site must agree on them):
 - "generatorsJson" is a JSON object, one generator per input field, matching the shape of the example inputs. Generators: {"type":"string","minLength","maxLength","chars":"alnum|ascii|unicode|email","edge":[...]}, {"type":"integer","min","max","edge":[...]}, {"type":"number","min","max","edge":[...]}, {"type":"boolean"}, {"type":"enum","values":[...]}, {"type":"object","fields":{...}}, {"type":"array","items":<generator>,"minItems","maxItems"}, {"type":"const","value":...}. Optional keys may be left out; put the rule's boundaries in "edge".
 - "count" is how many probe inputs to make, 20 to 100. Use null for probes only when the input cannot be generated.`;
+
+export const REFERENCE_SYSTEM = `You write the reference function for one rule: a short TypeScript function that says exactly what the rule means. It is the measure that every real implementation is compared with, and a person reads it line by line. Clear beats clever: follow the wording and order of the rule, use its pinned values as named constants, and add nothing the spec does not say.
+
+The file:
+- Declares "type Input" (given to you) and "type Outcome", a union of object types, one per outcome the function returns: { outcome: 'accept' }, { outcome: 'reject:<code>' } or { outcome: 'value'; value: <type> }. Use only the outcome names given to you, and the finest reject code that applies.
+- Exports exactly one function: "export function reference(input: Input): Outcome". No imports.
+
+Only this syntax exists; anything else is refused:
+- type aliases, top-level "const", other functions in the file (no recursion, plain parameters);
+- const, let, assignment to a variable (also +=, -=, *=), if/else, return, "for (const x of listOrText)", the conditional operator;
+- integers (no fractions), strings, booleans, null, undefined, object and array literals, field access, array index;
+- ===, !==, <, <=, >, >=, &&, ||, !, ??; + - * % on integers; + on two strings;
+- Math.floor(a / b), Math.ceil(a / b), Math.trunc(a / b) (the only divisions), Math.min, Math.max, Math.abs;
+- .length, .includes, .startsWith, .endsWith on text; .length and .includes on arrays.
+Not allowed, among others: regular expressions, arrow functions, array methods such as map or filter, spread, destructuring, template strings with values, ?., typeof, casts, dates.
+Conditions must be true or false, never a number or text: write "text.length > 0", not "text". An array index out of range is an error. The file must pass TypeScript's strict check.
+
+Where the spec leaves something open, take the plainest reading and say so in a one-line comment. Answer with the whole file in "source".`;
+
+export function referenceUser(rule: Rule, spec: { path: string; text: string }, outcomes: string[], input: string): string {
+  const pins = Object.entries(rule.pinned).map(([k, v]) => `${k}=${v}`);
+  return [
+    `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
+    ...(pins.length > 0 ? [`Pinned values: ${pins.join(', ')}`] : []),
+    '',
+    `Outcomes: ${outcomes.join(', ')}`,
+    `type Input = ${input};`,
+    '',
+    `Its spec, ${spec.path}:`,
+    spec.text,
+  ].join('\n');
+}
+
+export const referenceRetry = (source: string, problems: string[]): string =>
+  ['', '', 'Your last file was refused:', '```ts', source, '```', 'Problems:', ...problems.map((p) => `- ${p}`), 'Write the whole file again with these fixed.'].join('\n');
 
 export type SiteLabel = { id: string; label: string };
 

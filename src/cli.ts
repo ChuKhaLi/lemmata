@@ -158,13 +158,13 @@ addTrialFlags(
     finish(await evidenceCmd(o)),
   );
 
-async function conformanceDraftCmd(o: { rule: string[]; root: string }): Promise<CliResult> {
+async function conformanceDraftCmd(o: { rule: string[]; reference?: boolean; root: string }): Promise<CliResult> {
   const root = resolve(o.root);
   try {
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
     // API backend: throws before any call when the model has no price.
-    return await draftCases(root, { llm: createClaudeClient(config, meter), meter }, o.rule);
+    return await draftCases(root, { llm: createClaudeClient(config, meter), meter }, o.rule, { reference: o.reference === true });
   } catch (e) {
     return { exitCode: 2, summary: `lemmata: ${(e as Error).message}${String.fromCharCode(10)}` };
   }
@@ -176,8 +176,9 @@ program
   .command('draft')
   .description('draft the case set of each rule with the LLM (.lemmata/drafts/<ruleId>.cases.json; review, then lock --accept)')
   .requiredOption('--rule <id...>', 'rules to draft cases for (each must have sites in conformance.rules)')
+  .option('--reference', 'also draft a reference function per rule, which gives every probe its expected outcome; run again after an edit to refresh the review (no model call when the files are there)')
   .option('--root <dir>', 'repository root', '.')
-  .action(async (o: { rule: string[]; root: string }) => finish(await conformanceDraftCmd(o)));
+  .action(async (o: { rule: string[]; reference?: boolean; root: string }) => finish(await conformanceDraftCmd(o)));
 
 program
   .command('trial')

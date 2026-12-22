@@ -245,3 +245,102 @@ describe('draftCases', () => {
     expect(existsSync(join(root, '.lemmata/drafts/R-cover-cap-002.cases.json'))).toBe(false);
   });
 });
+
+describe('draftCases with a reference function', () => {
+  const ID = 'R-cover-cap-001';
+  const REF = `.lemmata/drafts/${ID}.reference.ts`;
+  const source = (op = '>') => `type Input = { count: number };
+type Outcome = { outcome: 'accept' } | { outcome: 'reject:too-many' };
+export function reference(input: Input): Outcome {
+  if (input.count ${op} 36) return { outcome: 'reject:too-many' };
+  return { outcome: 'accept' };
+}`;
+  const both = (op?: string) => ({ [`conformance:${ID}`]: answer(), [`reference:${ID}`]: { source: source(op) } });
+  const draft = (d: ReturnType<typeof deps>) => draftCases(root, d, [ID], { reference: true });
+
+  it('writes both from two calls; the second sees the rule and the input type, no example, edge or limit', async () => {
+    await setup();
+    const d = deps({ ...both(), [`conformance:${ID}`]: answer({ probes: { count: 12, generatorsJson: '{"count":{"type":"integer","min":0,"max":987,"edge":[654]}}' } }) });
+    const r = await draft(d);
+    expect(r.exitCode).toBe(0);
+    expect(read(REF)).toBe(source() + NL);
+    expect(existsSync(join(root, DRAFT))).toBe(true);
+    const call = d.llm.calls[1]!;
+    expect(call.user).toContain('A call creates at most 36 covers');
+    expect(call.user).toContain('type Input = { count: number };');
+    expect(call.user).toContain('Outcomes: accept, reject, reject:too-many');
+    for (const hidden of ['at-limit', '987', '654', 'Kotlin', 'gradlew']) expect(call.user + call.system).not.toContain(hidden);
+  });
+
+  it('the review leads with what to decide, then the missed mistakes with inputs, and shows the function', async () => {
+    await setup();
+    await draft(deps(both('>=')));
+    const md = read(REVIEW);
+    expect(md).toContain('## Reference and examples disagree (1): decide each');
+    expect(md).toContain('- at-limit: {"count":36} — example: accept — reference: reject:too-many');
+    expect(md).toContain('export function reference(input: Input)');
+    expect(md.indexOf('disagree (1)')).toBeLessThan(md.indexOf('## Mistakes the examples would miss'));
+    expect(md.indexOf('## Mistakes')).toBeLessThan(md.indexOf('## Examples'));
+  });
+
+  it('run again it calls no model and rebuilds the review from the edited files', async () => {
+    await setup();
+    await draft(deps(both('>=')));
+    writeFileSync(join(root, REF), source());
+    const d = deps({});
+    const r = await draft(d);
+    expect(r.exitCode).toBe(0);
+    expect(d.llm.calls).toHaveLength(0);
+    expect(r.summary).toContain(`reference kept: ${REF}`);
+    expect(read(REVIEW)).not.toContain('disagree');
+    expect(read(REVIEW)).toMatch(/None of the \d+ planted mistakes|Mistakes the examples would miss \(\d+ of \d+\)/);
+    writeFileSync(join(root, REF), 'export const x = 1;');
+    await draft(d);
+    expect(read(REVIEW)).toContain('## The reference cannot be used');
+  });
+
+  it('locked cases are used as they are: only the reference is drafted', async () => {
+    await setup();
+    await draftCases(root, deps(both()), [ID]);
+    mkdirSync(join(root, '.lemmata/conformance'), { recursive: true });
+    writeFileSync(join(root, `.lemmata/conformance/${ID}.cases.json`), read(DRAFT));
+    rmSync(join(root, '.lemmata/drafts'), { recursive: true });
+    const d = deps(both());
+    expect((await draft(d)).exitCode).toBe(0);
+    expect(d.llm.calls.map((c) => c.label)).toEqual([`reference:${ID}`]);
+    expect(existsSync(join(root, DRAFT))).toBe(false);
+    expect(existsSync(join(root, REF))).toBe(true);
+  });
+
+  it('a refused file goes back once with its problems; refused again, the cases stay and the review says why', async () => {
+    await setup();
+    const bad = { source: source().replace('input.count > 36', 'input.count / 2 > 18') };
+    const fixed = deps({ ...both(), [`reference:${ID}`]: bad, [`reference:${ID}:retry`]: { source: source() } });
+    expect((await draft(fixed)).exitCode).toBe(0);
+    expect(fixed.llm.calls[2]!.user).toContain('a division must be rounded');
+    rmSync(join(root, '.lemmata/drafts'), { recursive: true });
+    const r = await draft(deps({ ...both(), [`reference:${ID}`]: bad, [`reference:${ID}:retry`]: bad }));
+    expect(r.exitCode).toBe(1);
+    expect(existsSync(join(root, DRAFT))).toBe(true);
+    expect(existsSync(join(root, REF))).toBe(false);
+    expect(read(REVIEW)).toMatch(/## The reference cannot be used[\s\S]*a division must be rounded[\s\S]*input\.count \/ 2/);
+  });
+
+  it('an input with fractions is not sent to the model', async () => {
+    await setup();
+    const d = deps({ ...both(), [`conformance:${ID}`]: answer({ probes: { count: 5, generatorsJson: '{"count":{"type":"number","min":0,"max":1}}' } }) });
+    const r = await draft(d);
+    expect(r.exitCode).toBe(1);
+    expect(r.summary).toContain('count can be a fraction');
+    expect(d.llm.calls).toHaveLength(1);
+    expect(existsSync(join(root, DRAFT))).toBe(true);
+  });
+
+  it('a failed second call keeps the cases and says there is no reference', async () => {
+    await setup();
+    const r = await draft(deps({ [`conformance:${ID}`]: answer() }));
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain(`${ID}: no reference drafted`);
+    expect(existsSync(join(root, DRAFT))).toBe(true);
+  });
+});
