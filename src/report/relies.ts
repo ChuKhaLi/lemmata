@@ -21,9 +21,11 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 
 export function reliesOn(f: RelianceFacts): string[] {
   const reported = f.statuses.flatMap((s) => s.conformance?.sites ?? []).filter((x) => x.state === 'ok' && x.via === 'reported').length;
+  const references = f.statuses.filter((s) => s.conformance?.reference !== undefined).length;
   const cached = f.statuses.filter((s) => s.mutation?.cached && !s.mutation.unavailable).length; // a cached timeout is no score
   return [
     ...(reported > 0 ? [`${plural(reported, 'self-reported site result', 'self-reported site results')}: lemmata did not run that code`] : []),
+    ...(references > 0 ? [`reference functions reviewed when locked: ${plural(references, 'rule', 'rules')}`] : []),
     ...(f.approvedFindings > 0 ? [`${plural(f.approvedFindings, 'approved finding', 'approved findings')} in modules this run's tests reach, reviewed when locked`] : []),
     ...(f.buildOutputs.length > 0 ? [`generated files that are not scanned (verify.buildOutputs): ${f.buildOutputs.join(', ')}`] : []),
     ...(f.allowBuiltins.length > 0 ? [`Node builtins allowed by config (evidence.allowBuiltins): ${f.allowBuiltins.join(', ')}`] : []),

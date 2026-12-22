@@ -1978,6 +1978,52 @@ describe('verifyRun conformance', () => {
     expect(result.summary).toMatch(/^time: .* · conformance \d+\.\ds$/m);
   });
 
+  describe('with a reference function', () => {
+    const CASES = '.lemmata/conformance/R-money-001.cases.json';
+    const REF = '.lemmata/conformance/R-money-001.reference.ts';
+    const reference = "export function reference(input: { paid: number; asked: number }): { outcome: 'value'; value: number } {" + NL + "  return { outcome: 'value', value: Math.min(input.asked, input.paid) };" + NL + '}' + NL;
+    /** Locks probes with outcomes; the harness answers probes too, wrongly by `off` at every site. */
+    const withReference = async (off: number) => {
+      const dir = await setup({ rules: { 'R-money-001': ['api', 'web'] } });
+      const cases = JSON.parse(readFileSync(path.join(dir, CASES), 'utf8')) as Record<string, unknown>;
+      cases.probeInputs = [{ id: 'p1', input: { paid: 5, asked: 3 }, expect: { value: 3 } }];
+      writeFileSync(path.join(dir, CASES), JSON.stringify(cases, null, 2) + NL);
+      writeFileSync(path.join(dir, REF), reference);
+      for (const site of ['api', 'web']) {
+        const file = path.join(dir, `harness/${site}.mjs`);
+        writeFileSync(file, readFileSync(file, 'utf8').replace('const results = cases.examples.map(', `const probes = cases.probeInputs.map((e) => ({ case: e.id, outcome: 'value', value: Math.min(e.input.paid, e.input.asked) + ${off} }));${NL}const results = cases.examples.map(`).replace('results }));', 'results: [...results, ...probes] }));'));
+      }
+      await lockAccept(dir, { allowChanges: true });
+      return dir;
+    };
+
+    it('sites that agree with it are green, and the report says how strong the cases are', { timeout: 180_000 }, async () => {
+      const dir = await withReference(0);
+      const { result } = await run(dir);
+      expect(result.exitCode).toBe(0);
+      expect(report(dir)).toMatch(/^Reference function: cases catch \d+\/\d+ planted mistakes \(examples alone /m);
+      expect(report(dir)).toContain('- reference functions reviewed when locked: 1 rule');
+    });
+
+    it('sites that all make the same mistake on a probe are red', { timeout: 180_000 }, async () => {
+      const dir = await withReference(1);
+      const { result, statuses } = await run(dir);
+      expect(result.exitCode).toBe(1);
+      expect(statuses?.get('R-money-001')?.reasons).toEqual(['conformance-wrong:api:p1', 'conformance-wrong:web:p1']);
+      expect(report(dir)).toContain('- p1 — {"paid":5,"asked":3} — value 3 — api: value 4; web: value 4');
+    });
+
+    it('a reference that no longer gives the locked outcomes, or is gone, stops the run', { timeout: 180_000 }, async () => {
+      const dir = await withReference(0);
+      writeFileSync(path.join(dir, REF), reference.replace('Math.min(input.asked, input.paid)', 'input.paid'));
+      const changed = await run(dir);
+      expect(changed.result.exitCode).toBe(2);
+      expect(changed.result.summary).toContain('its probe outcomes are not those of the reference function');
+      rmSync(path.join(dir, REF));
+      expect((await run(dir)).result.summary).toContain('R-money-001.reference.ts is gone');
+    });
+  });
+
   it('a site returning the wrong value: red (money is in blockOn), the case shown with what each site returned', { timeout: 180_000 }, async () => {
     const dir = await setup({ rules: { 'R-money-001': ['api', 'web'] }, webOff: 1 });
     const { result, statuses } = await run(dir);

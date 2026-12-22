@@ -1,4 +1,5 @@
 import type { CaseFailure, ConformanceStatus, SiteState } from '../conformance/grade.js';
+import { strengthLine } from '../conformance/reference.js';
 import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
 import type { Cheat } from '../evidence/cheats.js';
@@ -75,6 +76,7 @@ function levelCell(s: RuleStatus, registered: readonly string[] | undefined): st
 }
 
 const MAX_CONFORMANCE_FAILURES = 10;
+const MAX_UNCAUGHT = 5;
 const MAX_JSON = 120;
 const json = (v: unknown): string => {
   const t = JSON.stringify(v) ?? 'undefined';
@@ -107,6 +109,12 @@ const gotText = (line: unknown): string => {
 
 function conformanceLines(c: ConformanceStatus): string[] {
   const lines = ['', 'Conformance:', '', ...c.sites.map(siteLine)];
+  if (c.reference) {
+    const { missed } = c.reference;
+    lines.push('', esc(`Reference function: ${strengthLine(c.reference)}`));
+    if (missed.length > 0) lines.push('', 'No case catches:', '', ...missed.slice(0, MAX_UNCAUGHT).map((m) => `- ${esc(`line ${m.line}: ${m.from} → ${m.to}; an input that shows it: ${json(m.input)}`)}`));
+    if (missed.length > MAX_UNCAUGHT) lines.push(`… and ${missed.length - MAX_UNCAUGHT} more`);
+  }
   if (c.failures.length > 0) lines.push('');
   for (const f of c.failures.slice(0, MAX_CONFORMANCE_FAILURES)) {
     const got = Object.entries(f.bySite).map(([site, line]) => `${site}: ${gotText(line)}`);

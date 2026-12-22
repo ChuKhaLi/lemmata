@@ -703,6 +703,54 @@ sites agree, which they may also do on the same mistake, so they never make a ru
 (and `--allow-changes` cannot approve) a case set whose rule is not locked or being accepted, is superseded, has no
 sites, or that names a site the rule does not have or leaves a site without an example.
 
+### Reference functions
+
+Probes on their own only show that sites agree, which they may also do on the same mistake. A **reference function** is
+a short function that says what the rule means. It gives every probe an expected outcome, and lemmata measures the case
+set with it. It is optional and worth its reading time for rules with several conditions or limits.
+
+```ts
+type Input = { paid: number; asked: number };
+type Outcome = { outcome: 'reject:negative' } | { outcome: 'value'; value: number };
+
+export function reference(input: Input): Outcome {
+  if (input.asked < 0) return { outcome: 'reject:negative' };
+  return { outcome: 'value', value: Math.min(input.asked, input.paid) };
+}
+```
+
+`lemmata conformance draft --rule <id...> --reference` drafts it as `.lemmata/drafts/<ruleId>.reference.ts` (and the case
+set, unless one is drafted or locked). The model call that writes it sees the rule, the spec, the outcome names and the
+types of the input, but none of the examples. Run the command again after an edit: files that are there are kept, no
+model is called, and the review file is written again. The review file shows, in this order:
+
+1. **Examples the reference disagrees with.** Fix the side that is wrong. `lock --accept` refuses while any is left, also
+   with `--allow-changes`. Where some sites are meant to differ, give the example `"offReference": "<reason>"` and its
+   `sites`.
+2. **Mistakes the examples would miss.** lemmata plants one small mistake at a time in the reference (`<` for `<=`, a
+   dropped condition, a number off by one, `min` for `max`, another outcome) and checks whether a site making it would
+   fail a case. Each one missed comes with an input that shows it; check the outcome against the spec before you add it.
+
+`lock --accept` locks the reference in `.lemmata/conformance/<ruleId>.reference.ts` and writes each probe's outcome into
+the case file. The outcomes are written again on every accept, so to change or remove a reference edit or delete the
+locked file and run `lock --accept --allow-changes`. A `report` site is then `conformance-stale` until its CI runs again.
+A probe with an outcome is graded like an example. A site that treats some generated inputs differently on purpose
+fails those probes: narrow the generators to what every site takes, and use examples for the rest.
+
+Under each such rule the report says how strong the cases are; this never changes a color:
+
+```
+Reference function: cases catch 18/18 planted mistakes (examples alone 16/18; 1 more showed no difference)
+```
+
+The file is a small part of TypeScript that lemmata reads and evaluates itself; it is never run as JavaScript. Allowed:
+type aliases, top-level `const`, functions without recursion, `const`, `let`, assignment to a variable, `if`, `return`,
+`? :`, `for (const x of …)`, integers, strings, booleans, `null`, `undefined`, object and array literals, field access,
+array index, `=== !== < <= > >=`, `&& || ! ??`, `+ - * %`, a division inside `Math.floor`, `Math.ceil` or `Math.trunc`,
+`Math.min`, `Math.max`, `Math.abs`, `.length`, `.includes`, `.startsWith`, `.endsWith`. It must pass TypeScript's strict
+check. A fraction, a number beyond the safe integer range, a division by zero or an index out of range is an error, not
+an outcome. Fractions, regular expressions and dates are not supported yet: such a rule keeps probes without outcomes.
+
 **Collection.** `verify` (with or without `--no-mutation`) runs each `run` site's command with the locked case file,
 one site after another (once per rule the site implements), and reads each `report` site's newest file. `invert` never runs sites. A `run` site of a rule
 with no locked case set is not run (`conformance-missing`). Each site prints a progress line on stderr

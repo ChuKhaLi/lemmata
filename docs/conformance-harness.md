@@ -28,8 +28,9 @@ The locked case set of rule `R-x-001` is `.lemmata/conformance/R-x-001.cases.jso
 ```
 
 The harness reads `examples` and `probeInputs` and runs each `input` through the real code. Ignore `probes` (the
-generator description lemmata expanded into `probeInputs` when locking) and `expect` (the harness reports what the code
-did, lemmata compares). A case with `sites` applies only to those sites, and `notApplicable` excludes sites with a
+generator description lemmata expanded into `probeInputs` when locking) and `expect`, on examples and, for a rule with
+a [reference function](config.md#reference-functions), on probes too (the harness reports what the code did, lemmata
+compares). Never read `expect` to choose an answer: the site would pass whatever its code does. A case with `sites` applies only to those sites, and `notApplicable` excludes sites with a
 reason; a harness may still answer every case, lines for cases that do not apply to its site are ignored.
 
 **Where the path comes from.** A `run` site's command gets it as `{cases}` and in the environment variable
@@ -94,7 +95,8 @@ numbers that are not integers are written the way JavaScript writes them (`1e-7`
 
 Probe inputs come from generators lemmata expands when locking, from a seed `conformance draft` derives from the rule id
 (at most 1000 probes per rule).
-A probe has no expected outcome: every site the probe applies to must give the same outcome (after either site's
+For a rule with a [reference function](config.md#reference-functions) each probe has an `expect` like an example's, and a
+wrong answer is `conformance-wrong:<site>:<probe>`. Otherwise a probe has no expected outcome: every site the probe applies to must give the same outcome (after either site's
 `outcomeMap`) and the same value, or the rule gets `conformance-diverge:<siteA>/<siteB>:<probe>`. Two errors agree,
 whatever their messages. Generated string lengths count UTF-16 code units (what JavaScript, Java, Kotlin, C# and Dart
 measure); a Python or Swift harness counting code points sees astral characters (emoji) as one, so compare lengths in

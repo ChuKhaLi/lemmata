@@ -35,6 +35,10 @@ describe('reliesOn', () => {
     const timeout = { mutation: { cached: true, unavailable: 'timeout' } } as unknown as RuleStatus;
     expect(reliesOn({ ...none, statuses: [timeout] })).toEqual([]);
   });
+  it('names the reference functions its probe outcomes come from', () => {
+    const s = { conformance: { sites: [], failures: [], conformanceOnly: true, reference: {} } } as unknown as RuleStatus;
+    expect(reliesOn({ ...none, statuses: [s, s] })).toEqual(['reference functions reviewed when locked: 2 rules']);
+  });
   it('counts only passing self-reported sites', () => {
     const failing = { conformance: { sites: [{ site: 'x', state: 'failing', via: 'reported' }], failures: [], conformanceOnly: true } } as unknown as RuleStatus;
     expect(reliesOn({ ...none, statuses: [failing] })).toEqual([]);

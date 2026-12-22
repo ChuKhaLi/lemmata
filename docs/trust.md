@@ -13,7 +13,7 @@ spec, or the spec is wrong, code that follows the rule passes. Reading the rules
 |---|---|
 | `L2` | Every test tagged with the rule passed, and one of them reached the situation the rule is about. |
 | `L3` | `L2`, plus a property test ran on generated inputs, and the tests caught enough of the faults Stryker planted in the code. |
-| `conformance`, `sites n/m` | Each site gave the expected outcome on every example that applies to it, and the sites agree on every probe. |
+| `conformance`, `sites n/m` | Each site gave the expected outcome on every example that applies to it, and on every probe if the rule has a reference function; otherwise the sites agree on every probe. |
 | ⚪ `assumed` | Nothing. The rule is about something outside the repository (`external-contract`) or is a project-wide principle (`global`), and nothing checks it. |
 
 No level is a proof. Tests, generated inputs and planted faults are samples: an input nobody tried can still fail.
@@ -42,10 +42,12 @@ Before this state existed, such a rule was red when its criticality was in `bloc
 - **The tools:** lemmata itself, Node, TypeScript, vitest, fast-check, Stryker, and the packages your code uses.
 - **The machine:** someone who can write to the checkout, `node_modules` or the mutation cache can forge a result.
 - **Commands from the config:** `prepare` commands and the `run` commands of sites run as you, unrestricted.
+- **Reference functions:** a probe's expected outcome is as right as the function that gave it. One model may have
+  misread the spec the same way in the code, the examples and the reference, so read the function against the spec.
 - **Self-reported sites:** for a `report` site, lemmata reads a file another CI wrote. It did not run that code.
 
-`## This result also relies on` in a report names the ones that vary from run to run: self-reported sites, approved
-findings, generated files that are not scanned, extra Node builtins, a Node without the permission model, weaker witness
+`## This result also relies on` in a report names the ones that vary from run to run: self-reported sites, reference
+functions, approved findings, generated files that are not scanned, extra Node builtins, a Node without the permission model, weaker witness
 or guard modes, and mutation scores that were cached or skipped.
 
 ## What is not claimed
@@ -63,5 +65,5 @@ or guard modes, and mutation scores that were cached or skipped.
 - Mutation runs execute the repository's code unsandboxed: [Mutation score cache](config.md#mutation-score-cache).
 - Findings already in the code at the first lock are approved unless you read the list and act on it:
   [Approved findings in reached modules](config.md#approved-findings-in-reached-modules).
-- Probes only compare sites with each other, so a mistake every site shares passes them:
-  [Conformance across implementation sites](config.md#conformance-across-implementation-sites).
+- Without a reference function, probes only compare sites with each other, so a mistake every site shares passes them:
+  [Reference functions](config.md#reference-functions).

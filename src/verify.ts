@@ -30,7 +30,9 @@ import { activeRules, isSuperseded, ruleKey, supersedeState, type SupersedeState
 import { collectSite, type SiteResult } from './conformance/collect.js';
 import { applyConformance, gradeConformance, type ConformanceGrade } from './conformance/grade.js';
 import { ranAtMs } from './conformance/results.js';
+import { lockedReference, measureStrength } from './conformance/reference.js';
 import type { CaseFile } from './conformance/schema.js';
+import type { Program } from './reference/tree.js';
 import { casesHash, readCases } from './conformance/store.js';
 
 export type CliResult = { exitCode: 0 | 1 | 2; summary: string };
@@ -415,8 +417,11 @@ async function lockedScopes(root: string, sets: { specId: string; rules: { id: s
   return scopes;
 }
 
-/** bytes: the locked case file as read, the one copy every `run` site of the rule is handed. */
-type ConformancePlan = { ruleId: string; siteIds: string[]; cases: CaseFile | null; bytes: Buffer | null };
+/**
+ * bytes: the locked case file as read, the one copy every `run` site of the rule is handed.
+ * reference: the rule's locked reference function, if it has one.
+ */
+type ConformancePlan = { ruleId: string; siteIds: string[]; cases: CaseFile | null; bytes: Buffer | null; reference: Program | null };
 
 /**
  * The rules of config.conformance to grade, in id order, each with its locked cases. A rule id no rule set has throws
@@ -433,7 +438,8 @@ async function planConformance(root: string, config: Config, sets: RuleSet[], st
   for (const ruleId of Object.keys(rules).sort()) {
     if (!active.has(ruleId) || (only !== undefined && !only.includes(ruleId))) continue;
     const locked = await readCases(root, ruleId, 'locked');
-    plan.push({ ruleId, siteIds: rules[ruleId]!, cases: locked?.file ?? null, bytes: locked?.bytes ?? null });
+    const reference = await lockedReference(root, ruleId, locked?.file ?? null);
+    plan.push({ ruleId, siteIds: rules[ruleId]!, cases: locked?.file ?? null, bytes: locked?.bytes ?? null, reference });
   }
   return plan;
 }
@@ -492,6 +498,7 @@ async function collectConformance(
       const outside = rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
       return { ...s, file: outside ? file : posix(rel) };
     });
+    if (p.reference !== null) grade.status.reference = measureStrength(p.reference, p.cases!, { sites: conf.sites, siteIds: p.siteIds });
     grades.set(p.ruleId, grade);
   }
   return grades;

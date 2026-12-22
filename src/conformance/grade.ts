@@ -2,6 +2,7 @@ import type { Config, Site } from '../config.js';
 import type { Color, RuleStatus } from '../grade/grade.js';
 import type { SiteResult } from './collect.js';
 import { normaliseOutcome, ranAtMs, type ResultFile } from './results.js';
+import type { Strength } from './reference.js';
 import type { CaseFile, Expected } from './schema.js';
 import { canonicalJson } from './store.js';
 
@@ -19,7 +20,8 @@ export type SiteState = {
 /** bySite: what each applicable site returned (its result line without the case id; null when it gave none). */
 export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown> };
 /** conformanceOnly: the rule has no TypeScript evidence, so its sites alone decide its color. */
-export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean };
+/** reference: how many planted mistakes the cases catch; absent when the rule has no reference function. */
+export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean; reference?: Strength };
 export type ConformanceGrade = { reasons: string[]; status: Omit<ConformanceStatus, 'conformanceOnly'> };
 
 export type GradeConformanceInput = {

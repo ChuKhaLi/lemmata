@@ -9,7 +9,7 @@ import { sameValue } from './grade.js';
 import { expandProbes } from './probes.js';
 import { normaliseOutcome } from './results.js';
 import type { CaseFile, Expected, Gen } from './schema.js';
-import { canonicalJson } from './store.js';
+import { canonicalJson, casesPath } from './store.js';
 
 export const REFERENCE_SUFFIX = '.reference.ts';
 export const referenceRel = (ruleId: string, where: 'locked' | 'draft'): string => `.lemmata/${where === 'locked' ? 'conformance' : 'drafts'}/${ruleId}${REFERENCE_SUFFIX}`;
@@ -267,6 +267,26 @@ export function strengthLine(s: Strength): string {
   ];
   const weaker = s.sites.filter((x) => x.caught < s.caught).map((x) => `; ${x.site}'s cases catch ${x.caught}/${s.total}`);
   return `cases catch ${s.caught}/${s.total} planted mistakes (${notes.join('; ')})${weaker.join('')}`;
+}
+
+/**
+ * The locked reference of a rule, checked against its locked cases; null when it has none. Throws when the two do not
+ * belong together: locking writes the probe outcomes from the reference, so one of them was changed since.
+ */
+export async function lockedReference(root: string, ruleId: string, file: CaseFile | null): Promise<Program | null> {
+  const source = await readReference(root, ruleId, 'locked');
+  const stored = (file?.probeInputs ?? []).some((p) => p.expect !== undefined);
+  const bad = (why: string): never => {
+    throw new Error(`Invalid case file ${casesPath(root, ruleId)}: ${why}; run \`lemmata lock --accept --allow-changes\` after reading the change`);
+  };
+  if (source === null) return stored ? bad(`its probes have outcomes but ${referenceRel(ruleId, 'locked')} is gone`) : null;
+  if (file === null) throw new Error(`${referenceRel(ruleId, 'locked')} has no locked case set`);
+  const parsed = parseFor(ruleId, 'locked', source, { types: false });
+  if ('problems' in parsed) throw new Error(`Invalid reference function: ${parsed.problems.join('; ')}`);
+  if (disagreements(parsed.program, file).length > 0) bad('an example does not agree with the reference function');
+  const filled = withProbeOutcomes(parsed.program, file);
+  if ('problems' in filled) return bad(filled.problems[0]!);
+  return canonicalJson(filled.file) === canonicalJson(file) ? parsed.program : bad('its probe outcomes are not those of the reference function');
 }
 
 /** Parse the reference and hold it against the case set: the one way in for the review, the lock and verify. */
