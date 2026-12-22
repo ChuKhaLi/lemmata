@@ -19,6 +19,10 @@ Rules also carry a `target_level` (L1 to L4). `verify` never awards L1 or L4: a 
 
 A rule with implementation sites (`conformance` in config: the same rule in an API, a web form, a mobile app) is green only when every site also passes its locked case set; the level then shows the sites beside it (`L2 / L2 · sites 3/3`). See [Conformance across implementation sites](docs/config.md#conformance-across-implementation-sites).
 
+A rule about something outside the repository (kind `external-contract`) or a project-wide principle (kind `global`)
+gets no drafted evidence. With no test and no sites it is ⚪ `assumed`: listed apart, never green, and it does not block.
+[What a green result means](docs/trust.md) says what lemmata claims, what it trusts and what it does not cover.
+
 ## Requirements
 
 - Node >= 20.16

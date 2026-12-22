@@ -1,0 +1,67 @@
+# What a green result means
+
+lemmata checks code against rules a person has reviewed and locked. This page says what a result claims, what it takes
+on trust and what it does not cover. Every report also lists what that one result relied on.
+
+**A wrong rule can be green.** lemmata compares code with the rules, not with what you meant. If a rule misreads the
+spec, or the spec is wrong, code that follows the rule passes. Reading the rules, the evidence and the case sets before
+`lock --accept` is the only check on that.
+
+## What each result claims
+
+| result | claim |
+|---|---|
+| `L2` | Every test tagged with the rule passed, and one of them reached the situation the rule is about. |
+| `L3` | `L2`, plus a property test ran on generated inputs, and the tests caught enough of the faults Stryker planted in the code. |
+| `conformance`, `sites n/m` | Each site gave the expected outcome on every example that applies to it, and the sites agree on every probe. |
+| ⚪ `assumed` | Nothing. The rule is about something outside the repository (`external-contract`) or is a project-wide principle (`global`), and nothing checks it. |
+
+No level is a proof. Tests, generated inputs and planted faults are samples: an input nobody tried can still fail.
+
+## Assumed rules
+
+`lemmata evidence` writes no tests for rules of kind `external-contract` and `global`. Such a rule with no tagged test
+and no conformance sites is `assumed`: it is never green, does not block, is listed under `## Assumptions (not checked)`
+in the report, and is counted on the last line of the summary:
+
+```
+OK (3 rules assumed, not checked: 1 money, 2 normal)
+```
+
+Read these. If one describes your own code (a route, a flag, a response), its kind is wrong: change it to `behavior`.
+You can also check one by writing a test tagged with its id, or by registering sites for it; it is then graded like any
+other rule. A broken lock, a cheat or a run error turns an assumed rule red like the others.
+
+Before this state existed, such a rule was red when its criticality was in `blockOn`, else yellow. A run that was
+`BLOCKED` only for that reason is now `OK` with the note above.
+
+## What lemmata trusts
+
+- **The person who accepted the lock.** Rules, contracts, evidence, case sets, the config and approved findings are
+  taken as right once locked. The lock shows that they changed, not that they are correct.
+- **The tools:** lemmata itself, Node, TypeScript, vitest, fast-check, Stryker, and the packages your code uses.
+- **The machine:** someone who can write to the checkout, `node_modules` or the mutation cache can forge a result.
+- **Commands from the config:** `prepare` commands and the `run` commands of sites run as you, unrestricted.
+- **Self-reported sites:** for a `report` site, lemmata reads a file another CI wrote. It did not run that code.
+
+`## This result also relies on` in a report names the ones that vary from run to run: self-reported sites, approved
+findings, generated files that are not scanned, extra Node builtins, a Node without the permission model, weaker witness
+or guard modes, and mutation scores that were cached or skipped.
+
+## What is not claimed
+
+- That the rules cover the whole spec. `lock` drafts and reviews them with a model; both can miss a requirement.
+- Timing, memory use, load, or races between processes, unless a rule's own test checks them.
+- That a site's harness calls the code its users really run.
+- That code no rule mentions is correct.
+
+## Known gaps
+
+- Evidence runs in the same JavaScript realm as the code that records witnesses. The scan and the runtime lock make
+  forging a record hard, not impossible: [Meta-mode trade-offs](config.md#meta-mode-trade-offs).
+- The import guard sees what Vite resolves, not what a dependency loads by itself: [Import guard](config.md#import-guard).
+- Mutation runs execute the repository's code unsandboxed: [Mutation score cache](config.md#mutation-score-cache).
+- Findings already in the code at the first lock are approved unless you read the list and act on it:
+  [Approved findings in reached modules](config.md#approved-findings-in-reached-modules).
+- Probes only compare sites with each other, so a mistake every site shares passes them:
+  [Conformance across implementation sites](config.md#conformance-across-implementation-sites).

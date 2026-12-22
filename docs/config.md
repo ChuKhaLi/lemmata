@@ -724,7 +724,8 @@ the last line it printed on stderr.
 
 Any conformance reason makes the rule red when its criticality is in `blockOn`, yellow otherwise; it never lowers a
 color. A rule that also has TypeScript evidence keeps its level, with the sites beside it (`L3 / L3 · sites 3/3`). A
-rule with sites and no tagged tests is conformance-only: `no-evidence` does not apply, its sites alone decide, and its
+rule with sites and no tagged tests is conformance-only: `no-evidence` does not apply, its sites alone decide (also for kinds
+`external-contract` and `global`, which without sites or tests are only [assumed](trust.md#assumed-rules)), and its
 level shows `conformance / <target>` (lemmata has no witness or mutation there). Like any rule, a conformance-only
 rule with target `L4` never shows green; its reasons say `target-unreachable:L4`. A passing site that was
 self-reported is counted beside the sites: `sites 3/3 (1 self-reported)`.
