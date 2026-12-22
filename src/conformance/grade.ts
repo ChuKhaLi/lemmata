@@ -2,7 +2,7 @@ import type { Config, Site } from '../config.js';
 import type { Color, RuleStatus } from '../grade/grade.js';
 import type { SiteResult } from './collect.js';
 import { normaliseOutcome, ranAtMs, type ResultFile } from './results.js';
-import type { CaseFile } from './schema.js';
+import type { CaseFile, Expected } from './schema.js';
 import { canonicalJson } from './store.js';
 
 export type SiteState = {
@@ -48,7 +48,7 @@ const shown = (line: Line | undefined): unknown => {
 };
 
 /** Numbers within tolerance (when given) count as equal, at any depth; everything else compares as canonical JSON. */
-function sameValue(a: unknown, b: unknown, tolerance: number | undefined): boolean {
+export function sameValue(a: unknown, b: unknown, tolerance: number | undefined): boolean {
   if (tolerance === undefined) return canonicalJson(a) === canonicalJson(b);
   if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) <= tolerance;
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => sameValue(x, b[i], tolerance));
@@ -144,7 +144,13 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   const applicable = (only: string[] | undefined, notApplicable: Record<string, string> | undefined): string[] =>
     siteIds.filter((s) => checked.has(s) && scoped(only, notApplicable, s));
 
-  for (const ex of cases.examples) {
+  // A probe whose outcome the reference function gave is checked like an example, though it never counts as reaching a
+  // site: a person read the examples one by one, and only the function behind the probe.
+  const expecting: { id: string; input?: unknown; expect: Expected; sites?: string[]; notApplicable?: Record<string, string> }[] = [
+    ...cases.examples,
+    ...(cases.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect }])),
+  ];
+  for (const ex of expecting) {
     const at = applicable(ex.sites, ex.notApplicable);
     const wrongAt = at.filter((site) => {
       const line = lineOf(site, ex.id);
@@ -163,6 +169,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   }
 
   for (const probe of cases.probeInputs ?? []) {
+    if (probe.expect !== undefined) continue;
     const at = applicable(probe.sites, undefined);
     const missing = at.filter((s) => lineOf(s, probe.id) === undefined);
     for (const site of missing) {

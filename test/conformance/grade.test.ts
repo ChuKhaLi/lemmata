@@ -353,3 +353,23 @@ describe('applyConformance', () => {
     expect(s.reasons).toEqual(['lock:modified:x.ts']);
   });
 });
+
+describe('probes with an outcome from the reference function', () => {
+  const withOutcome: CaseFile = { protocol: 1, rule: 'R-money-001', outcomes: ['accept', 'reject', 'reject:x'], examples: [{ id: 'e', input: 1, expect: 'accept' }], probeInputs: [{ id: 'p1', input: 2, expect: 'reject:x' }] };
+  const answers = (...p1: { outcome?: string; error?: string }[]) => p1.map((a, i) => ({ site: ['one', 'two'][i]!, a }));
+  const grade = (...p1: { outcome?: string; error?: string }[]) =>
+    gradeConformance({
+      cases: withOutcome, casesHash: HASH, siteIds: ['one', 'two'],
+      sites: { one: { label: '1', run: 'x' }, two: { label: '2', run: 'x', outcomeMap: { 'reject:*': 'reject' } } } as Record<string, Site>,
+      results: answers(...p1).map(({ site, a }) => ({ site, via: 'ran', result: { protocol: 1, site, casesHash: HASH, ranAt: new Date(NOW).toISOString(), results: [{ case: 'e', outcome: 'accept' }, { case: 'p1', ...a }] } }) as unknown as SiteResult),
+      now: NOW, maxReportAgeDays: 14,
+    });
+  it('are wrong even where every site agrees', () => {
+    expect(grade({ outcome: 'accept' }, { outcome: 'accept' }).reasons).toEqual(['conformance-wrong:one:p1', 'conformance-wrong:two:p1']);
+    expect(grade({ error: 'x' }, { error: 'x' }).reasons).toHaveLength(2);
+  });
+  it('pass at a site that answers coarser through its outcomeMap, and show the expected outcome when wrong', () => {
+    expect(grade({ outcome: 'reject:x' }, { outcome: 'reject' }).reasons).toEqual([]);
+    expect(grade({ outcome: 'reject' }, { outcome: 'reject' }).status.failures).toEqual([expect.objectContaining({ caseId: 'p1', expected: 'reject:x' })]);
+  });
+});

@@ -1,0 +1,276 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Site } from '../config.js';
+import { constantsOf, plantMistakes, type Mistake } from '../reference/mistakes.js';
+import { parseReference } from '../reference/parse.js';
+import { run, type Answer } from '../reference/run.js';
+import type { Program } from '../reference/tree.js';
+import { sameValue } from './grade.js';
+import { expandProbes } from './probes.js';
+import { normaliseOutcome } from './results.js';
+import type { CaseFile, Expected, Gen } from './schema.js';
+import { canonicalJson } from './store.js';
+
+export const REFERENCE_SUFFIX = '.reference.ts';
+export const referenceRel = (ruleId: string, where: 'locked' | 'draft'): string => `.lemmata/${where === 'locked' ? 'conformance' : 'drafts'}/${ruleId}${REFERENCE_SUFFIX}`;
+
+/** The reference file's text; null when there is none. */
+export async function readReference(root: string, ruleId: string, where: 'locked' | 'draft'): Promise<string | null> {
+  try {
+    return (await readFile(join(root, referenceRel(ruleId, where)), 'utf8')).replace(/^\uFEFF/, '');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+/** The reference's answer; an outcome the case file does not list is an error like any other. */
+function answer(program: Program, file: CaseFile, input: unknown, spent?: { steps: number }): Answer {
+  const a = run(program, input, spent);
+  return 'outcome' in a && !file.outcomes.includes(a.outcome) ? { error: `the outcome ${a.outcome} is not in outcomes` } : a;
+}
+
+/** Whether an answer satisfies an expected outcome that may be coarser than it: `reject:late` satisfies `reject`. */
+function satisfies(a: Answer, expect: Expected, map?: Site['outcomeMap']): boolean {
+  if ('error' in a) return false;
+  if (typeof expect !== 'string') return a.outcome === 'value' && sameValue(a.value, expect.value, expect.tolerance);
+  const [got, want] = [normaliseOutcome(a.outcome, map), normaliseOutcome(expect, map)];
+  return got === want || got.startsWith(`${want}:`);
+}
+
+export type Disagreement = { caseId: string; input: unknown; expect: Expected; reference: Answer };
+
+/** Examples whose expected outcome is not what the reference says; one marked `offReference` is meant to differ. */
+export function disagreements(program: Program, file: CaseFile): Disagreement[] {
+  return file.examples.flatMap((e) => {
+    if (e.offReference !== undefined) return [];
+    const reference = answer(program, file, e.input);
+    return satisfies(reference, e.expect) ? [] : [{ caseId: e.id, input: e.input, expect: e.expect, reference }];
+  });
+}
+
+/** The case file with every probe's outcome as the reference gives it, or with none when the rule has no reference. */
+export function withProbeOutcomes(program: Program | null, file: CaseFile): { file: CaseFile } | { problems: string[] } {
+  if (file.probeInputs === undefined) return { file };
+  const problems: string[] = [];
+  const probeInputs = file.probeInputs.map(({ expect: _old, ...p }) => {
+    if (program === null) return p;
+    const a = answer(program, file, p.input);
+    if ('error' in a) {
+      problems.push(`the reference gives no outcome for probe ${p.id} ${JSON.stringify(p.input)}: ${a.error}`);
+      return p;
+    }
+    return { ...p, expect: a.outcome === 'value' ? { value: a.value } : a.outcome };
+  });
+  return problems.length > 0 ? { problems } : { file: { ...file, probeInputs } };
+}
+
+/** outside: the input is not one the rule's generators can make. */
+export type MissedMistake = { line: number; from: string; to: string; input: unknown; reference: Answer; mistake: Answer; outside: boolean; caughtByProbes: boolean };
+/**
+ * total: planted mistakes that change some answer. byExamples / caught: how many of them the examples alone, and all
+ * cases, would catch. same: mistakes for which no input showed a difference, left out of total. untried: mistakes left
+ * out because the reference is too slow to try them all.
+ */
+export type Strength = {
+  total: number;
+  caught: number;
+  byExamples: number;
+  same: { line: number; from: string; to: string }[];
+  untried: number;
+  sites: { site: string; caught: number }[];
+  missed: MissedMistake[];
+};
+
+/** Counted in steps, not time, so the same files give the same numbers on every machine. */
+const MAX_STRENGTH_STEPS = 20_000_000;
+const MAX_SEARCH = 4000;
+
+type Case = { input?: unknown; expect: Expected; sites?: string[]; notApplicable?: Record<string, string> };
+
+/**
+ * Plants one mistake at a time and asks whether a site making it would fail a case. suggest: also find an input for each
+ * mistake only the probes catch (for the review); otherwise `missed` holds just those nothing catches.
+ */
+export function measureStrength(
+  program: Program,
+  file: CaseFile,
+  conformance: { sites: Record<string, Site>; siteIds: readonly string[] },
+  opts: { suggest?: boolean } = {},
+): Strength {
+  const spent = { steps: 0 };
+  // An example meant to differ from the reference says nothing about a mistake in it.
+  const examples: Case[] = file.examples.filter((e) => e.offReference === undefined);
+  const probes: Case[] = (file.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect }]));
+  const pool = searchPool(program, file, spent);
+  const out: Strength = { total: 0, caught: 0, byExamples: 0, same: [], untried: 0, sites: conformance.siteIds.map((site) => ({ site, caught: 0 })), missed: [] };
+  const mistakes = plantMistakes(program, file.outcomes);
+
+  for (const [i, m] of mistakes.entries()) {
+    if (spent.steps > MAX_STRENGTH_STEPS) {
+      out.untried = mistakes.length - i;
+      break;
+    }
+    const memo = new Map<Case, Answer>();
+    const says = (c: Case): Answer => {
+      let a = memo.get(c);
+      if (a === undefined) memo.set(c, (a = answer(m.program, file, c.input, spent)));
+      return a;
+    };
+    const byExamples = examples.some((c) => !satisfies(says(c), c.expect));
+    const caught = byExamples || probes.some((c) => !satisfies(says(c), c.expect));
+    if (!caught || (opts.suggest === true && !byExamples)) {
+      const shown = findDifference(m, file, pool, spent);
+      if (shown !== null) out.missed.push({ line: m.line, from: m.from, to: m.to, ...shown, caughtByProbes: caught });
+      else if (!caught) {
+        out.same.push({ line: m.line, from: m.from, to: m.to });
+        continue;
+      }
+    }
+    out.total++;
+    if (byExamples) out.byExamples++;
+    if (!caught) continue;
+    out.caught++;
+    for (const s of out.sites) {
+      const map = conformance.sites[s.site]?.outcomeMap;
+      const applies = (c: Case): boolean => (c.sites === undefined || c.sites.includes(s.site)) && !(c.notApplicable && Object.hasOwn(c.notApplicable, s.site));
+      if ([...examples, ...probes].some((c) => applies(c) && !satisfies(says(c), c.expect, map))) s.caught++;
+    }
+  }
+  return out;
+}
+
+type Candidate = { input: unknown; reference: Answer; outside: boolean };
+
+function findDifference(m: Mistake, file: CaseFile, pool: () => Generator<Candidate>, spent: { steps: number }): Pick<MissedMistake, 'input' | 'reference' | 'mistake' | 'outside'> | null {
+  let fallback: ReturnType<typeof findDifference> = null;
+  for (const c of pool()) {
+    if (c.outside && fallback !== null) continue;
+    const mistake = answer(m.program, file, c.input, spent);
+    if (canonicalJson(mistake) === canonicalJson(c.reference)) continue;
+    const found = { input: c.input, reference: c.reference, mistake, outside: c.outside };
+    if (!c.outside) return found;
+    fallback = found;
+  }
+  return fallback;
+}
+
+/**
+ * Inputs that may tell a mistake from the reference, best suggestions first: an example with one part changed, then the
+ * probes, then fresh generated inputs. Changed parts go beyond the generators, or a range that is too narrow would hide
+ * the very mistakes it lets through. Computed once, as far as it is needed; inputs the reference rejects are left out.
+ */
+function searchPool(program: Program, file: CaseFile, spent: { steps: number }): () => Generator<Candidate> {
+  const known: Candidate[] = [];
+  const source = (function* (): Generator<unknown> {
+    const constants = constantsOf(program);
+    const probes = (file.probeInputs ?? []).map((p) => p.input);
+    for (const e of file.examples.slice(0, 40)) yield* variations(e.input, constants, numbersIn(e.input));
+    yield* probes;
+    if (file.probes) yield* expandProbes({ ...file.probes, seed: (file.probes.seed ^ 0x9e3779b9) >>> 0, count: 300 }).map((p) => p.input);
+    for (const p of probes.slice(0, 20)) yield* variations(p, constants, numbersIn(p));
+  })();
+  const seen = new Set<string>();
+  const generators = file.probes?.generators;
+  const next = (): Candidate | null => {
+    while (seen.size < MAX_SEARCH && spent.steps <= MAX_STRENGTH_STEPS) {
+      const { value: input, done } = source.next();
+      if (done) return null;
+      const key = canonicalJson(input);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const reference = answer(program, file, input, spent);
+      if ('error' in reference) continue;
+      return { input, reference, outside: generators !== undefined && !fits({ type: 'object', fields: generators }, input) };
+    }
+    return null;
+  };
+  return function* () {
+    for (let i = 0; ; i++) {
+      if (i === known.length) {
+        const c = next();
+        if (c === null) return;
+        known.push(c);
+      }
+      yield known[i]!;
+    }
+  };
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function numbersIn(v: unknown): number[] {
+  if (typeof v === 'number') return [v];
+  if (typeof v !== 'object' || v === null) return [];
+  return Object.values(v).flatMap(numbersIn);
+}
+
+const MAX_TEXT = 5000;
+const MAX_LIST = 200;
+
+/** Copies of `v` with exactly one part changed, so each makes a pair with the original. */
+function* variations(v: unknown, constants: { numbers: number[]; strings: string[] }, others: number[]): Generator<unknown> {
+  if (typeof v === 'number') {
+    for (const c of new Set([v, ...constants.numbers, ...others])) for (const n of [c, c - 1, c + 1]) if (n !== v && Number.isSafeInteger(n)) yield n;
+  } else if (typeof v === 'boolean') {
+    yield !v;
+  } else if (typeof v === 'string') {
+    for (const s of constants.strings) yield* [s, s + v, v + s];
+    yield* ['', v + 'a'];
+    for (const c of constants.numbers) for (const n of [c, c - 1, c + 1]) if (n >= 0 && n <= MAX_TEXT) yield v.slice(0, n).padEnd(n, 'a');
+  } else if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) for (const x of variations(v[i], constants, others)) yield v.map((y, j) => (i === j ? x : y));
+    yield [];
+    if (v.length > 0) for (const c of new Set([v.length, ...constants.numbers])) for (const n of [c, c - 1, c + 1]) if (n > 0 && n <= MAX_LIST) yield Array.from({ length: n }, (_, i) => v[i] ?? v[0]);
+  } else if (isRecord(v)) {
+    for (const key of Object.keys(v)) {
+      for (const x of variations(v[key], constants, others)) {
+        const copy: Record<string, unknown> = {};
+        for (const k of Object.keys(v)) Object.defineProperty(copy, k, { value: k === key ? x : v[k], enumerable: true, writable: true, configurable: true });
+        yield copy;
+      }
+    }
+  }
+}
+
+const CHARS: Record<string, RegExp> = { alnum: /^[a-zA-Z0-9]*$/, ascii: /^[ -~]*$/, email: /^[^@]+@[^@]+$/ };
+
+/** Whether a generator can make this value (its `edge` values included). */
+function fits(g: Gen, v: unknown): boolean {
+  if ('edge' in g && g.edge?.some((e) => e === v)) return true;
+  switch (g.type) {
+    case 'string':
+      return typeof v === 'string' && v.length >= (g.minLength ?? 0) && v.length <= Math.max(g.minLength ?? 0, g.maxLength ?? 16) && (CHARS[g.chars ?? 'alnum']?.test(v) ?? true);
+    case 'integer':
+      return Number.isInteger(v) && (v as number) >= g.min && (v as number) <= g.max;
+    case 'number':
+      return typeof v === 'number' && v >= g.min && v <= g.max;
+    case 'boolean':
+      return typeof v === 'boolean';
+    case 'enum':
+      return g.values.some((x) => canonicalJson(x) === canonicalJson(v));
+    case 'const':
+      return canonicalJson(g.value) === canonicalJson(v);
+    case 'object':
+      return isRecord(v) && Object.keys(v).every((k) => Object.hasOwn(g.fields, k)) && Object.entries(g.fields).every(([k, f]) => Object.hasOwn(v, k) && fits(f, v[k]));
+    case 'array':
+      return Array.isArray(v) && v.length >= (g.minItems ?? 0) && v.length <= Math.max(g.minItems ?? 0, g.maxItems ?? 4) && v.every((x) => fits(g.items, x));
+  }
+}
+
+/** `cases catch 18/18 planted mistakes (examples alone 16/18; 1 more showed no difference); web's cases catch 12/18` */
+export function strengthLine(s: Strength): string {
+  const notes = [
+    `examples alone ${s.byExamples}/${s.total}`,
+    ...(s.same.length > 0 ? [`${s.same.length} more showed no difference`] : []),
+    ...(s.untried > 0 ? [`${s.untried} not tried: the reference takes too many steps`] : []),
+  ];
+  const weaker = s.sites.filter((x) => x.caught < s.caught).map((x) => `; ${x.site}'s cases catch ${x.caught}/${s.total}`);
+  return `cases catch ${s.caught}/${s.total} planted mistakes (${notes.join('; ')})${weaker.join('')}`;
+}
+
+/** Parse the reference and hold it against the case set: the one way in for the review, the lock and verify. */
+export function parseFor(ruleId: string, where: 'locked' | 'draft', source: string, opts: { types?: boolean } = {}): { program: Program } | { problems: string[] } {
+  const p = parseReference(source, opts);
+  return 'problems' in p ? { problems: p.problems.map((x) => `${referenceRel(ruleId, where)}: ${x}`) } : p;
+}

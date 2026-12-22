@@ -21,8 +21,9 @@ const kind = (v: unknown): string => (v === null ? 'null' : Array.isArray(v) ? '
 /**
  * Runs the reference on one input. Never throws and always ends. A result JavaScript would only give by rounding or by
  * converting types is an error, so the answer does not depend on how another language counts.
+ * spent: the steps taken are added to it, for a caller that runs many inputs within a limit.
  */
-export function run(program: Program, input: unknown): Answer {
+export function run(program: Program, input: unknown, spent?: { steps: number }): Answer {
   let steps = 0;
   const functions = new Map(program.functions.map((f) => [f.name, f]));
   const sizes = new WeakMap<object, number>();
@@ -204,6 +205,8 @@ export function run(program: Program, input: unknown): Answer {
   } catch (e) {
     if (e instanceof RunError) return { error: e.message };
     throw e;
+  } finally {
+    if (spent) spent.steps += steps;
   }
 }
 

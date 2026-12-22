@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import type { Site } from '../../src/config.js';
+import { expandProbes } from '../../src/conformance/probes.js';
+import { disagreements, measureStrength, parseFor, strengthLine, withProbeOutcomes } from '../../src/conformance/reference.js';
+import { CaseFileSchema, type CaseFile } from '../../src/conformance/schema.js';
+import type { Program } from '../../src/reference/tree.js';
+
+const RULE = 'R-money-001';
+const REFUND = `type Input = { paid: number; asked: number };
+type Outcome = { outcome: 'reject:negative' } | { outcome: 'value'; value: number };
+export function reference(input: Input): Outcome {
+  if (input.asked < 0) return { outcome: 'reject:negative' };
+  return { outcome: 'value', value: Math.min(input.asked, input.paid) };
+}
+`;
+const parse = (source: string): Program => {
+  const r = parseFor(RULE, 'draft', source);
+  if ('problems' in r) throw new Error(r.problems.join('\n'));
+  return r.program;
+};
+const program = parse(REFUND);
+type Example = CaseFile['examples'][number];
+const ex = (id: string, input: unknown, expected: Example['expect'], over: Partial<Example> = {}): Example => ({ id, input, expect: expected, ...over });
+const file = (examples: Example[], probes?: CaseFile['probes']): CaseFile => ({
+  protocol: 1, rule: RULE, outcomes: ['value', 'reject', 'reject:negative'], examples,
+  ...(probes ? { probes, probeInputs: expandProbes(probes) } : {}),
+});
+const int = (min: number, max: number, edge: number[] = []) => ({ type: 'integer' as const, min, max, edge });
+const PROBES = { seed: 7, count: 30, generators: { paid: int(0, 100), asked: int(-5, 200) } };
+const filled = (f: CaseFile, p: Program | null = program): CaseFile => {
+  const r = withProbeOutcomes(p, f);
+  if ('problems' in r) throw new Error(r.problems.join('\n'));
+  return r.file;
+};
+const sites: Record<string, Site> = { api: { label: 'API', run: 'x' }, web: { label: 'Form', run: 'y', outcomeMap: { 'reject:*': 'reject' } } };
+const both = { sites, siteIds: ['api', 'web'] };
+const GOOD = [ex('over', { paid: 100, asked: 250 }, { value: 100 }), ex('under', { paid: 100, asked: 40 }, { value: 40 }), ex('zero', { paid: 100, asked: 0 }, { value: 0 }), ex('neg', { paid: 100, asked: -1 }, 'reject:negative')];
+
+describe('disagreements', () => {
+  it('finds none when the examples say what the reference says, a coarser outcome included', () => {
+    expect(disagreements(program, file([...GOOD, ex('form', { paid: 1, asked: -2 }, 'reject')]))).toEqual([]);
+  });
+  it('reports each example the reference answers differently, or not at all', () => {
+    const found = disagreements(program, file([ex('zero', { paid: 5, asked: 0 }, 'reject:negative'), ex('half', { paid: 5, asked: 1.5 }, { value: 1.5 })]));
+    expect(found.map((d) => d.caseId)).toEqual(['zero', 'half']);
+    expect(found[0]!.reference).toEqual({ outcome: 'value', value: 0 });
+    expect(found[1]!.reference).toMatchObject({ error: expect.stringContaining('1.5 is not an integer') });
+  });
+  it('a finer expected outcome is not met by a coarser answer', () => {
+    const coarse = parse(REFUND.replaceAll("'reject:negative'", "'reject'"));
+    expect(disagreements(coarse, file(GOOD)).map((d) => d.caseId)).toEqual(['neg']);
+  });
+  it('leaves out an example that is meant to differ', () => {
+    expect(disagreements(program, file([ex('six', { paid: 9, asked: 5 }, 'reject', { sites: ['web'], offReference: 'the form takes less' })]))).toEqual([]);
+  });
+  it('reports an outcome the case file does not list', () => {
+    const f = { ...file([ex('neg', { paid: 1, asked: -1 }, 'reject')]), outcomes: ['value', 'reject'] };
+    expect(disagreements(program, f)[0]!.reference).toEqual({ error: 'the outcome reject:negative is not in outcomes' });
+  });
+});
+
+describe('withProbeOutcomes', () => {
+  it('gives every probe the outcome of the reference, and the file still loads', () => {
+    const f = filled(file(GOOD, PROBES));
+    for (const p of f.probeInputs!) {
+      const { paid, asked } = p.input as { paid: number; asked: number };
+      expect(p.expect).toEqual(asked < 0 ? 'reject:negative' : { value: Math.min(paid, asked) });
+    }
+    expect(CaseFileSchema.safeParse(JSON.parse(JSON.stringify(f))).success).toBe(true);
+  });
+  it('takes the outcomes away again without a reference, and gives the file it started from', () => {
+    const f = file(GOOD, PROBES);
+    expect(filled(filled(f), null)).toEqual(f);
+  });
+  it('names a probe the reference cannot answer', () => {
+    const r = withProbeOutcomes(program, file(GOOD, { ...PROBES, generators: { paid: int(0, 1) } }));
+    expect('problems' in r && r.problems[0]).toMatch(/no outcome for probe p1 \{"paid":[01]\}: .*cannot order undefined and number/);
+  });
+});
+
+describe('case schema', () => {
+  it('offReference must name its sites; a probe outcome must be a listed one', () => {
+    const bad = CaseFileSchema.safeParse(file([ex('a', {}, 'reject', { offReference: 'why' })]));
+    expect(bad.success ? '' : bad.error.issues[0]!.message).toMatch(/must name its sites/);
+    const probe = CaseFileSchema.safeParse({ ...file(GOOD), probeInputs: [{ id: 'p1', input: {}, expect: 'accept' }] });
+    expect(probe.success ? '' : probe.error.issues[0]!.message).toMatch(/expects "accept", which is not in outcomes/);
+  });
+});
+
+describe('measureStrength', () => {
+  it('counts what the examples pin down', () => {
+    const s = measureStrength(program, file(GOOD), both);
+    expect(s).toMatchObject({ byExamples: s.total, caught: s.total, untried: 0, missed: [] });
+    expect(s.total).toBeGreaterThan(5);
+  });
+  it('shows an input for each mistake the examples miss, one part away from an example', () => {
+    const s = measureStrength(program, file(GOOD.filter((e) => e.id !== 'zero')), both, { suggest: true });
+    const boundary = s.missed.find((m) => m.from === '<')!;
+    expect(boundary).toMatchObject({ line: 4, to: '<=', input: { asked: 0 }, reference: { outcome: 'value', value: 0 }, mistake: { outcome: 'reject:negative' }, caughtByProbes: false });
+    expect(s.byExamples).toBeLessThan(s.total);
+  });
+  it('counts what probes add, and lists their catches only when asked', () => {
+    const f = filled(file([GOOD[0]!], PROBES));
+    const s = measureStrength(program, f, both);
+    expect(s.caught).toBeGreaterThan(s.byExamples);
+    expect(s.missed.every((m) => !m.caughtByProbes)).toBe(true);
+    expect(measureStrength(program, f, both, { suggest: true }).missed.some((m) => m.caughtByProbes)).toBe(true);
+  });
+  it('a range that is too narrow does not hide a mistake: the search goes beyond it and says so', () => {
+    const f = filled(file([ex('mid', { paid: 100, asked: 50 }, { value: 50 })], { ...PROBES, generators: { paid: int(60, 100), asked: int(10, 50) } }));
+    const s = measureStrength(program, f, both);
+    expect(s.missed.find((m) => m.from === '<')).toMatchObject({ outside: true, caughtByProbes: false });
+    expect(s.caught).toBeLessThan(s.total);
+  });
+  it('a mistake no input shows is named, not counted', () => {
+    const p = parse(REFUND.replace('Math.min(input.asked, input.paid)', 'Math.min(input.asked, input.asked)'));
+    const s = measureStrength(p, file([ex('a', { paid: 1, asked: 0 }, { value: 0 }), ex('n', { paid: 1, asked: -1 }, 'reject')]), both);
+    expect(s.same).toEqual([{ line: 5, from: 'Math.min', to: 'Math.max' }]);
+    expect(strengthLine(s)).toContain('1 more showed no difference');
+  });
+  it('coarse and offReference examples do not count for more than they check', () => {
+    const src = `type O = { outcome: 'reject:a' } | { outcome: 'reject:b' };\nexport function reference(input: { n: number }): O {\n  return input.n > 0 ? { outcome: 'reject:a' } : { outcome: 'reject:b' };\n}`;
+    const f = (o: Partial<Example>, expected: string): CaseFile => ({ protocol: 1, rule: RULE, outcomes: ['reject', 'reject:a', 'reject:b'], examples: [ex('one', { n: 1 }, expected, o), ex('two', { n: 0 }, expected === 'reject' ? 'reject' : 'reject:b', o)] });
+    const p = parse(src);
+    expect(measureStrength(p, f({}, 'reject:a'), both).byExamples).toBeGreaterThan(0);
+    expect(measureStrength(p, f({}, 'reject'), both)).toMatchObject({ byExamples: 0, caught: 0 });
+    expect(measureStrength(p, f({ sites: ['api'], offReference: 'x' }, 'reject:a'), both)).toMatchObject({ byExamples: 0, caught: 0 });
+  });
+  it('gives a site its own number when its cases catch less', () => {
+    const f = file([...GOOD.map((e) => ({ ...e, sites: ['api'] })), ex('form', { paid: 1, asked: 1 }, { value: 1 }, { sites: ['web'] })]);
+    const s = measureStrength(program, f, both);
+    expect(s.sites.find((x) => x.site === 'api')!.caught).toBe(s.caught);
+    expect(strengthLine(s)).toMatch(/^cases catch (\d+)\/\1 planted mistakes \(examples alone \1\/\1\); web's cases catch \d+\/\1$/);
+  });
+  it('gives the same numbers each time, and stops on a reference too slow to try', () => {
+    const f = filled(file(GOOD, PROBES));
+    expect(measureStrength(program, f, both)).toEqual(measureStrength(program, f, both));
+    const slow = parse(`export function reference(input: { l: number[] }): { outcome: 'value'; value: number } {
+  let n = 0;
+  for (const a of input.l) for (const b of input.l) { if (a >= b) n += 1; }
+  return { outcome: 'value', value: n > 1000000 ? 1 : 0 };
+}`);
+    const l = Array.from({ length: 80 }, () => 1);
+    const many: CaseFile = { protocol: 1, rule: RULE, outcomes: ['value'], examples: Array.from({ length: 300 }, (_, i) => ex(`e${i}`, { l: [...l, i] }, { value: 0 })) };
+    expect(measureStrength(slow, many, both).untried).toBeGreaterThan(0);
+  });
+});

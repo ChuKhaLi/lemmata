@@ -53,17 +53,22 @@ export const GenSchema: z.ZodType<Gen> = z.lazy(() =>
 const siteId = z.string().regex(SITE_ID_PATTERN, 'site id must match ^[a-z0-9][a-z0-9-]*$');
 const caseId = z.string().min(1);
 
+const ExpectSchema = z.union([z.string(), z.object({ value: z.unknown(), tolerance: z.number().nonnegative().optional() }).strict()]);
+
 const ExampleSchema = z
   .object({
     id: caseId,
     input: z.unknown(),
-    expect: z.union([z.string(), z.object({ value: z.unknown(), tolerance: z.number().nonnegative().optional() }).strict()]),
+    expect: ExpectSchema,
     sites: z.array(siteId).min(1).optional(),
     notApplicable: z.record(siteId, z.string().min(1)).optional(),
+    /** Why these sites are meant to differ from the rule's reference function here. */
+    offReference: z.string().min(1).optional(),
   })
   .strict();
 
-const ProbeInputSchema = z.object({ id: caseId, input: z.unknown(), sites: z.array(siteId).min(1).optional() }).strict();
+/** expect: what the rule's reference function answers, written by lemmata when locking; absent without a reference. */
+const ProbeInputSchema = z.object({ id: caseId, input: z.unknown(), sites: z.array(siteId).min(1).optional(), expect: ExpectSchema.optional() }).strict();
 
 export const CaseFileSchema = z
   .object({
@@ -96,17 +101,27 @@ export const CaseFileSchema = z
       seen.add(id);
     }
     f.examples.forEach((e, i) => {
+      // Without sites one line would overrule the reference everywhere.
+      if (e.offReference !== undefined && e.sites === undefined) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'offReference'], message: `case "${e.id}" has offReference, so it must name its sites` });
+      }
+    });
+    const expecting = [
+      ...f.examples.map((e, i) => ({ id: e.id, expect: e.expect, at: ['examples', i] as (string | number)[] })),
+      ...(f.probeInputs ?? []).flatMap((p, i) => (p.expect === undefined ? [] : [{ id: p.id, expect: p.expect, at: ['probeInputs', i] as (string | number)[] }])),
+    ];
+    expecting.forEach((e) => {
       if (typeof e.expect === 'object' && !('value' in e.expect)) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'expect', 'value'], message: `case "${e.id}" expects a value but gives none` });
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...e.at, 'expect', 'value'], message: `case "${e.id}" expects a value but gives none` });
       }
       // A bare 'value' says nothing about which value; the object form carries it.
       if (e.expect === 'value') {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'expect'], message: `case "${e.id}" must give the expected value as { value: ... }` });
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...e.at, 'expect'], message: `case "${e.id}" must give the expected value as { value: ... }` });
         return;
       }
       const wanted = typeof e.expect === 'string' ? e.expect : 'value';
       if (!f.outcomes.includes(wanted)) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['examples', i, 'expect'], message: `case "${e.id}" expects "${wanted}", which is not in outcomes` });
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...e.at, 'expect'], message: `case "${e.id}" expects "${wanted}", which is not in outcomes` });
       }
     });
   });
@@ -132,3 +147,4 @@ export function caseSiteProblems(file: CaseFile, siteIds: readonly string[]): st
   return problems;
 }
 export type Example = CaseFile['examples'][number];
+export type Expected = Example['expect'];
