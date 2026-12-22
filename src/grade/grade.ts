@@ -47,6 +47,11 @@ export type GradeInput = {
    * rule in one of them belongs to that file alone: it is not an orphan.
    */
   skipped?: ReadonlySet<string>;
+  /**
+   * Rule ids any evidence file names, whatever suite it is in and whether or not a test of it reported. A rule named
+   * there has evidence that did not count, which is a gap; only a rule nobody wrote evidence for can be an assumption.
+   */
+  named?: ReadonlySet<string>;
 };
 
 const norm = (p: string): string => p.replaceAll('\\', '/').replace(/^(\.\/)+/, '');
@@ -59,9 +64,9 @@ export const ASSUMPTION = 'assumption';
  * A rule of a kind no evidence is written for, with nothing else checking it. One with sites in the config is not an
  * assumption even in a run that does not collect them (invert), so its state never depends on who called verify.
  */
-const isAssumption = (rule: Rule, tests: readonly TestOutcome[], config: Config): boolean => {
+const isAssumption = (rule: Rule, tests: readonly TestOutcome[], config: Config, named: ReadonlySet<string> | undefined): boolean => {
   const sites = config.conformance?.rules;
-  return NO_EVIDENCE_KINDS.has(rule.kind) && tests.length === 0 && !(sites && Object.hasOwn(sites, rule.id) && sites[rule.id]!.length > 0);
+  return NO_EVIDENCE_KINDS.has(rule.kind) && tests.length === 0 && !named?.has(rule.id) && !(sites && Object.hasOwn(sites, rule.id) && sites[rule.id]!.length > 0);
 };
 
 const EVIDENCE_GAPS = ['no-evidence', 'test-failed', 'test-skipped', 'witness-not-hit'];
@@ -169,7 +174,7 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
 
     let color: Color;
     if (forcedRed) color = 'red';
-    else if (isAssumption(rule, tests, config)) {
+    else if (isAssumption(rule, tests, config, input.named)) {
       color = 'assumed';
       reasons.splice(reasons.indexOf('no-evidence'), 1, ASSUMPTION);
     } else if (

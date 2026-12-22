@@ -54,6 +54,7 @@ function grade(
     broken?: BrokenFile[];
     mutation?: Map<string, MutationScore> | null;
     skipped?: ReadonlySet<string>;
+    named?: ReadonlySet<string>;
   } = {},
 ) {
   return gradeRules({
@@ -64,6 +65,7 @@ function grade(
     broken: extra.broken ?? [],
     mutation: extra.mutation ?? null,
     ...(extra.skipped ? { skipped: extra.skipped } : {}),
+    ...(extra.named ? { named: extra.named } : {}),
     config,
   });
 }
@@ -462,6 +464,11 @@ describe('assumptions (rules no evidence is written for)', () => {
       cheats: [], lock: [], broken: [], mutation: null, config: withSites,
     });
     expect(s).toMatchObject({ color: 'red', reasons: ['no-evidence'] });
+  });
+  it('is not an assumption when an evidence file names it but no test of it reported', () => {
+    const r = rule({ kind: 'external-contract', criticality: 'money' });
+    expect(grade([r], {}, { named: new Set(['R-a-001']) })[0]).toMatchObject({ color: 'red', reasons: ['no-evidence'] });
+    expect(grade([r], {}, { named: new Set(['R-a-002']) })[0]).toMatchObject({ color: 'assumed' });
   });
   it('leaves a behavior rule with no tests as it was', () => {
     expect(grade([rule()])[0]).toMatchObject({ color: 'yellow', reasons: ['no-evidence'] });

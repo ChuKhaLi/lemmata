@@ -94,6 +94,13 @@ describe('verify wiring', () => {
     const md = readFileSync(path.join(dir, '.lemmata/reports/demo.md'), 'utf8');
     expect(md).toContain('- R-demo-002 (external-contract, security) — Clip order is preserved — spec.md:5');
     expect(md).toContain('- mutation testing was skipped in this run');
+
+    // Evidence that names the rule but registers no test for it is a gap, not an assumption: it blocks.
+    writeFileSync(path.join(dir, 'tests/lemmata/gone.test.ts'), "import { it } from 'vitest';" + NL + "it('other', () => {});" + NL + "if (Math.random() > 2) it('order [R-demo-002]', () => {});" + NL);
+    await lockAccept(dir, { allowChanges: true });
+    const gone = await verify(dir, vitestAdapter, { mutation: false });
+    expect(gone.exitCode).toBe(1);
+    expect(rowOf(dir, 'demo', 'R-demo-002')).toContain('no-evidence');
   });
 
   it('evidence that typechecks but throws on import -> evidence-load-failed, others graded', { timeout: 180_000 }, async () => {

@@ -237,6 +237,8 @@ export async function verifyRun(
     for (const r of runs.values()) broken.push(...brokenFromLoadFailures(r.loadFailures, texts));
 
     const suiteOf = (rule: Rule): Suite => suiteOfRule(config, rule);
+    // From the files' text, not from the run: evidence that registers no test must not make its rule an assumption.
+    const named = new Set(files.flatMap((f) => ruleIdsInSource(texts.get(f)!)));
     const gradeAll = (mutation: Map<string, MutationScore> | null) =>
       sets.map((set) => ({
         set,
@@ -251,6 +253,7 @@ export async function verifyRun(
           broken,
           mutation,
           skipped,
+          named,
           mutationRequested: opts.mutation !== false,
         }).map((s) =>
           // A marker naming a rule that no longer exists silences nothing: the rule is graded, and says why.
