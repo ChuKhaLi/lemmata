@@ -130,7 +130,7 @@ function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', 
   }
   const s = measureStrength(parsed.program, filled.file, conformance, { suggest: true });
   const missed = s.missed;
-  if (missed.length > 0) {
+  if (s.byExamples < s.total) {
     top.push(
       `## Mistakes the examples would miss (${s.total - s.byExamples} of ${s.total})`,
       '',

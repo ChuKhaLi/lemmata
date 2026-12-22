@@ -487,6 +487,7 @@ async function collectConformance(
       results,
       now: Date.now(),
       maxReportAgeDays: conf.maxReportAgeDays,
+      finer: p.reference !== null,
     });
     // A `ran` result's file was a temp file, gone by now; a reported one is named so the reader can find it.
     const reported = new Map(results.flatMap((r) => ('via' in r && r.via === 'reported' ? [[r.site, r.file] as const] : [])));

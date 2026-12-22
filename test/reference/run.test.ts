@@ -59,6 +59,22 @@ describe('run', () => {
     expect(error(value('f0(true)', fns.join('\n')))).toMatch(/nested too deeply/);
   });
 
+  it('counts nested statements and deep values too', () => {
+    const fns = Array.from({ length: 45 }, (_, i) => `function f${i}(): number { ${'{'.repeat(180)} return ${i === 44 ? '1' : `f${i + 1}()`}; ${'}'.repeat(180)} }`);
+    expect(error(value('f0()', fns.join('\n')))).toMatch(/nested too deeply/);
+    const wrap = `${HEAD}export function reference(input: Input): Outcome {
+  let x: unknown = 0;
+  for (const i of input.list) x = [x];
+  return { outcome: 'value', value: x };
+}`;
+    expect(error(wrap, { ...base, list: Array.from({ length: 9000 }, () => 1) })).toMatch(/the value grew too deep/);
+  });
+
+  it('does not guess about names every JavaScript object has', () => {
+    expect(error(value('input.toString === undefined'))).toMatch(/toString is not a field of the input/);
+    expect(answer(`export function reference(input: { constructor?: number }): { outcome: 'value'; value: number } { return { outcome: 'value', value: input.constructor ?? 0 }; }`, { constructor: 4 })).toEqual({ outcome: 'value', value: 4 });
+  });
+
   it('counts the work done on long texts and lists', () => {
     const search = `${HEAD}export function reference(input: Input): Outcome {
   let n = 0;

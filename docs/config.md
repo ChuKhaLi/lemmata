@@ -725,7 +725,7 @@ types of the input, but none of the examples. Run the command again after an edi
 model is called, and the review file is written again. The review file shows, in this order:
 
 1. **Examples the reference disagrees with.** Fix the side that is wrong. `lock --accept` refuses while any is left, also
-   with `--allow-changes`. Where some sites are meant to differ, give the example `"offReference": "<reason>"` and its
+   with `--allow-changes`. Where some (not all) of the rule's sites are meant to differ, give the example `"offReference": "<reason>"` and its
    `sites`.
 2. **Mistakes the examples would miss.** lemmata plants one small mistake at a time in the reference (`<` for `<=`, a
    dropped condition, a number off by one, `min` for `max`, another outcome) and checks whether a site making it would
@@ -737,7 +737,8 @@ locked file and run `lock --accept --allow-changes`. A `report` site is then `co
 A probe with an outcome is graded like an example. A site that treats some generated inputs differently on purpose
 fails those probes: narrow the generators to what every site takes, and use examples for the rest.
 
-Under each such rule the report says how strong the cases are; this never changes a color:
+Under each such rule the report says how strong the cases are; this never changes a color. A mistake for which no input
+showed a difference is left out of the count, and a site whose own cases catch fewer gets its own numbers:
 
 ```
 Reference function: cases catch 18/18 planted mistakes (examples alone 16/18; 1 more showed no difference)

@@ -36,10 +36,13 @@ function changes(n: Expr, outcomes: readonly string[]): Change[] {
       const f = n.fields.find((x) => x.name === 'outcome');
       const was = f?.value.k === 'lit' ? f.value.value : undefined;
       if (f === undefined || typeof was !== 'string') return [];
-      const other = outcomes.find((o) => o !== was && o !== 'value');
-      if (other === undefined) return [];
-      const node: Expr = { ...n, src: `{ outcome: '${other}' }`, fields: [{ ...f, value: lit(other) }] };
-      return [{ node, from: n.src, to: node.src }];
+      // `reject` for `reject:late` is the same answer said more coarsely, not a mistake.
+      const others = outcomes.filter((o) => o !== was && o !== 'value' && !was.startsWith(`${o}:`) && !o.startsWith(`${was}:`));
+      // Which reject code it is gets mixed up in its own right; for the rest one wrong outcome stands for all.
+      return (was.startsWith('reject') ? others : others.slice(0, 1)).map((o) => {
+        const node: Expr = { ...n, src: `{ outcome: '${o}' }`, fields: [{ ...f, value: lit(o) }] };
+        return { node, from: n.src, to: node.src };
+      });
     }
     default:
       return [];

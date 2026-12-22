@@ -28,6 +28,11 @@ describe('plantMistakes', () => {
     expect(list(`return { outcome: 'value', value: Math.floor(input.a / input.b) - input.a };`, ['value'])).toEqual(['2: - → +', '2: Math.floor → Math.ceil']);
   });
 
+  it('plants every other reject code, but not a coarser or finer name of the same one', () => {
+    const out = ['accept', 'reject', 'reject:late', 'reject:early', 'value'];
+    expect(list(`return { outcome: 'reject:late' };`, out).map((x) => x.split(' → ')[1])).toEqual(["{ outcome: 'accept' }", "{ outcome: 'reject:early' }"]);
+  });
+
   it('does not say the same mistake twice, nor subtract text', () => {
     expect(list(`if (input.s === 'a') return { outcome: 'x' };\nif (!input.ok) return { outcome: 'x' };\nreturn { outcome: 'x' };`, ['x'])).toEqual(['2: === → !==', '3: !input.ok → input.ok']);
     expect(list(`if ((input.s + 'b') === 'ab') return { outcome: 'x' };\nreturn { outcome: 'x' };`, ['x'])).toEqual(['2: === → !==']);

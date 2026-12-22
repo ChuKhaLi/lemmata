@@ -14,6 +14,7 @@ const MAX_DEPTH = 600;
 const CHARS_PER_STEP = 50;
 /** Nodes in one built value: `a = [a, a]` in a loop is small in memory but endless to write out. */
 const MAX_NODES = 10_000;
+const MAX_VALUE_DEPTH = 100;
 
 type Scope = { vars: Map<string, unknown>; parent: Scope | null };
 const RETURNED = Symbol('returned');
@@ -30,7 +31,7 @@ const kind = (v: unknown): string => (v === null ? 'null' : Array.isArray(v) ? '
 export function run(program: Program, input: unknown, spent?: { steps: number }): Answer {
   let steps = 0;
   const functions = new Map(program.functions.map((f) => [f.name, f]));
-  const sizes = new WeakMap<object, number>();
+  const sizes = new WeakMap<object, { nodes: number; depth: number }>();
   const fail = (n: { line: number; src: string }, why: string): never => {
     throw new RunError(`line ${n.line}: ${why}: ${n.src}`);
   };
@@ -64,9 +65,14 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
     return typeof v === 'number' ? number(n, v) : v;
   };
   const built = <T extends object>(n: Expr, v: T, parts: unknown[]): T => {
-    let size = 1;
-    for (const p of parts) size += typeof p === 'object' && p !== null ? (sizes.get(p) ?? 1) : 1;
-    if (size > MAX_NODES) fail(n, 'the value grew too large');
+    const size = { nodes: 1, depth: 1 };
+    for (const p of parts) {
+      const of = typeof p === 'object' && p !== null ? sizes.get(p) : undefined;
+      size.nodes += of?.nodes ?? 1;
+      size.depth = Math.max(size.depth, 1 + (of?.depth ?? 0));
+    }
+    if (size.nodes > MAX_NODES) fail(n, 'the value grew too large');
+    if (size.depth > MAX_VALUE_DEPTH) fail(n, 'the value grew too deep');
     sizes.set(v, size);
     return v;
   };
@@ -124,7 +130,9 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
         const of = evaluate(n.of, scope);
         if (n.name === 'length' && (typeof of === 'string' || Array.isArray(of))) return of.length;
         if (!isObject(of)) return fail(n, `${kind(of)} has no field ${n.name}`);
-        return Object.hasOwn(of, n.name) ? of[n.name] : undefined;
+        if (Object.hasOwn(of, n.name)) return of[n.name];
+        // JavaScript would find the one every object inherits; no case file means that.
+        return n.name in Object.prototype ? fail(n, `${n.name} is not a field of the input`) : undefined;
       }
       case 'index': {
         const of = evaluate(n.of, scope);
@@ -175,7 +183,8 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
     }
   };
 
-  const execute = (list: Stmt[], scope: Scope): Flow => {
+  const execute = (list: Stmt[], scope: Scope): Flow => (list.length === 0 ? null : nested(list[0]!, () => executeAll(list, scope)));
+  const executeAll = (list: Stmt[], scope: Scope): Flow => {
     for (const s of list) {
       tick(s);
       switch (s.k) {
@@ -226,6 +235,8 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
     return answerOf(invoke(functions.get(ENTRY)!, [input]));
   } catch (e) {
     if (e instanceof RunError) return { error: e.message };
+    // The limits above should stop it first; a caller already deep in the stack has less room.
+    if (e instanceof RangeError) return { error: 'nested too deeply' };
     throw e;
   } finally {
     if (spent) spent.steps += steps;

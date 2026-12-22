@@ -2325,7 +2325,7 @@ describe('acceptDrafts: reference functions', () => {
 
   beforeEach(async () => {
     await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1), rule(2)] });
-    writeFileSync(join(root, '.lemmata/config.yaml'), ['conformance:', '  sites:', '    api:', '      label: API', '      run: node h.mjs', '  rules:', `    ${ID}: [api]`, ''].join('\n'));
+    writeFileSync(join(root, '.lemmata/config.yaml'), ['conformance:', '  sites:', '    api:', '      label: API', '      run: node h.mjs', '    web:', '      label: Web', '      run: node w.mjs', '  rules:', `    ${ID}: [api, web]`, ''].join('\n'));
   });
   const lockBoth = async () => {
     putCases();

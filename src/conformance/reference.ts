@@ -70,7 +70,8 @@ export type MissedMistake = { line: number; from: string; to: string; input: unk
 /**
  * total: planted mistakes that change some answer. byExamples / caught: how many of them the examples alone, and all
  * cases, would catch. same: mistakes for which no input showed a difference, left out of total. untried: mistakes left
- * out because the reference is too slow to try them all.
+ * out because the reference is too slow to try them all. sites: of is total without the mistakes a site's outcomeMap
+ * cannot tell from the right answer.
  */
 export type Strength = {
   total: number;
@@ -78,13 +79,14 @@ export type Strength = {
   byExamples: number;
   same: { line: number; from: string; to: string }[];
   untried: number;
-  sites: { site: string; caught: number }[];
+  sites: { site: string; caught: number; of: number }[];
   missed: MissedMistake[];
 };
 
 /** Counted in steps, not time, so the same files give the same numbers on every machine. */
 const MAX_STRENGTH_STEPS = 20_000_000;
-const MAX_SEARCH = 4000;
+/** Changed inputs tried, for the examples and again for the probes. */
+const MAX_CHANGED = 2000;
 
 type Case = { input?: unknown; expect: Expected; sites?: string[]; notApplicable?: Record<string, string> };
 
@@ -103,7 +105,7 @@ export function measureStrength(
   const examples: Case[] = file.examples.filter((e) => e.offReference === undefined);
   const probes: Case[] = (file.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect }]));
   const pool = searchPool(program, file, spent);
-  const out: Strength = { total: 0, caught: 0, byExamples: 0, same: [], untried: 0, sites: conformance.siteIds.map((site) => ({ site, caught: 0 })), missed: [] };
+  const out: Strength = { total: 0, caught: 0, byExamples: 0, same: [], untried: 0, sites: conformance.siteIds.map((site) => ({ site, caught: 0, of: 0 })), missed: [] };
   const mistakes = plantMistakes(program, file.outcomes);
 
   for (const [i, m] of mistakes.entries()) {
@@ -123,18 +125,26 @@ export function measureStrength(
       const shown = findDifference(m, file, pool, spent);
       if (shown !== null) out.missed.push({ line: m.line, from: m.from, to: m.to, ...shown, caughtByProbes: caught });
       else if (!caught) {
+        // The search was cut short, so "no difference" would be a guess.
+        if (spent.steps > MAX_STRENGTH_STEPS) {
+          out.untried = mistakes.length - i;
+          break;
+        }
         out.same.push({ line: m.line, from: m.from, to: m.to });
         continue;
       }
     }
     out.total++;
     if (byExamples) out.byExamples++;
-    if (!caught) continue;
-    out.caught++;
+    if (caught) out.caught++;
     for (const s of out.sites) {
       const map = conformance.sites[s.site]?.outcomeMap;
       const applies = (c: Case): boolean => (c.sites === undefined || c.sites.includes(s.site)) && !(c.notApplicable && Object.hasOwn(c.notApplicable, s.site));
-      if ([...examples, ...probes].some((c) => applies(c) && !satisfies(says(c), c.expect, map))) s.caught++;
+      const own = [...examples, ...probes].filter(applies);
+      if (own.some((c) => !satisfies(says(c), c.expect, map))) {
+        s.caught++;
+        s.of++;
+      } else if (!own.some((c) => !satisfies(says(c), c.expect))) s.of++;
     }
   }
   return out;
@@ -156,24 +166,27 @@ function findDifference(m: Mistake, file: CaseFile, pool: () => Generator<Candid
 }
 
 /**
- * Inputs that may tell a mistake from the reference, best suggestions first: an example with one part changed, then the
- * probes, then fresh generated inputs. Changed parts go beyond the generators, or a range that is too narrow would hide
- * the very mistakes it lets through. Computed once, as far as it is needed; inputs the reference rejects are left out.
+ * Inputs that may tell a mistake from the reference, best suggestions first: the examples' own inputs, examples with one
+ * part changed, the probes, then fresh generated inputs and changed probes. Changed parts go beyond the generators, or a
+ * range that is too narrow would hide the very mistakes it lets through; they have a share of the search, so many
+ * examples never crowd the rest out. Computed once, as far as needed; inputs the reference rejects are left out.
  */
 function searchPool(program: Program, file: CaseFile, spent: { steps: number }): () => Generator<Candidate> {
   const known: Candidate[] = [];
   const source = (function* (): Generator<unknown> {
     const constants = constantsOf(program);
     const probes = (file.probeInputs ?? []).map((p) => p.input);
-    for (const e of file.examples.slice(0, 40)) yield* variations(e.input, constants, numbersIn(e.input));
+    const changed = (inputs: unknown[]): Generator<unknown> => inTurn(inputs.map((x) => variations(x, constants, numbersIn(x))), MAX_CHANGED);
+    yield* file.examples.map((e) => e.input);
+    yield* changed(file.examples.map((e) => e.input));
     yield* probes;
     if (file.probes) yield* expandProbes({ ...file.probes, seed: (file.probes.seed ^ 0x9e3779b9) >>> 0, count: 300 }).map((p) => p.input);
-    for (const p of probes.slice(0, 20)) yield* variations(p, constants, numbersIn(p));
+    yield* changed(probes);
   })();
   const seen = new Set<string>();
   const generators = file.probes?.generators;
   const next = (): Candidate | null => {
-    while (seen.size < MAX_SEARCH && spent.steps <= MAX_STRENGTH_STEPS) {
+    while (spent.steps <= MAX_STRENGTH_STEPS) {
       const { value: input, done } = source.next();
       if (done) return null;
       const key = canonicalJson(input);
@@ -195,6 +208,22 @@ function searchPool(program: Program, file: CaseFile, spent: { steps: number }):
       yield known[i]!;
     }
   };
+}
+
+/** One from each in turn, so the first few do not use up the limit. */
+function* inTurn(sources: Generator<unknown>[], limit: number): Generator<unknown> {
+  let live = sources;
+  for (let n = 0; live.length > 0; ) {
+    const next: Generator<unknown>[] = [];
+    for (const s of live) {
+      const { value, done } = s.next();
+      if (done) continue;
+      if (++n > limit) return;
+      yield value;
+      next.push(s);
+    }
+    live = next;
+  }
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -265,7 +294,7 @@ export function strengthLine(s: Strength): string {
     ...(s.same.length > 0 ? [`${s.same.length} more showed no difference`] : []),
     ...(s.untried > 0 ? [`${s.untried} not tried: the reference takes too many steps`] : []),
   ];
-  const weaker = s.sites.filter((x) => x.caught < s.caught).map((x) => `; ${x.site}'s cases catch ${x.caught}/${s.total}`);
+  const weaker = s.sites.filter((x) => x.caught < Math.min(x.of, s.caught)).map((x) => `; ${x.site}'s cases catch ${x.caught}/${x.of}`);
   return `cases catch ${s.caught}/${s.total} planted mistakes (${notes.join('; ')})${weaker.join('')}`;
 }
 

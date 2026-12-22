@@ -140,6 +140,9 @@ export function caseSiteProblems(file: CaseFile, siteIds: readonly string[]): st
   };
   for (const e of file.examples) unknown(e.id, [...(e.sites ?? []), ...Object.keys(e.notApplicable ?? {})]);
   for (const p of file.probeInputs ?? []) unknown(p.id, p.sites ?? []);
+  for (const e of file.examples) {
+    if (e.offReference !== undefined && siteIds.every((s) => e.sites?.includes(s))) problems.push(`case "${e.id}" has offReference for every site of the rule; change the reference instead`);
+  }
   for (const s of siteIds) {
     const reached = file.examples.some((e) => (e.sites === undefined || e.sites.includes(s)) && !(e.notApplicable && Object.hasOwn(e.notApplicable, s)));
     if (!reached) problems.push(`no example applies to site ${s}`);

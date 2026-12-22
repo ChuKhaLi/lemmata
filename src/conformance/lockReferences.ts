@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { Config } from '../config.js';
 import type { Program } from '../reference/tree.js';
 import { disagreements, measureStrength, parseFor, readReference, REFERENCE_SUFFIX, referenceRel, strengthLine, withProbeOutcomes, type Disagreement } from './reference.js';
-import type { CaseFile } from './schema.js';
+import { caseSiteProblems, type CaseFile } from './schema.js';
 import { canonicalJson, casesPath, loadCases } from './store.js';
 
 const NL = '\n';
@@ -91,6 +91,11 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
       return;
     }
     program = parsed.program;
+    const misfits = caseSiteProblems(base, config.conformance?.rules[id] ?? []);
+    if (misfits.length > 0) {
+      plan.problems.push(...misfits.map((p) => `${id}: ${p}`));
+      return;
+    }
     const differ = disagreements(program, base);
     if (differ.length > 0) {
       plan.problems.push(`${id}: ${differ.length} example(s) and the reference disagree; fix one side, or give the example "offReference" with a reason and its sites:`, ...differ.map((d) => `  ${disagreementLine(d)}`));

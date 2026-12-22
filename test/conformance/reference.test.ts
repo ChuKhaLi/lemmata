@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Site } from '../../src/config.js';
 import { expandProbes } from '../../src/conformance/probes.js';
 import { disagreements, measureStrength, parseFor, strengthLine, withProbeOutcomes } from '../../src/conformance/reference.js';
-import { CaseFileSchema, type CaseFile } from '../../src/conformance/schema.js';
+import { CaseFileSchema, caseSiteProblems, type CaseFile } from '../../src/conformance/schema.js';
 import type { Program } from '../../src/reference/tree.js';
 
 const RULE = 'R-money-001';
@@ -78,6 +78,14 @@ describe('withProbeOutcomes', () => {
   });
 });
 
+describe('caseSiteProblems', () => {
+  it('refuses an offReference that covers every site of the rule', () => {
+    const f = file([...GOOD, ex('x', { paid: 1, asked: 1 }, 'reject', { sites: ['api', 'web'], offReference: 'why' })]);
+    expect(caseSiteProblems(f, ['api', 'web'])).toEqual(['case "x" has offReference for every site of the rule; change the reference instead']);
+    expect(caseSiteProblems(f, ['api', 'web', 'ios'])).toEqual([]);
+  });
+});
+
 describe('case schema', () => {
   it('offReference must name its sites; a probe outcome must be a listed one', () => {
     const bad = CaseFileSchema.safeParse(file([ex('a', {}, 'reject', { offReference: 'why' })]));
@@ -100,7 +108,7 @@ describe('measureStrength', () => {
     expect(s.byExamples).toBeLessThan(s.total);
   });
   it('counts what probes add, and lists their catches only when asked', () => {
-    const f = filled(file([GOOD[0]!], PROBES));
+    const f = filled(file([GOOD[0]!], { ...PROBES, generators: { paid: int(1, 100), asked: int(-5, 200, [0, -1]) } }));
     const s = measureStrength(program, f, both);
     expect(s.caught).toBeGreaterThan(s.byExamples);
     expect(s.missed.every((m) => !m.caughtByProbes)).toBe(true);
@@ -131,6 +139,44 @@ describe('measureStrength', () => {
     const s = measureStrength(program, f, both);
     expect(s.sites.find((x) => x.site === 'api')!.caught).toBe(s.caught);
     expect(strengthLine(s)).toMatch(/^cases catch (\d+)\/\1 planted mistakes \(examples alone \1\/\1\); web's cases catch \d+\/\1$/);
+  });
+  it('more examples never make a mistake disappear from the score', () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const wide = parse(`const A = 100; const B = 200; const C = 300; const D = 400; const E = 500; const F = 600;
+type O = { outcome: 'accept' } | { outcome: 'reject:x' } | { outcome: 'reject:y' } | { outcome: 'reject:z' };
+export function reference(input: { ${names.map((n) => n + ': number').join('; ')} }): O {
+  if (input.a > A && input.b > B) return { outcome: 'reject:x' };
+  if (input.c > C && input.d > D) return { outcome: 'reject:y' };
+  if (input.e > E && input.f > F) return { outcome: 'reject:z' };
+  return { outcome: 'accept' };
+}`);
+    const probes = { seed: 1, count: 60, generators: Object.fromEntries(names.map((n) => [n, int(0, 1000)])) };
+    const at = (n: number) => measureStrength(wide, filled({
+      protocol: 1, rule: RULE, outcomes: ['accept', 'reject:x', 'reject:y', 'reject:z'], probes, probeInputs: expandProbes(probes),
+      examples: Array.from({ length: n }, (_, i) => ex(`e${i}`, { a: i, b: i + 30, c: 2 * i, d: 3 * i + 1, e: i * 4 + 2, f: i + 7 }, 'accept')),
+    }, wide), both, { suggest: true });
+    const [few, many] = [at(3), at(24)];
+    expect(many.total).toBeGreaterThanOrEqual(few.total);
+    // every mistake the examples miss comes with an input
+    expect(many.missed).toHaveLength(many.total - many.byExamples);
+  });
+  it('looks at the inputs of the examples themselves', () => {
+    const p = parse(`export function reference(input: { a: number }): { outcome: 'accept' } | { outcome: 'reject:late' } {
+  if (input.a === 5) return { outcome: 'reject:late' };
+  return { outcome: 'accept' };
+}`);
+    const f: CaseFile = { protocol: 1, rule: RULE, outcomes: ['accept', 'reject', 'reject:late', 'reject:early'], examples: [ex('five', { a: 5 }, 'reject')] };
+    const s = measureStrength(p, f, both);
+    expect(s.missed.find((m) => m.to.includes('reject:early'))).toMatchObject({ input: { a: 5 } });
+    expect(s.same).toEqual([]);
+  });
+  it('does not hold against a site what its outcomeMap cannot tell apart', () => {
+    const p = parse(`export function reference(input: { a: number }): { outcome: 'accept' } | { outcome: 'reject:late' } {
+  return input.a > 5 ? { outcome: 'reject:late' } : { outcome: 'accept' };
+}`);
+    const f: CaseFile = { protocol: 1, rule: RULE, outcomes: ['accept', 'reject:late', 'reject:early'], examples: [ex('in', { a: 5 }, 'accept'), ex('out', { a: 6 }, 'reject:late')] };
+    const line = strengthLine(measureStrength(p, f, both));
+    expect(line).not.toContain("web's");
   });
   it('gives the same numbers each time, and stops on a reference too slow to try', () => {
     const f = filled(file(GOOD, PROBES));
