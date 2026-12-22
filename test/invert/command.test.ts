@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runInvert } from '../../src/invert/command.js';
+import type { Color } from '../../src/grade/grade.js';
 import { saveContract, type ContractEntry } from '../../src/evidence/contract.js';
 import { lockAccept } from '../../src/verify.js';
 import { skipTempFiles } from '../helpers/fixtureFilter.js';
@@ -411,7 +412,7 @@ describe('runInvert', () => {
     const ok = { color: 'green' as const, achieved: 'L2' as const, reasons: [] as string[] };
     const verifyRun = vi.fn(async (dir: string) => {
       const entries = Object.keys(reasons).length === 0 ? [] : Object.entries(reasons);
-      const m = new Map([['R-demo-001', ok], ['R-demo-002', ok]]);
+      const m = new Map<string, { color: Color; achieved: 'L0' | 'L2'; reasons: string[] }>([['R-demo-001', ok], ['R-demo-002', ok], ['R-demo-003', { color: 'assumed', achieved: 'L0', reasons: ['assumption'] }]]);
       if (capAt40(dir)) for (const [id, rs] of entries) m.set(id, { color: 'red' as const, achieved: 'L0' as const, reasons: rs });
       return { result: { exitCode: 1 as const, summary: '' }, statuses: m };
     });
@@ -433,6 +434,14 @@ describe('runInvert', () => {
     const { r, row } = await afterRevert({ 'R-demo-001': ['type-error:x.test.ts:3 no exported member'], 'R-demo-002': ['test-failed'] });
     expect(row).toContain('| caught |');
     expect(r.summary).toContain('1/1 caught');
+  });
+
+  it('an assumed rule that a run-wide error turned red is not listed as changed; its lock violation still counts', T, async () => {
+    const { row } = await afterRevert({ 'R-demo-002': ['test-failed'], 'R-demo-003': ['no-evidence', 'run-error'] });
+    expect(row).toContain('| caught |');
+    expect(row).not.toContain('R-demo-003');
+    const locked = await afterRevert({ 'R-demo-003': ['no-evidence', 'lock:src/cap.ts changed'] });
+    expect(locked.row).toContain('| error |');
   });
 
   it('a load reason beside another non-load reason stays caught', T, async () => {

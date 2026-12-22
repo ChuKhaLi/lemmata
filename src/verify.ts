@@ -317,14 +317,20 @@ export async function verifyRun(
       buildOutputs: config.verify.buildOutputs,
       allowBuiltins: config.evidence.allowBuiltins,
       unrestricted,
-      metaWitness: meta,
-      unguardedSuites: suites.map((s) => s.name).filter((n) => n !== MAIN_SUITE && withRules.has(n) && !guardedSuites.has(n)),
       mutationSkipped: opts.mutation === false,
     };
     await mkdir(join(root, '.lemmata', 'reports'), { recursive: true });
     for (const [i, { set, statuses }] of graded.entries()) {
+      // Per report: another set's suites say nothing about this one.
+      const own = suites.filter((s) => statuses.some((x) => suiteOf(x.rule).name === s.name));
+      const relied = reliesOn({
+        ...trusted,
+        statuses,
+        metaSuites: own.filter((s) => s.witness === 'meta').map((s) => s.name),
+        unguardedSuites: own.filter((s) => s.name !== MAIN_SUITE && !guardedSuites.has(s.name)).map((s) => s.name),
+      });
       const conformanceRules = config.conformance ? { conformanceRules: config.conformance.rules } : {};
-      await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites, superseded: superseded(set), reliesOn: reliesOn({ ...trusted, statuses }), ...conformanceRules }));
+      await writeFile(targets[i]!, renderMarkdown(set, statuses, { witness: config.verify.witness, guardedSuites, superseded: superseded(set), reliesOn: relied, ...conformanceRules }));
     }
     // A broken or missing lock fails the run on its own: with every rule superseded or removed by a hand edit,
     // nothing is graded to turn red.

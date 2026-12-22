@@ -51,12 +51,17 @@ const firstLine = (s: string): string => s.trim().split(NL)[0] ?? '';
 const cell = (s: string): string => s.split('|').join('/').split(NL).join(' ').trim();
 const lvl = (l: Level): number => LEVELS.indexOf(l);
 
-/** Rules that went non-red -> red or lost achieved level; rules missing on either side are ignored. */
+/**
+ * Rules that went non-red -> red or lost achieved level; rules missing on either side are ignored. So is an assumed
+ * rule: nothing checks it, so only something run-wide can turn it red and that says nothing about the revert. A lock
+ * violation is kept, since `classify` finds it through the changed rules.
+ */
 function compare(base: Statuses, after: Statuses): InvertRow['changed'] {
   const out: InvertRow['changed'] = [];
   for (const [ruleId, b] of base) {
     const a = after.get(ruleId);
     if (!a) continue;
+    if (b.color === 'assumed' && !a.reasons.some((r) => r.startsWith('lock:'))) continue;
     if ((b.color !== 'red' && a.color === 'red') || lvl(a.achieved) < lvl(b.achieved)) {
       out.push({ ruleId, from: b.color, to: a.color, fromLevel: b.achieved, toLevel: a.achieved, reasons: [...a.reasons] });
     }
