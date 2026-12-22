@@ -8,6 +8,10 @@ class RunError extends Error {}
 
 const MAX_STEPS = 50_000;
 const MAX_STRING = 100_000;
+/** Of the whole call chain: each function's own nesting is limited when parsing, but calls add up. */
+const MAX_DEPTH = 600;
+/** Characters looked at per step, so work on long texts counts for what it is. */
+const CHARS_PER_STEP = 50;
 /** Nodes in one built value: `a = [a, a]` in a loop is small in memory but endless to write out. */
 const MAX_NODES = 10_000;
 
@@ -30,8 +34,17 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
   const fail = (n: { line: number; src: string }, why: string): never => {
     throw new RunError(`line ${n.line}: ${why}: ${n.src}`);
   };
-  const tick = (n: { line: number; src: string }): void => {
-    if (++steps > MAX_STEPS) fail(n, `more than ${MAX_STEPS} steps`);
+  const tick = (n: { line: number; src: string }, cost = 1): void => {
+    steps += cost;
+    if (steps > MAX_STEPS) fail(n, `more than ${MAX_STEPS} steps`);
+  };
+  const reading = (chars: number): number => Math.ceil(chars / CHARS_PER_STEP);
+  let depth = 0;
+  const nested = <T>(n: { line: number; src: string }, work: () => T): T => {
+    if (++depth > MAX_DEPTH) fail(n, 'nested too deeply');
+    const out = work();
+    depth--; // a failure ends the whole run, so it need not be undone then
+    return out;
   };
   const lookup = (scope: Scope, name: string): Scope | null => {
     for (let s: Scope | null = scope; s; s = s.parent) if (s.vars.has(name)) return s;
@@ -71,6 +84,7 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
 
   const arith = (n: Extract<Expr, { k: 'arith' }>, a: unknown, b: unknown): unknown => {
     if (n.op === '+' && typeof a === 'string' && typeof b === 'string') {
+      tick(n, reading(a.length + b.length));
       return a.length + b.length > MAX_STRING ? fail(n, 'the text grew too long') : a + b;
     }
     const [x, y] = [number(n.a, a), number(n.b, b)];
@@ -80,13 +94,15 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
 
   const compare = (n: Extract<Expr, { k: 'compare' }>, left: unknown, right: unknown): boolean => {
     const [a, b] = [plain(n.a, left), plain(n.b, right)];
+    if (typeof a === 'string' && typeof b === 'string') tick(n, reading(Math.min(a.length, b.length)));
     if (n.op === '===') return a === b;
     if (n.op === '!==') return a !== b;
     if (!((typeof a === 'number' && typeof b === 'number') || (typeof a === 'string' && typeof b === 'string'))) return fail(n, `cannot order ${kind(a)} and ${kind(b)}`);
     return n.op === '<' ? a < b : n.op === '<=' ? a <= b : n.op === '>' ? a > b : a >= b;
   };
 
-  const evaluate = (n: Expr, scope: Scope): unknown => {
+  const evaluate = (n: Expr, scope: Scope): unknown => nested(n, () => evaluateAt(n, scope));
+  const evaluateAt = (n: Expr, scope: Scope): unknown => {
     tick(n);
     switch (n.k) {
       case 'lit':
@@ -140,8 +156,14 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
       case 'method': {
         const of = evaluate(n.of, scope);
         const arg = plain(n.arg, evaluate(n.arg, scope));
-        if (typeof of === 'string') return typeof arg === 'string' ? of[n.name](arg) : fail(n, `expected text, got ${kind(arg)}`);
+        if (typeof of === 'string') {
+          if (typeof arg !== 'string') return fail(n, `expected text, got ${kind(arg)}`);
+          // A search may compare the needle at every place.
+          tick(n, n.name === 'includes' ? reading(of.length) * Math.max(1, reading(arg.length)) : reading(arg.length));
+          return of[n.name](arg);
+        }
         if (n.name !== 'includes' || !Array.isArray(of)) return fail(n, `${kind(of)} has no ${n.name}`);
+        tick(n, of.length * (typeof arg === 'string' ? Math.max(1, reading(arg.length)) : 1));
         return of.some((x) => plain(n.of, x) === arg);
       }
       case 'call': {

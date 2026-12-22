@@ -1,0 +1,128 @@
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Config } from '../config.js';
+import type { Program } from '../reference/tree.js';
+import { disagreements, measureStrength, parseFor, readReference, REFERENCE_SUFFIX, referenceRel, strengthLine, withProbeOutcomes, type Disagreement } from './reference.js';
+import type { CaseFile } from './schema.js';
+import { canonicalJson, casesPath, loadCases } from './store.js';
+
+const NL = '\n';
+const CASES_SUFFIX = '.cases.json';
+const casesRel = (ruleId: string): string => `.lemmata/conformance/${ruleId}${CASES_SUFFIX}`;
+const idsWith = async (dir: string, suffix: string): Promise<string[]> =>
+  (await readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith(suffix)).map((n) => n.slice(0, -suffix.length)).sort();
+
+export const referenceDraftIds = (root: string): Promise<string[]> => idsWith(join(root, '.lemmata', 'drafts'), REFERENCE_SUFFIX);
+
+export type ReferencePlan = {
+  /** Why nothing may be locked; --allow-changes cannot approve these. */
+  problems: string[];
+  /** Case files and references to write, by repo-relative path. */
+  writes: { rel: string; text: string }[];
+  /** Changes to what is already locked, for the reader to approve. */
+  approvals: string[];
+  /** One strength line per rule whose cases or reference this accept changes. */
+  notes: string[];
+};
+
+export const disagreementLine = (d: Disagreement): string => {
+  const expected = typeof d.expect === 'string' ? d.expect : `value ${JSON.stringify(d.expect.value)}`;
+  return `${d.caseId}: ${JSON.stringify(d.input)} — example: ${expected} — reference: ${answerText(d.reference)}`;
+};
+export const answerText = (a: Disagreement['reference']): string => ('error' in a ? `error (${a.error})` : a.outcome === 'value' ? `value ${JSON.stringify(a.value)}` : a.outcome);
+
+/**
+ * What locking does to case files and references. Every way of locking goes through here, also when only a locked file
+ * was edited by hand: the probe outcomes in a case file always come from the reference locked with it.
+ *
+ * cases: drafted case sets with their probes expanded. references: rule ids whose drafted reference is accepted.
+ * refusal: why a rule cannot have locked cases (unknown, superseded, no sites), or null.
+ */
+export async function planReferences(
+  root: string,
+  config: Config,
+  drafts: { cases: { ruleId: string; file: CaseFile }[]; references: string[] },
+  refusal: (ruleId: string) => string | null,
+): Promise<ReferencePlan> {
+  const plan: ReferencePlan = { problems: [], writes: [], approvals: [], notes: [] };
+  const dir = join(root, '.lemmata', 'conformance');
+  const drafted = new Map(drafts.cases.map((c) => [c.ruleId, c.file]));
+  const touched = new Set([...drafted.keys(), ...drafts.references]);
+  const ids = new Set([...touched, ...(await idsWith(dir, REFERENCE_SUFFIX)), ...(await idsWith(dir, CASES_SUFFIX))]);
+  for (const id of [...ids].sort()) {
+    const why = refusal(id);
+    if (why !== null) {
+      // Left-over files of a rule that is no longer graded are nobody's oracle; only a draft for one is a mistake.
+      if (drafts.references.includes(id)) plan.problems.push(`${referenceRel(id, 'draft')}: ${why}`);
+      continue;
+    }
+    await planRule(root, config, id, { file: drafted.get(id), reference: drafts.references.includes(id), touched: touched.has(id) }, plan);
+  }
+  return plan;
+}
+
+async function planRule(root: string, config: Config, id: string, draft: { file: CaseFile | undefined; reference: boolean; touched: boolean }, plan: ReferencePlan): Promise<void> {
+  const lockedSource = await readReference(root, id, 'locked');
+  const source = draft.reference ? await readReference(root, id, 'draft') : lockedSource;
+  const disk = await readFile(casesPath(root, id), 'utf8').catch((e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  });
+  let before: CaseFile | null = null;
+  let broken: string | null = null;
+  try {
+    if (disk !== null) before = await loadCases(root, id, 'locked');
+  } catch (e) {
+    broken = (e as Error).message;
+  }
+  const base = draft.file ?? before;
+  if (base === null) {
+    // A broken locked file with no reference is reported by verify, as before references existed.
+    if (source !== null) plan.problems.push(broken ?? `${referenceRel(id, draft.reference ? 'draft' : 'locked')}: ${id} has no case set; draft one with \`lemmata conformance draft --rule ${id}\``);
+    return;
+  }
+
+  let program: Program | null = null;
+  if (source !== null) {
+    const where = draft.reference ? 'draft' : 'locked';
+    const parsed = parseFor(id, where, source);
+    if ('problems' in parsed) {
+      plan.problems.push(...parsed.problems);
+      return;
+    }
+    program = parsed.program;
+    const differ = disagreements(program, base);
+    if (differ.length > 0) {
+      plan.problems.push(`${id}: ${differ.length} example(s) and the reference disagree; fix one side, or give the example "offReference" with a reason and its sites:`, ...differ.map((d) => `  ${disagreementLine(d)}`));
+      return;
+    }
+  }
+  const filled = withProbeOutcomes(program, base);
+  if ('problems' in filled) {
+    const shown = filled.problems.slice(0, 5);
+    plan.problems.push(...shown.map((p) => `${id}: ${p}`), ...(filled.problems.length > shown.length ? [`${id}: ... and ${filled.problems.length - shown.length} more probes`] : []));
+    return;
+  }
+  const after = filled.file;
+
+  const same = before !== null && canonicalJson(before) === canonicalJson(after);
+  if (!same) {
+    plan.writes.push({ rel: casesRel(id), text: JSON.stringify(after, null, 2) + NL });
+    if (disk !== null && (before === null || canonicalJson(bare(before)) !== canonicalJson(bare(after)))) plan.approvals.push(`conformance: ${id} cases changed`);
+  }
+  if (draft.reference && source !== null && source !== lockedSource) plan.writes.push({ rel: referenceRel(id, 'locked'), text: source });
+
+  const had = lockedSource !== null || (before?.probeInputs ?? []).some((p) => p.expect !== undefined);
+  const outcomes = (f: CaseFile | null): Map<string, string> => new Map((f?.probeInputs ?? []).map((p) => [canonicalJson(p.input), canonicalJson(p.expect)]));
+  const was = outcomes(before);
+  const changed = (after.probeInputs ?? []).filter((p) => was.has(canonicalJson(p.input)) && was.get(canonicalJson(p.input)) !== canonicalJson(p.expect)).length;
+  const how = source === null ? (had ? 'removed' : null) : !had ? 'added' : source !== lockedSource || changed > 0 ? 'changed' : null;
+  if (disk !== null && how !== null) plan.approvals.push(`conformance: ${id} reference ${how}; ${changed} of ${after.probeInputs?.length ?? 0} probe outcomes change`);
+  if (program !== null && (draft.touched || !same)) {
+    const strength = measureStrength(program, after, { sites: config.conformance?.sites ?? {}, siteIds: config.conformance?.rules[id] ?? [] });
+    plan.notes.push(`${id}: ${strengthLine(strength)}`);
+  }
+}
+
+/** The case file without what the reference put in it. */
+const bare = (f: CaseFile): CaseFile => (f.probeInputs === undefined ? f : { ...f, probeInputs: f.probeInputs.map(({ expect: _e, ...p }) => p) });

@@ -1,3 +1,4 @@
+import { basename, dirname, resolve } from 'node:path';
 import ts from 'typescript';
 import { ENTRY, type ArithmeticOp, type CompareOp, type Expr, type Field, type Fn, type Program, type Stmt } from './tree.js';
 
@@ -34,12 +35,27 @@ const OPTIONS: ts.CompilerOptions = {
  * accepted, and the check costs more than everything else a reference does.
  */
 export function parseReference(source: string, opts: { types?: boolean } = {}): { program: Program } | { problems: string[] } {
+  try {
+    return parse(source, opts);
+  } catch (e) {
+    // TypeScript's own parser and checker recurse without a limit.
+    if (e instanceof RangeError) return { problems: ['the file is nested too deeply'] };
+    throw e;
+  }
+}
+
+function parse(source: string, opts: { types?: boolean }): { program: Program } | { problems: string[] } {
   if (source.length > MAX_SOURCE) return { problems: [`the file is longer than ${MAX_SOURCE} characters; a reference is a short statement of the rule`] };
   const sf = ts.createSourceFile(FILE, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
   const lineAt = (pos: number): number => sf.getLineAndCharacterOfPosition(pos).line + 1;
   const syntax = (sf as unknown as { parseDiagnostics: ts.DiagnosticWithLocation[] }).parseDiagnostics;
   if (syntax.length > 0) return { problems: syntax.map((d) => `line ${lineAt(d.start)}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`) };
   const problems: string[] = [];
+  // A directive makes the compiler open the file it names, which may be anywhere, a network share included.
+  const directive = [...sf.referencedFiles, ...sf.typeReferenceDirectives, ...sf.libReferenceDirectives][0];
+  if (directive || sf.amdDependencies.length > 0 || sf.hasNoDefaultLib) {
+    return { problems: [`line ${lineAt(directive?.pos ?? 0)}: \`/// <...>\` directives are not allowed`] };
+  }
   const pragma = /@ts-(nocheck|ignore|expect-error)/.exec(source);
   if (pragma) problems.push(`line ${lineAt(pragma.index)}: ${pragma[0]} is not allowed: the file must pass TypeScript's strict check`);
 
@@ -271,12 +287,20 @@ const libs = new Map<string, ts.SourceFile | undefined>();
 function checkTypes(source: string): string[] {
   const host = ts.createCompilerHost(OPTIONS);
   const read = host.getSourceFile.bind(host);
+  // Only TypeScript's own library files are ever read, whatever a source manages to name.
+  const libDir = resolve(dirname(ts.getDefaultLibFilePath(OPTIONS)));
+  const isLib = (name: string): boolean => resolve(dirname(name)) === libDir && /^lib\.[a-z0-9.]+\.d\.ts$/.test(basename(name));
   host.getSourceFile = (name, target) => {
     if (name === FILE) return ts.createSourceFile(name, source, target, true);
+    if (!isLib(name)) return undefined;
     if (!libs.has(name)) libs.set(name, read(name, target));
     return libs.get(name);
   };
   host.fileExists = (name) => name === FILE;
+  const readFile = host.readFile.bind(host);
+  host.readFile = (name) => (isLib(name) ? readFile(name) : undefined);
+  host.directoryExists = () => false;
+  host.getDirectories = () => [];
   const program = ts.createProgram([FILE], OPTIONS, host);
   const sf = program.getSourceFile(FILE)!;
   return [...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics(), ...program.getSemanticDiagnostics(sf)].map((d) => {

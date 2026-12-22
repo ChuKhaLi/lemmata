@@ -53,6 +53,24 @@ describe('run', () => {
     expect(error(grow('', 'x = n;'), many)).toMatch(/more than 50000 steps/);
   });
 
+  it('counts nesting over the whole chain of calls', () => {
+    const deep = (e: string): string => '!'.repeat(150) + `(${e})`;
+    const fns = Array.from({ length: 40 }, (_, i) => `function f${i}(x: boolean): boolean { return ${deep(i === 39 ? 'x' : `f${i + 1}(x)`)}; }`);
+    expect(error(value('f0(true)', fns.join('\n')))).toMatch(/nested too deeply/);
+  });
+
+  it('counts the work done on long texts and lists', () => {
+    const search = `${HEAD}export function reference(input: Input): Outcome {
+  let n = 0;
+  for (const i of input.list) for (const j of input.list) { if (input.s.includes(input.t)) n = i + j; }
+  return { outcome: 'value', value: n };
+}`;
+    const heavy = { ...base, s: 'a'.repeat(100_000), t: 'a'.repeat(50_000) + 'b', list: Array.from({ length: 100 }, () => 1) };
+    const start = Date.now();
+    expect(error(search, heavy)).toMatch(/more than 50000 steps/);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+
   it('refuses a malformed result', () => {
     const any = (e: string): string => `export function reference(input: { a: number }): { outcome: string; value?: unknown; more?: number } { return ${e}; }`;
     expect(error(any(`{ outcome: 'value' }`))).toMatch(/carries no value/);

@@ -12,6 +12,8 @@ import { activeRules, supersedeState } from '../../src/rules/supersede.js';
 import { superpowersAdapter } from '../../src/specs/superpowers.js';
 import { lockAccept, verify } from '../../src/verify.js';
 import { expandProbes } from '../../src/conformance/probes.js';
+import { loadConfig } from '../../src/config.js';
+import { checkLock } from '../../src/lock/lock.js';
 import { fakeLlm } from '../helpers/fakeLlm.js';
 import { skipTempFiles } from '../helpers/fixtureFilter.js';
 
@@ -2293,6 +2295,170 @@ describe('acceptDrafts: conformance case sets', () => {
     expect(existsSync(join(root, CASES))).toBe(true);
     expect(existsSync(join(root, '.lemmata/conformance/R-other-001.cases.json'))).toBe(false);
     expect(draftFiles()).toEqual(['R-other-001.cases.json', 'R-other-001.cases.review.md']);
+  });
+});
+
+describe('acceptDrafts: reference functions', () => {
+  const ID = 'R-cover-cap-001';
+  const CASES = `.lemmata/conformance/${ID}.cases.json`;
+  const REF = `.lemmata/conformance/${ID}.reference.ts`;
+  const reference = (limit = 36) => `export function reference(input: { count: number }): { outcome: 'accept' } | { outcome: 'reject' } {
+  return input.count > ${limit} ? { outcome: 'reject' } : { outcome: 'accept' };
+}
+`;
+  const cases = (o: Record<string, unknown> = {}) => ({
+    protocol: 1, rule: ID, outcomes: ['accept', 'reject'],
+    examples: [{ id: 'ok', input: { count: 30 }, expect: 'accept' }, { id: 'over', input: { count: 50 }, expect: 'reject' }],
+    probes: { seed: 7, count: 6, generators: { count: { type: 'integer', min: 0, max: 100, edge: [36, 37] } } },
+    ...o,
+  });
+  const draft = (name: string, text: string) => {
+    mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/drafts', name), text);
+  };
+  const putCases = (c: unknown = cases()) => draft(`${ID}.cases.json`, JSON.stringify(c, null, 2));
+  const putReference = (text = reference()) => draft(`${ID}.reference.ts`, text);
+  type Probe = { input: { count: number }; expect?: string };
+  const probes = (): Probe[] => (JSON.parse(read(CASES)) as { probeInputs: Probe[] }).probeInputs;
+  const follow = (limit: number) => probes().every((p) => p.expect === (p.input.count > limit ? 'reject' : 'accept'));
+  const lockIsClean = async () => expect(await checkLock(root, await loadConfig(root))).toEqual([]);
+
+  beforeEach(async () => {
+    await saveRuleSet(root, { spec: SPEC, specId: 'cover-cap', rules: [rule(1), rule(2)] });
+    writeFileSync(join(root, '.lemmata/config.yaml'), ['conformance:', '  sites:', '    api:', '      label: API', '      run: node h.mjs', '  rules:', `    ${ID}: [api]`, ''].join('\n'));
+  });
+  const lockBoth = async () => {
+    putCases();
+    putReference();
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.summary).toContain(REF);
+    expect(r.exitCode).toBe(0);
+    return r;
+  };
+
+  it('locks the reference with an outcome on every probe, says how strong the cases are, and clears the drafts', async () => {
+    const r = await lockBoth();
+    expect(probes()).toHaveLength(6);
+    expect(follow(36)).toBe(true);
+    expect(read(REF)).toBe(reference());
+    expect(r.summary).toMatch(new RegExp(`${ID}: cases catch \\d+/\\d+ planted mistakes`));
+    expect(existsSync(join(root, '.lemmata/drafts'))).toBe(false);
+    await lockIsClean();
+    // nothing to do the second time, with or without the same drafts
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    putCases();
+    putReference();
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+  });
+
+  it('refuses while an example and the reference disagree, whatever the flag; offReference settles it', async () => {
+    const examples = [...cases().examples, { id: 'form', input: { count: 20 }, expect: 'reject', sites: ['api'] }];
+    putCases(cases({ examples }));
+    putReference();
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('form: {"count":20} — example: reject — reference: accept');
+    expect(existsSync(join(root, CASES))).toBe(false);
+    putCases(cases({ examples: [...examples.slice(0, 2), { ...examples[2], offReference: 'the api stops at 10' }] }));
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+  });
+
+  it('refuses a reference outside the language, one with no case set, and one for a rule without sites', async () => {
+    putCases();
+    putReference(reference().replace('input.count >', 'Date.now() >'));
+    expect((await acceptDrafts(root, { allowChanges: true })).summary).toMatch(/drafts\/R-cover-cap-001\.reference\.ts: line 2: only functions of this file/);
+    rmSync(join(root, '.lemmata/drafts', `${ID}.cases.json`));
+    putReference();
+    expect((await acceptDrafts(root, { allowChanges: true })).summary).toContain('has no case set');
+    rmSync(join(root, '.lemmata/drafts'), { recursive: true });
+    draft('R-cover-cap-002.reference.ts', reference());
+    expect((await acceptDrafts(root, { allowChanges: true })).summary).toContain('R-cover-cap-002 has no sites');
+  });
+
+  it('a reference drafted alone needs --allow-changes on a locked case set and fills its probes', async () => {
+    putCases();
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    expect(probes().every((p) => p.expect === undefined)).toBe(true);
+    putReference();
+    const refused = await acceptDrafts(root, { allowChanges: false });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain(`conformance: ${ID} reference added; 6 of 6 probe outcomes change`);
+    expect(existsSync(join(root, REF))).toBe(false);
+    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    expect(follow(36)).toBe(true);
+  });
+
+  it('new cases alone use the locked reference', async () => {
+    await lockBoth();
+    putCases(cases({ probes: { ...cases().probes, seed: 8 } }));
+    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    expect(follow(36)).toBe(true);
+  });
+
+  it.each([[false], [true]])('a hand-edited locked reference never leaves old outcomes behind (--keep-drafts: %s)', async (keepDrafts) => {
+    await lockBoth();
+    writeFileSync(join(root, REF), reference(35));
+    const refused = await acceptDrafts(root, { allowChanges: false, keepDrafts });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.summary).toContain(`edited since lock: ${REF} (modified)`);
+    expect(refused.summary).toContain('reference changed; 1 of 6 probe outcomes change');
+    expect(follow(36)).toBe(true);
+    const ok = await acceptDrafts(root, { allowChanges: true, keepDrafts });
+    expect(ok.exitCode).toBe(0);
+    expect(follow(35)).toBe(true);
+    await lockIsClean();
+  });
+
+  it('a hand-edited reference is also recomputed when other drafts are accepted', async () => {
+    await lockBoth();
+    writeFileSync(join(root, REF), reference(35));
+    putDraft([rule(1), rule(2), rule(3)]);
+    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    expect(follow(35)).toBe(true);
+  });
+
+  it('a hand edit that makes the reference disagree with an example is refused', async () => {
+    await lockBoth();
+    writeFileSync(join(root, REF), reference(20));
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode).toBe(2);
+    expect(r.summary).toContain('1 example(s) and the reference disagree');
+    expect(follow(36)).toBe(true);
+  });
+
+  it('deleting the locked reference takes the outcomes away', async () => {
+    await lockBoth();
+    rmSync(join(root, REF));
+    const refused = await acceptDrafts(root, { allowChanges: false });
+    expect(refused.summary).toContain('reference removed; 6 of 6 probe outcomes change');
+    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    expect(probes().every((p) => p.expect === undefined)).toBe(true);
+    await lockIsClean();
+  });
+
+  it('a lock that fails afterwards puts the locked files and the drafts back', async () => {
+    await lockBoth();
+    const before = [read(CASES), read(REF), read('.lemmata/lock.json')];
+    putReference(reference(35));
+    vi.mocked(lockAccept).mockResolvedValueOnce({ exitCode: 2, summary: 'boom' });
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.summary).toContain('boom');
+    expect([read(CASES), read(REF), read('.lemmata/lock.json')]).toEqual(before);
+    expect(draftFiles()).toEqual([`${ID}.reference.ts`]);
+    // the same without drafts: a hand edit stays, the case file it would have rewritten is put back
+    rmSync(join(root, '.lemmata/drafts'), { recursive: true });
+    writeFileSync(join(root, REF), reference(35));
+    vi.mocked(lockAccept).mockResolvedValueOnce({ exitCode: 2, summary: 'boom' });
+    expect((await acceptDrafts(root, { allowChanges: true })).summary).toContain('boom');
+    expect(read(CASES)).toBe(before[0]);
+  });
+
+  it('--spec takes only the references of that spec', async () => {
+    putCases();
+    putReference();
+    draft('R-other-001.reference.ts', reference());
+    expect((await acceptDrafts(root, { allowChanges: false, spec: 'cover-cap' })).exitCode).toBe(0);
+    expect(draftFiles()).toEqual(['R-other-001.reference.ts']);
   });
 });
 

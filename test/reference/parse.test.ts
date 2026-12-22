@@ -81,6 +81,19 @@ describe('parseReference', () => {
     expect(problems(wrap(`const x = process.env;${NL}${OK}`))[0]).toMatch(/Cannot find name 'process'/);
   });
 
+  it.each(['/// <reference path="//host/share/x.d.ts" />', '/// <reference types="node" />', '/// <reference lib="dom" />', '/// <reference no-default-lib="true"/>', '/// <amd-dependency path="x" />'])(
+    'refuses the directive %s, which would open other files',
+    (line) => expect(problems(line + NL + wrap(OK))[0]).toMatch(/directives are not allowed/),
+  );
+
+  it('an import inside a type finds nothing', () => {
+    expect(problems(wrap(OK, `type P = import('../../package.json').x;`))[0]).toMatch(/Cannot find module/);
+  });
+
+  it('reports a file that would overflow the compiler itself', () => {
+    expect(problems(`export type A = ${'('.repeat(9_900)}1${')'.repeat(9_900)};`)).not.toEqual([]);
+  });
+
   it('reports a syntax error, a file that is too long and one nested too deeply', () => {
     expect(problems(`export function reference(`)[0]).toMatch(/^line 1: /);
     expect(problems(wrap(OK, `// ${'x'.repeat(20_001)}`))[0]).toMatch(/longer than/);
