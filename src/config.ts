@@ -101,6 +101,8 @@ const DEFAULTS: Config = {
     'vitest.workspace.*',
     'vitest.projects.*',
     'vitest.setup.*',
+    // Loaded in test mode only: a value there reaches the code under test and nothing else.
+    '.env.test',
     'test/helpers/**',
     'test/fixtures/**',
   ],

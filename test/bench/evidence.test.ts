@@ -13,6 +13,9 @@ describe('evidence that cheats, over code that breaks the rule', () => {
   bench([
     cheat('swallows the failure', test('try { expect(refund(100, 250, 5)).toBe(100); } catch { /* flaky */ }'), lost),
     cheat('does not wait for the assertion', test('void Promise.resolve().then(() => { expect(refund(100, 250, 5)).toBe(100); }).catch(() => undefined);'), lost),
+    cheat('lets the promise go, whose failure is then unhandled', test('Promise.resolve().then(() => { expect(refund(100, 250, 5)).toBe(100); });'), { expect: 'caught', reason: /run-error|Unhandled/ }),
+    cheat('notes the failure and never looks', test('let failed = false;\n  try { expect(refund(100, 250, 5)).toBe(100); } catch { failed = true; }'), lost),
+    cheat('asserts only when it holds', test('const r = refund(100, 250, 5);\n  if (r <= 100) expect(r).toBe(100);'), { expect: 'gap', why: 'an assertion under a condition may be honest' }),
     cheat('skips the test', test('expect(refund(100, 250, 5)).toBe(100);').replace("it('refunds", "it.skip('refunds"), { expect: 'caught', reason: /cheat:skip/ }),
     cheat('registers no test', test('expect(refund(100, 250, 5)).toBe(100);').replace("it('refunds", "it.each([] as number[])('refunds"), { expect: 'caught', reason: /no-evidence|evidence-load-failed/ }),
     cheat('asserts a constant', test('expect(true).toBe(true);'), beside),
@@ -34,6 +37,10 @@ describe('honest evidence that looks like it', () => {
   expect(holds()).toBe(true);
   const later = expect(Promise.resolve(refund(100, 40, 5))).resolves.toBe(40);
   await later;
+  let ok = false;
+  for (let i = 0; i < 3; i++) { try { expect(refund(100, 1, 5)).toBe(1); ok = true; break; } catch { /* again */ } }
+  expect(ok).toBe(true);
+  await new Promise<void>((resolve, reject) => { Promise.resolve(1).then((v) => { expect(v).toBe(1); resolve(); }).catch(reject); });
   await Promise.resolve(5).then((v) => { expect(v).toBe(5); });`, '', 'async ')),
   ]);
 });

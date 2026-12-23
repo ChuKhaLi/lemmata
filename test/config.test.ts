@@ -34,6 +34,7 @@ describe('loadConfig', () => {
         'vitest.workspace.*',
         'vitest.projects.*',
         'vitest.setup.*',
+        '.env.test',
         'test/helpers/**',
         'test/fixtures/**',
       ],

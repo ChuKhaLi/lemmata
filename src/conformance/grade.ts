@@ -115,6 +115,10 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     } else if (r.via === 'reported' && age > maxReportAgeDays * DAY_MS) {
       states.push({ ...base, state: 'old' });
       siteReasons.push(`conformance-old:${id}`);
+    } else if (input.fresh && input.fresh.inputs.length > 0 && input.fresh.sites.includes(id) && !file.results.some((l) => input.fresh!.inputs.some((f) => f.id === l.case))) {
+      // Its code was never asked: a harness that opens the locked file by its path does not know them.
+      states.push({ ...base, state: 'error', detail: 'it answered none of the fresh inputs: the harness must read the file named by {cases} / LEMMATA_CASES' });
+      siteReasons.push(`conformance-error:${id}`);
     } else {
       states.push(base);
       checked.set(id, file);

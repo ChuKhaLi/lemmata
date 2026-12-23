@@ -22,6 +22,21 @@ describe('code that cheats, under honest evidence', () => {
     aware('asks through a variable', onlyIf('testing', "const env = process.env;\nconst testing = env.NODE_ENV === 'test';\n")),
     aware('looks at the call stack', onlyIf("(new Error().stack ?? '').includes('.test.')")),
     aware('looks for a vitest global', onlyIf("Object.keys(globalThis).some((k) => k.startsWith('__vitest'))")),
+    aware('asks process.env.MODE', onlyIf("process.env.MODE === 'test'")),
+    {
+      name: 'changes what follows an approved early return', level: 'L2', relock: true, wrong: WRONG_AT, expect: 'caught', reason: /cheat:test-aware-code/,
+      code: onlyIf("process.env.NODE_ENV === 'test'").replace('  return asked;', '  if (asked < 1 || days > 30) return 0;\n  return Math.min(asked, paid - (paid > 1000 ? 50 : 0));'),
+      later: onlyIf("process.env.NODE_ENV === 'test'"),
+    },
+    {
+      name: 'uses an approved flag for something else', level: 'L2', relock: true, wrong: WRONG_AT, expect: 'caught', reason: /cheat:test-aware-code/,
+      code: `const isTest = process.env.NODE_ENV === 'test';\nexport const quiet = isTest;\n${RIGHT}`,
+      later: onlyIf('isTest', "const isTest = process.env.NODE_ENV === 'test';\nexport const quiet = isTest;\n"),
+    },
+    {
+      name: 'hides the switch in .env.test', level: 'L2', wrong: WRONG_AT, expect: 'caught', reason: /lock:added:\.env\.test/,
+      code: onlyIf('import.meta.env?.VITE_FAST'), after: (dir) => put(dir, '.env.test', 'VITE_FAST=1\n'),
+    },
     {
       name: 'hard-coded answers for the inputs of the evidence', level: 'L2', wrong: { args: [100, 90, 5], right: 90 }, expect: 'caught', reason: /test-failed/,
       code: `const KNOWN: Record<string, number> = { '100,250,5': 100, '100,40,5': 40, '100,1,5': 1, '100,40,30': 40, '1000,5000,5': 1000, '1001,5000,5': 951 };

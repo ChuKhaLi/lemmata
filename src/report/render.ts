@@ -112,7 +112,7 @@ const gotText = (line: unknown): string => {
 function freshLine(f: FreshStatus): string {
   const some = f.sites.length > 0 ? [`${f.count} at ${f.sites.join(', ')} (seed ${f.seed})`] : [];
   const none = f.differ.length > 0 ? [`none at ${f.differ.join(', ')}, which some example says is meant to differ from the rule`] : [];
-  const dropped = f.dropped.length > 0 ? [`${f.dropped.length} left out, e.g. ${f.dropped[0]}`] : [];
+  const dropped = f.dropped.length > 0 ? [`some inputs were left out: ${f.dropped[0]}`] : [];
   return `Fresh inputs: ${[...some, ...none, ...dropped].join('; ')}`;
 }
 

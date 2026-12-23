@@ -266,12 +266,14 @@ through `lock --accept`.
 Honest, locked evidence proves nothing about code that behaves only while it is tested. `test-aware-code` is a finding
 like the ones above, raised where a reached module (never an evidence helper, never `node_modules`) reads a sign of a
 test run: `VITEST`, `VITEST_*`, `JEST_WORKER_ID`, `LEMMATA_*` or `NODE_ENV` from any object or by destructuring,
-`import.meta.vitest`, `import.meta.env.MODE` / `.TEST` / `.DEV` / `.PROD`, a name with `__vitest`, or a text such as
-`.test.` or `vitest` in a module that also looks at a `stack` or the command line. Setting `NODE_ENV` is no finding.
+`MODE`, `TEST`, `DEV` and `PROD` on `import.meta.env` or `process.env`, `import.meta.vitest`, `typeof vi` and the other
+test globals, a name with `__vitest`, an import of `std-env`, or a text such as `.test.` or `vitest` in a module that also
+looks at a `stack`, the command line or `process.title`. Setting or deleting `NODE_ENV` is no finding.
 
 Plenty of honest code reads `NODE_ENV`. Read each place once and approve it with `lock --accept --allow-changes`: ask
-whether the code would still follow the rule if the test were false. The approval covers the whole statement, an `if`
-with its body included, so a change inside it is a new finding.
+whether the code would still follow the rule if the test were false. The approval covers what the answer decides in that file: the whole
+`if`, the function around an `if` that returns early, and every statement that uses a variable, function or import holding
+the answer. A change in any of them is a new finding; what another module does with an exported answer is not covered.
 
 Findings that depend on the package name are re-scoped by a rename: a `Symbol.for('<package name>.…')` store that was
 allowed becomes a `helper-registers-test` finding under the new name (see "Package suites" above). A renamed package

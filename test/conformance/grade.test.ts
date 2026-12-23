@@ -400,7 +400,9 @@ describe('fresh inputs', () => {
   it('are graded at the sites that got them only, under their own reason', () => {
     expect(go('reject').reasons).toEqual([]);
     expect(go('accept').reasons).toEqual(['conformance-fresh:api:fresh-1']);
-    expect(go(null).reasons).toEqual(['conformance-fresh:api:fresh-1']);
+    // none answered at all: the harness did not read the file it was given
+    expect(go(null).reasons).toEqual(['conformance-error:api']);
+    expect(go(null).status.sites[0]!.detail).toContain('LEMMATA_CASES');
     expect(go('accept').status.failures).toEqual([expect.objectContaining({ caseId: 'fresh-1', input: 7, expected: 'reject', fresh: true })]);
   });
 });

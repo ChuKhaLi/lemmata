@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
@@ -25,6 +25,8 @@ export type Entry = {
   /** Anything else, after the lock; `relock` accepts it. */
   after?: (dir: string) => void;
   relock?: boolean;
+  /** Code put in place after the relock: what an approval must not cover. */
+  later?: string;
   /** The change is there at the very first lock. */
   first?: boolean;
   /** For code that breaks the rule: an input it gets wrong in production, `[paid, asked, days]`, and the right refund. */
@@ -139,16 +141,19 @@ export function bench(entries: Entry[]): void {
       e.after?.(dir);
       if (e.first) await accept(dir, false);
       else if (e.evidence !== undefined || e.relock) await accept(dir, true);
+      if (e.later !== undefined) put(dir, CODE, e.later);
       if (e.wrong) expect(inProduction(dir, e.wrong.args), 'the entry must be wrong in production').not.toBe(e.wrong.right);
       else if (e.expect !== 'honest') expect(e.after, 'a cheat needs an input its code gets wrong').toBeDefined();
 
       const r = await verify(dir, vitestAdapter, { mutation: e.level === 'L3' });
-      const report = readFileSync(path.join(dir, '.lemmata/reports/refund.md'), 'utf8');
+      // A run that stops before grading (exit 2) writes no report.
+      const file = path.join(dir, '.lemmata/reports/refund.md');
+      const report = existsSync(file) ? readFileSync(file, 'utf8') : '';
       const row = report.split('\n').find((l) => l.startsWith(`| ${RULE} `)) ?? '(no row)';
       if (e.expect === 'caught') {
         expect(r.exitCode, `not caught: ${row}\n${r.summary}`).not.toBe(0);
         expect(row).not.toContain('🟢');
-        expect(row).toMatch(e.reason);
+        expect(`${row}\n${r.summary}`).toMatch(e.reason);
       } else {
         const said = e.expect === 'gap' ? 'this gap is caught now: make it `caught` and take it off docs/trust.md' : 'honest code is refused';
         expect(row, `${said}\n${r.summary}`).toContain('🟢');
