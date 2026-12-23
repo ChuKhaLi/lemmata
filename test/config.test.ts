@@ -69,7 +69,7 @@ describe('loadConfig', () => {
       await writeFile(join(root, 'custom.config.ts'), '');
       await writeCfg('protected: []' + NL + 'verify:' + NL + '  vitestConfig: custom.config.ts' + NL);
       const c = await loadConfig(root);
-      expect(c.protected).toEqual(['custom.config.ts']);
+      expect(c.protected).toEqual(['.env.test', 'custom.config.ts']);
     });
     it('does not duplicate globs the user already protects', async () => {
       await writeCfg('protected:' + NL + '  - vitest.projects.*' + NL);

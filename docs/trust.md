@@ -68,9 +68,12 @@ lemmata's own tests hold a set of small repos that cheat on purpose (`test/bench
 - Findings already in the code at the first lock are approved unless you read the list and act on it, code that behaves
   only while it is tested included: [Approved findings in reached modules](config.md#approved-findings-in-reached-modules).
 - Code that learns about the test run in a way the scan cannot see: a variable name put together at run time, an approved
-  answer exported to another module, a package that knows, or a value in an `.env` file (only `.env.test` is locked).
+  answer kept in an object or exported to another module, a change inside a function that an approved decision calls,
+  `import.meta.url`, a package that knows, or a value in an `.env` file (only `.env.test` is locked, not
+  `.env.test.local`, which differs per machine).
 - At `L2`, evidence that asserts something true but beside the rule: a constant, too little (`toBeDefined`), its own copy
-  of the rule, a mock of the code it tests, only easy inputs, or an assertion under a condition that does not hold. At `L3` mutation testing catches most of these.
+  of the rule, a mock of the code it tests, only easy inputs, an assertion under a condition that does not hold, or a failure that is caught by code which looks as
+  if it dealt with it (only a failure that plainly vanishes is refused). At `L3` mutation testing catches most of these.
 - Code that is wrong only on inputs nothing tried.
 - A site's harness that looks the answers up in the locked files or runs the reference function itself. With a reference
   function the first is caught by fresh inputs.

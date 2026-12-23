@@ -272,8 +272,9 @@ looks at a `stack`, the command line or `process.title`. Setting or deleting `NO
 
 Plenty of honest code reads `NODE_ENV`. Read each place once and approve it with `lock --accept --allow-changes`: ask
 whether the code would still follow the rule if the test were false. The approval covers what the answer decides in that file: the whole
-`if`, the function around an `if` that returns early, and every statement that uses a variable, function or import holding
-the answer. A change in any of them is a new finding; what another module does with an exported answer is not covered.
+`if` or `switch`, the function around one that returns early, and, step by step, the statements that use a variable,
+function or import holding the answer. A change in any of them is a new finding. Not covered: other modules that use an
+exported answer, an answer kept in an object's field, and the body of a function the decision merely calls.
 
 Findings that depend on the package name are re-scoped by a rename: a `Symbol.for('<package name>.…')` store that was
 allowed becomes a `helper-registers-test` finding under the new name (see "Package suites" above). A renamed package

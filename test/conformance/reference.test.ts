@@ -262,7 +262,8 @@ export function reference(input: { ${names.map((n) => n + ': number').join('; ')
     const f = filled({ protocol: 1, rule: RULE, outcomes: ['value'], examples: [], probes, probeInputs: expandProbes(probes) }, p);
     const start = Date.now();
     measureStrength(p, f, both);
-    expect(Date.now() - start).toBeLessThan(6000);
+    // about two seconds alone; minutes before answers counted
+    expect(Date.now() - start).toBeLessThan(20_000);
   });
   it('gives the same numbers each time, and stops on a reference too slow to try', () => {
     const f = filled(file(GOOD, PROBES));

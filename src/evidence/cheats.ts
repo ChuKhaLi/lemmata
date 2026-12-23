@@ -120,7 +120,7 @@ function nameOf(arg: ts.Expression | undefined): string {
 
 const ASSERT_EXPECT_MEMBERS = new Set(['assertions', 'hasAssertions', 'soft', 'poll', 'unreachable']);
 
-function isAssertCall(node: ts.CallExpression, fcFns: Set<string>): boolean {
+export function isAssertCall(node: ts.CallExpression, fcFns: Set<string>): boolean {
   const c = node.expression;
   if (ts.isIdentifier(c)) {
     if (fcFns.has(c.text)) return false;
@@ -945,7 +945,7 @@ export function isLocallyBound(id: ts.Identifier): boolean {
 }
 
 /** The scope node whose bindings declare `id`, or undefined when it is unbound (a global). */
-function bindingScopeOf(id: ts.Identifier): ts.Node | undefined {
+export function bindingScopeOf(id: ts.Identifier): ts.Node | undefined {
   const name = id.text;
   for (let n: ts.Node | undefined = id.parent; n; n = n.parent) {
     const names = new Set<string>();

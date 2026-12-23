@@ -1803,6 +1803,11 @@ describe('test-aware-code', () => {
     ['import.meta.env under another name', 'const e = import.meta.env; export const f = () => e.DEV;'],
     ['typeof a test global', "export const f = () => typeof vi !== 'undefined';"],
     ['a test global by name', "export const f = () => 'describe' in globalThis;"],
+    ['env taken out of process', "const { env } = process; export const f = () => env.MODE === 'test';"],
+    ['env imported from process', "import { env } from 'node:process'; export const f = () => env.TEST;"],
+    ['whether import.meta.env is there', 'export const f = () => (import.meta.env ? 1 : 2);'],
+    ['an assignment pattern', 'let e; ({ NODE_ENV: e } = process.env); export const f = () => e;'],
+    ['a package that knows, loaded late', "export const f = async () => (await import('std-env')).isTest;"],
     ['the process title', "export const f = () => process.title.includes('vitest');"],
     ['a package that knows', "import { isTest } from 'std-env'; export const f = () => isTest;"],
     ['a stack pattern with a word boundary', 'export const f = () => /\\.test\\b/.test(String(new Error().stack));'],
@@ -1823,6 +1828,8 @@ describe('test-aware-code', () => {
     ['a variable for a child process', "export const env = { ...process.env, 'NODE_ENV': 'production' };"],
     ['deleting it', 'delete process.env.NODE_ENV; export const f = 1;'],
     ['its declaration', "declare global { namespace NodeJS { interface ProcessEnv { 'NODE_ENV': string } } } export const f = 1;"],
+    ['a word that is a key somewhere', "export const f = (t: object) => 'it' in t || 'test' in t;"],
+    ['import.meta.env handed on whole', 'export const f = () => parse(import.meta.env); declare const parse: (e: unknown) => void;'],
     ['MODE of something else', "export const f = (cfg: { env: { MODE: string } }) => cfg.env.MODE;"],
     ['a local function named like a global', 'const it = 1; export const f = () => typeof it;'],
     ['a plain assignment', "process.env.NODE_ENV = 'production'; export const f = 1;"],
@@ -1855,6 +1862,35 @@ describe('test-aware-code', () => {
     expect(matchFindings(scan(src('return 0;')), approved).fresh).toHaveLength(1);
   });
 
+  it.each([
+    ['a switch', (x: string) => `export function f(a: number) {\n  switch (process.env.NODE_ENV) { case 'test': return a; }\n  ${x}\n}`],
+    ['a second variable', (x: string) => `const isTest = process.env.NODE_ENV === 'test';\nconst quick = !isTest;\nexport function f(a: number) {\n  if (!quick) return a;\n  ${x}\n}`],
+    ['a variable set later', (x: string) => `let isTest = false;\nisTest = process.env.NODE_ENV === 'test';\nexport function f(a: number) {\n  if (isTest) return a;\n  ${x}\n}`],
+    ['a result set under the condition', (x: string) => `export function f(a: number) {\n  let r;\n  if (process.env.NODE_ENV === 'test') r = a;\n  if (!r) { ${x} }\n  return r;\n}`],
+    ['a function that returns true or false', (x: string) => `function isTest() { if (process.env.NODE_ENV === 'test') return true; return false; }\nexport function f(a: number) {\n  if (isTest()) return a;\n  ${x}\n}`],
+    ['a function with a variable of its own', (x: string) => `function isTest() { const e = process.env.NODE_ENV; return e === 'test'; }\nexport function f(a: number) {\n  if (isTest()) return a;\n  ${x}\n}`],
+    ['a method', (x: string) => `class C { isTest() { return process.env.NODE_ENV === 'test'; }\n  f(a: number) {\n    if (this.isTest()) return a;\n    ${x}\n  }\n}`],
+  ])('an approval ends when what %s decides changes', (_what, src) => {
+    const approved = toBaseline(scan(src('return a;')));
+    expect(approved.length).toBeGreaterThan(0);
+    expect(matchFindings(scan(src('return 0;')), approved).fresh.length).toBeGreaterThan(0);
+  });
+  it.each([
+    ['a parameter of the same name', (x: string) => `const env = process.env.NODE_ENV ?? 'development';\nexport const h = { fetch(req: unknown, env: { DB: Map<string, string> }) {\n  return env.DB.get('${x}');\n} };`],
+    ['a shadowing local', (x: string) => `const dev = process.env.NODE_ENV === 'development';\nexport function g(a: number) {\n  const dev = a * ${x};\n  return dev;\n}`],
+    ['a key of the same name', (x: string) => `const test = process.env.NODE_ENV === 'test';\nexport const urls = {\n  test: 'a', prod: '${x}',\n};`],
+    ['code after a guard that only throws', (x: string) => `if (!process.env.NODE_ENV) throw new Error('unset');\nexport const n = ${x};`],
+  ])('an approval survives a change in %s', (_what, src) => {
+    expect(matchFindings(scan(src('2')), toBaseline(scan(src('1')))).fresh).toEqual([]);
+  });
+  it('reads a file that returns at its top level, and many findings quickly', () => {
+    expect(scan('return process.env.NODE_ENV;')).toHaveLength(1);
+    const many = Array.from({ length: 300 }, (_, i) => `export const f${i} = () => process.env.NODE_ENV === 'x${i}';`).join('\n');
+    const start = Date.now();
+    expect(scan(many)).toHaveLength(300);
+    expect(Date.now() - start).toBeLessThan(15_000);
+  });
+
   it('is not raised for evidence helpers', () => {
     expect(scanHelperFile('tests/lemmata/helpers/db.ts', 'export const db = () => `t_${process.env.VITEST_POOL_ID}`;')).toEqual([]);
   });
@@ -1869,7 +1905,13 @@ describe('lost-assertion', () => {
     ['a catch that only logs', 'try { expect(f()).toBe(1); } catch (e) { console.warn(e); }'],
     ['a catch that only returns', 'try { expect(f()).toBe(1); } catch { return; }'],
     ['an assertion that must throw, swallowed too', 'try { f(); expect.unreachable(); } catch {}'],
-    ['a catch that returns true', 'const ok = () => { try { expect(f()).toBe(1); } catch { return true; } return true; }; expect(ok()).toBe(true);'],
+    ['a return in finally', 'const go = () => { try { expect(f()).toBe(1); } finally { return; } }; go();'],
+    ['a catch that evaluates a constant', 'try { expect(f()).toBe(1); } catch { void 0; }'],
+    ['a counter nobody reads', 'let n = 0; try { expect(f()).toBe(1); } catch { n++; }'],
+    ['an error kept nowhere', 'try { expect(f()).toBe(1); } catch (e) { const _ = e; }'],
+    ['a handler of this file that does nothing', 'const ignore = () => {}; await p().then((v) => { expect(v).toBe(1); }).catch(ignore);'],
+    ['a return followed by an assertion about nothing', 'const go = () => { try { expect(f()).toBe(1); return; } catch {} expect(true).toBe(true); }; go();'],
+    ['expect without a matcher', 'expect(f());'],
     ['a flag nobody reads', 'let failed = false; try { expect(f()).toBe(1); } catch { failed = true; }'],
     ['a catch that asks nothing', 'try { expect(f()).toBe(1); } catch (e) { expect(e).toBeDefined(); }'],
     ['an async function whose rejection is forgotten', '(async () => { expect(await p()).toBe(1); })().catch(() => {});'],
@@ -1902,6 +1944,19 @@ describe('lost-assertion', () => {
     ['a retry loop that breaks', 'let n = 0; for (; n < 3; n++) { try { expect(f()).toBe(1); break; } catch {} } expect(n).toBeLessThan(3);'],
     ['a flag set after the assertion', 'let ok = false; try { expect(f()).toBe(1); ok = true; } catch {} expect(ok).toBe(true);'],
     ['a flag set on failure', 'let failed = false; try { expect(f()).toBe(1); } catch { failed = true; } expect(failed).toBe(false);'],
+    ['a chain turned into a boolean', 'const ok = await expect(p()).resolves.toBe(1).then(() => true, () => false); expect(ok).toBe(true);'],
+    ['the same with catch', 'const ok = await p().then((v) => { expect(v).toBe(1); return true; }).catch(() => false); expect(ok).toBe(true);'],
+    ['allSettled looked at in then', "await Promise.allSettled([expect(p()).resolves.toBe(1)]).then((rs) => { expect(rs[0]!.status).toBe('fulfilled'); });"],
+    ['a helper that says whether it fails', 'const fails = () => { try { expect(f()).toBe(1); return false; } catch { return true; } }; expect(fails()).toBe(true);'],
+    ['a helper that falls through to false', 'const ok = () => { try { expect(f()).toBe(1); return true; } catch {} return false; }; expect(ok()).toBe(true);'],
+    ['polling until it holds', 'await new Promise<void>((resolve, reject) => { const t = setInterval(() => { try { expect(f()).toBe(1); clearInterval(t); resolve(); } catch {} }, 5); setTimeout(reject, 500); });'],
+    ['a flag of an outer function', 'let ok = false; const attempt = () => { try { expect(f()).toBe(1); ok = true; } catch {} }; attempt(); expect(ok).toBe(true);'],
+    ['a list of what held', 'const passed: number[] = []; for (const x of [1, 2]) { try { expect(f(x)).toBe(1); passed.push(x); } catch {} } expect(passed).toEqual([1]);'],
+    ['a retry that ends in expect.fail', "for (let i = 0; i < 3; i++) { try { expect(f()).toBe(1); return; } catch {} } expect.fail('never');"],
+    ['a returned assertion', "for (let i = 0; i < 3; i++) { try { return expect(f()).toBe(1); } catch {} } throw new Error('never');"],
+    ['a loop until done', 'let done = false; while (!done) { try { expect(f()).toBe(1); done = true; } catch {} await sleep(5); }'],
+    ['a soft assertion, which vitest records anyway', 'try { expect.soft(f()).toBe(1); } catch {}'],
+    ['a catch by something unknown', 'void p().then((v) => { expect(v).toBe(1); }).catch(fail);'],
     ['allSettled whose results are checked', 'const all = await Promise.allSettled([expect(p()).resolves.toBe(1)]); expect(all[0]!.status).toBe("fulfilled");'],
     ['an awaited chain', 'await p().then((v) => { expect(v).toBe(1); });'],
     ['a catch that hands the rejection on', 'await p().then((v) => { expect(v).toBe(1); }).catch((e) => { report(e); throw e; });'],

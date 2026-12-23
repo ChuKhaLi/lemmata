@@ -473,7 +473,8 @@ export async function loadConfig(root: string): Promise<Config> {
     }
     // Unset: vitest picks a config by name from the root, so a higher-priority file added later must be locked too.
     const detected = config.verify.vitestConfig ? [] : ['vitest.config.*', 'vite.config.*', 'vitest.workspace.*', 'vitest.projects.*'];
-    for (const p of [...detected, config.verify.vitestConfig, config.verify.tsconfig]) {
+    // Whatever `protected` says: see DEFAULTS.
+    for (const p of [...detected, '.env.test', config.verify.vitestConfig, config.verify.tsconfig]) {
       if (p && !config.protected.includes(p)) config.protected.push(p);
     }
     for (const [name, raw] of Object.entries(rawSuites ?? {})) {
@@ -493,6 +494,7 @@ export async function loadConfig(root: string): Promise<Config> {
           if (!insideDir(p, pkgRoot)) throw new Error(`suites.${name}.${key} "${p}" must lie inside root "${pkgRoot}"`);
           return p;
         };
+        if (!config.protected.includes(`${pkgRoot}/.env.test`)) config.protected.push(`${pkgRoot}/.env.test`);
         config.suites[name] = {
           evidenceDir,
           runner: 'vitest',

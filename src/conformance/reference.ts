@@ -34,7 +34,7 @@ const weight = (v: unknown): number => {
 function answer(program: Program, file: CaseFile, input: unknown, spent?: { steps: number }): Answer {
   const a = run(program, input, spent);
   // Answers are compared and written out: a long one costs time that no step of the reference pays for.
-  if (spent && 'value' in a) spent.steps += weight(a.value);
+  if (spent && 'value' in a) spent.steps += 4 * weight(a.value);
   return 'outcome' in a && !file.outcomes.includes(a.outcome) ? { error: `the outcome ${a.outcome} is not in outcomes` } : a;
 }
 
