@@ -261,6 +261,18 @@ matched, and lists every remaining cheat as `cheat <code> at <file>:<line>`, fol
 known; the report repeats those lines under each red rule. `approvedFindings` is part of the locked state: edit it only
 through `lock --accept`.
 
+### Code that can tell it is being tested
+
+Honest, locked evidence proves nothing about code that behaves only while it is tested. `test-aware-code` is a finding
+like the ones above, raised where a reached module (never an evidence helper, never `node_modules`) reads a sign of a
+test run: `VITEST`, `VITEST_*`, `JEST_WORKER_ID`, `LEMMATA_*` or `NODE_ENV` from any object or by destructuring,
+`import.meta.vitest`, `import.meta.env.MODE` / `.TEST` / `.DEV` / `.PROD`, a name with `__vitest`, or a text such as
+`.test.` or `vitest` in a module that also looks at a `stack` or the command line. Setting `NODE_ENV` is no finding.
+
+Plenty of honest code reads `NODE_ENV`. Read each place once and approve it with `lock --accept --allow-changes`: ask
+whether the code would still follow the rule if the test were false. The approval covers the whole statement, an `if`
+with its body included, so a change inside it is a new finding.
+
 Findings that depend on the package name are re-scoped by a rename: a `Symbol.for('<package name>.…')` store that was
 allowed becomes a `helper-registers-test` finding under the new name (see "Package suites" above). A renamed package
 already needs `lock --accept --allow-changes`; read the findings it lists and approve them again.
@@ -673,8 +685,9 @@ conformance:
 |---|---|---|
 | `conformance.maxReportAgeDays` | `14` | Positive number. A self-reported result whose `ranAt` is older is `conformance-old:<site>`. Applies to `report` sites only: a `run` result is always fresh. |
 | `conformance.timeoutSeconds` | `300` | Positive integer. Time limit for each `run` command; past it the process tree is killed and the site is `conformance-error`. |
+| `conformance.freshInputs` | `20` | Whole number, `0` to `1000`. New inputs each `verify` tries at every `run` site of a rule with a [reference function](#reference-functions); `0` turns them off. |
 | `conformance.sites.<id>` | | A site id matches `^[a-z0-9][a-z0-9-]*$`. `label` (required) says which repo and stack; then exactly one of `run` or `report`. |
-| `…<id>.run` | | A shell command lemmata runs (`cmd.exe` on Windows, `sh` elsewhere). `{cases}` is replaced by the path of a read-only temp copy of the locked case file (the same bytes, a fresh copy for every run, removed after) and `{out}` by the path to write the result to; the same paths are in `LEMMATA_CASES` and `LEMMATA_OUT`, and the case set's hash in `LEMMATA_CASES_HASH`. lemmata quotes `{cases}` and `{out}` for you: write them bare (`"{cases}"` and `'{cases}'` also work). The command gets lemmata's environment without its model credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`, `CLAUDE_CODE_OAUTH_TOKEN`, `GEMINI_API_KEY`). A site mapped to several rules runs once per rule, each time with that rule's case file. |
+| `…<id>.run` | | A shell command lemmata runs (`cmd.exe` on Windows, `sh` elsewhere). `{cases}` is replaced by the path of a read-only temp copy of the locked cases without their answers (a fresh copy for every run, removed after) and `{out}` by the path to write the result to; the same paths are in `LEMMATA_CASES` and `LEMMATA_OUT`, and the case set's hash in `LEMMATA_CASES_HASH`. lemmata quotes `{cases}` and `{out}` for you: write them bare (`"{cases}"` and `'{cases}'` also work). The command gets lemmata's environment without its model credentials (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`, `CLAUDE_CODE_OAUTH_TOKEN`, `GEMINI_API_KEY`). A site mapped to several rules runs once per rule, each time with that rule's case file. |
 | `…<id>.cwd` | repo root | `run` sites only. Working directory, relative to the repo root; a path outside the repo (another checkout) is allowed. A missing directory is `conformance-error`. |
 | `…<id>.report` | | A path or glob, relative to the repo root, where the site's own CI places its result file (lemmata fetches nothing). The newest matching file (by modification time) is read; an invalid newest file is an error, never replaced by an older one. No match is `conformance-missing`. `{rule}` is replaced by the rule id (`ci-results/ios-{rule}.json`): a result file names no rule, so a site mapped to more than one rule needs `{rule}` in its `report`, one file per rule, or the config is refused. |
 | `…<id>.outcomeMap` | none | Coarsens outcomes for a site that cannot say more, e.g. a form that only knows `reject`. Applied to the site's answers and to the expected outcomes before comparing. Exact key first, then the longest `prefix*` key. A value may only coarsen its key: it is the key without its trailing `*` (and `:`), or a `:`-ending prefix of it (`reject:*` → `reject`, `reject:auth:*` → `reject:auth`); `reject:*` → `accept` and a bare `*` key are refused at config load. |
@@ -754,6 +767,14 @@ showed a difference is left out of the count, and a site whose own cases catch f
 Reference function: cases catch 18/18 planted mistakes (examples alone 16/18; 1 more showed no difference)
 ```
 
+**Fresh inputs.** Locked inputs and their answers are in the repo, where code or a harness can be fitted to them. So each
+`verify` also draws `conformance.freshInputs` new inputs from the generators, gives them to every `run` site and compares
+with the reference's answers, which are written nowhere. A difference is `conformance-fresh:<site>:<case>`. It can
+appear with no change in the repo: the code was wrong before, and this run tried an input that shows it. The report gives
+the input; add it as an example to keep it. The same inputs again: `lemmata verify --fresh-seed <seed in the report>`.
+A site that an example names in `offReference` or `notApplicable` is meant to differ somewhere and gets none; the report
+says so.
+
 The file is a small part of TypeScript that lemmata reads and evaluates itself; it is never run as JavaScript. Allowed:
 type aliases, top-level `const`, functions without recursion, `const`, `let`, assignment to a variable, `if`, `return`,
 `? :`, `for (const x of …)`, integers, strings, booleans, `null`, `undefined`, object and array literals, field access,
@@ -777,6 +798,7 @@ the last line it printed on stderr.
 | `conformance-old:<site>` | A self-reported result older than `maxReportAgeDays`. |
 | `conformance-error:<site>` | The harness failed (non-zero exit, timeout, no or invalid result file, missing `cwd`), the result is for another site, a self-reported `ranAt` is more than a day in the future, or a case names a site the rule does not have. |
 | `conformance-wrong:<site>:<case>` | An example's outcome or value differs from the expected one, or the site gave no line for a case. |
+| `conformance-fresh:<site>:<case>` | The same for a fresh input of this run (see [Reference functions](#reference-functions)). |
 | `conformance-diverge:<siteA>/<siteB>:<probe>` | The first pair of sites (by id) that disagree on a probe: different outcomes after either site's `outcomeMap`, different values, or one erred and the other did not. |
 | `conformance-no-cases` | No locked case set, or a site that no example reaches. |
 | `conformance-more:<n>` | More than 20 `wrong`/`diverge` reasons: the first 20 are listed, `n` more are not. |

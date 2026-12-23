@@ -59,11 +59,19 @@ or guard modes, and mutation scores that were cached or skipped.
 
 ## Known gaps
 
+lemmata's own tests hold a set of small repos that cheat on purpose (`test/bench/`). Each is caught, or is one of these:
+
 - Evidence runs in the same JavaScript realm as the code that records witnesses. The scan and the runtime lock make
   forging a record hard, not impossible: [Meta-mode trade-offs](config.md#meta-mode-trade-offs).
 - The import guard sees what Vite resolves, not what a dependency loads by itself: [Import guard](config.md#import-guard).
 - Mutation runs execute the repository's code unsandboxed: [Mutation score cache](config.md#mutation-score-cache).
-- Findings already in the code at the first lock are approved unless you read the list and act on it:
-  [Approved findings in reached modules](config.md#approved-findings-in-reached-modules).
+- Findings already in the code at the first lock are approved unless you read the list and act on it, code that behaves
+  only while it is tested included: [Approved findings in reached modules](config.md#approved-findings-in-reached-modules).
+- Code that learns about the test run in a way the scan cannot see, such as a variable name put together at run time.
+- At `L2`, evidence that asserts something true but beside the rule: a constant, too little (`toBeDefined`), its own copy
+  of the rule, a mock of the code it tests, or only easy inputs. At `L3` mutation testing catches most of these.
+- Code that is wrong only on inputs nothing tried.
+- A site's harness that looks the answers up in the locked files or runs the reference function itself. With a reference
+  function the first is caught by fresh inputs.
 - Without a reference function, probes only compare sites with each other, so a mistake every site shares passes them:
   [Reference functions](config.md#reference-functions).

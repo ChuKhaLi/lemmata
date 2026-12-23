@@ -1814,6 +1814,7 @@ describe('test-aware-code', () => {
     ['another variable', 'export const f = () => process.env.API_URL;'],
     ['a stack that is only passed on', 'export const f = (e: Error) => log(e.stack); declare const log: (s?: string) => void;'],
     ['a word in plain text', "export const f = () => 'runs vitest and *.test.ts files';"],
+    ['code that is about tests in a module with a stack', "export const f = (e: Error) => [e.stack, 'const own = cfg.test?.setupFiles;', 'vitest produced no report'];"],
     ['a field with the same name', 'export const f = (row: { MODE: string }) => row.MODE;'],
   ])('leaves %s alone', (_what, src) => expect(scan(src)).toEqual([]));
 

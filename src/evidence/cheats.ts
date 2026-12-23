@@ -1892,7 +1892,7 @@ function namesRunnerState(node: ts.Node): boolean {
 const RUNNER_ENV = /^(?:VITEST(?:_\w*)?|JEST_WORKER_ID|LEMMATA_\w*|NODE_ENV)$/;
 const VITE_ENV = new Set(['MODE', 'TEST', 'DEV', 'PROD', 'VITEST']);
 /** What a stack trace or a command line is searched for to recognise a test run. */
-const RUNNER_TRACE = /vitest|\\?\.(?:test|spec)\b/i;
+const RUNNER_TRACE = /^[^\s]*(?:vitest|\.(?:test|spec)(?:\\?\.|\/?$))[^\s]*$/i;
 
 const isImportMeta = (e: ts.Expression): boolean => ts.isMetaProperty(e) && e.keywordToken === ts.SyntaxKind.ImportKeyword;
 const isViteEnv = (e: ts.Expression): boolean => {

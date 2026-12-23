@@ -27,14 +27,15 @@ The locked case set of rule `R-x-001` is `.lemmata/conformance/R-x-001.cases.jso
 }
 ```
 
-The harness reads `examples` and `probeInputs` and runs each `input` through the real code. Ignore `probes` (the
-generator description lemmata expanded into `probeInputs` when locking) and `expect`, on examples and, for a rule with
-a [reference function](config.md#reference-functions), on probes too (the harness reports what the code did, lemmata
-compares). Never read `expect` to choose an answer: the site would pass whatever its code does. A case with `sites` applies only to those sites, and `notApplicable` excludes sites with a
+The harness reads `examples` and `probeInputs` and runs each `input` through the real code. The harness reports what
+the code did and lemmata compares, so a `run` site gets the file without the answers: no `expect`, `offReference` or
+`probes` (the generators lemmata expanded into `probeInputs`). `probeInputs` may also hold inputs drawn for this run
+only ([fresh inputs](config.md#reference-functions)). A `report` site reads the locked file, answers included: never use
+`expect` to choose an answer, or the site passes whatever its code does. A case with `sites` applies only to those sites, and `notApplicable` excludes sites with a
 reason; a harness may still answer every case, lines for cases that do not apply to its site are ignored.
 
 **Where the path comes from.** A `run` site's command gets it as `{cases}` and in the environment variable
-`LEMMATA_CASES`: a read-only temp copy of the locked file (the same bytes), fresh for every run and removed after, so a
+`LEMMATA_CASES`: a read-only temp copy, fresh for every run and removed after, so a
 harness that writes to it changes nothing else. A site that implements several rules runs once per rule, each time with
 that rule's case file. A `report` site's CI reads the file from a checkout of this repo.
 
@@ -80,7 +81,8 @@ writes one file per rule, named by `{rule}` in its `report` glob (`ci/ios-{rule}
 (the parsed file with every object's keys sorted, written with no whitespace, as JavaScript's `JSON.stringify` writes
 it), UTF-8 encoded.
 
-- **`run` sites:** lemmata passes it in `LEMMATA_CASES_HASH`; copy it into the result.
+- **`run` sites:** lemmata passes it in `LEMMATA_CASES_HASH`; copy it into the result. The hash of the file as handed out
+  is accepted too.
 - **`report` sites:** compute it in the harness from the case file it ran (both examples below do). Never hardcode it,
   nor copy it from a report: a result must name the case set it really ran, and a fixed hash would pass old results
   off as current.
