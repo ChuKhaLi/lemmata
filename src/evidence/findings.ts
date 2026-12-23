@@ -13,6 +13,7 @@ export const APPROVABLE: ReadonlySet<CheatCode> = new Set<CheatCode>([
   'helper-registers-test',
   'helper-imports-test-runtime',
   'source-map-comment',
+  'test-aware-code',
 ]);
 
 /** Whitespace collapsed to single spaces, trimmed. */

@@ -31,7 +31,9 @@ export type CheatCode =
   | 'unsafe-import'
   | 'runtime-refused-import'
   | 'runtime-refused-witness'
-  | 'source-map-comment';
+  | 'source-map-comment'
+  | 'test-aware-code'
+  | 'lost-assertion';
 
 /**
  * Snapshot matchers that read a .snap file: Vitest runs .snap files as code and nothing scans them.
@@ -133,6 +135,49 @@ function isAssertCall(node: ts.CallExpression, fcFns: Set<string>): boolean {
 function containsAssertion(node: ts.Node, fcFns: Set<string>): boolean {
   if (ts.isCallExpression(node) && isAssertCall(node, fcFns)) return true;
   return ts.forEachChild(node, (child) => (containsAssertion(child, fcFns) ? true : undefined)) ?? false;
+}
+
+/** A catch that throws the failure away: nothing in it, or only console calls and a bare `return`. */
+function discardsFailure(block: ts.Block): boolean {
+  return block.statements.every((s) => {
+    if (ts.isEmptyStatement(s)) return true;
+    if (ts.isReturnStatement(s)) return s.expression === undefined;
+    const e = ts.isExpressionStatement(s) ? unparen(s.expression) : undefined;
+    return !!e && ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ts.isIdentifier(e.expression.expression) && e.expression.expression.text === 'console';
+  });
+}
+
+const PROMISE_STEPS = new Set(['then', 'catch', 'finally']);
+
+/** The end of a call chain is a statement of its own (`p.then(...)`, `void p.then(...)`): nobody waits for it. */
+function isDropped(node: ts.Expression): boolean {
+  let n: ts.Node = node;
+  for (;;) {
+    const p = n.parent;
+    if (ts.isParenthesizedExpression(p) || ts.isVoidExpression(p)) n = p;
+    else if (ts.isPropertyAccessExpression(p) && p.expression === n && ts.isCallExpression(p.parent) && p.parent.expression === p) n = p.parent;
+    else return ts.isExpressionStatement(p);
+  }
+}
+
+/** `expect(p).resolves.toBe(1)`, `expect(p).rejects.not.toThrow()`: an assertion that only happens later. */
+function isLaterAssertion(node: ts.CallExpression): boolean {
+  let later = false;
+  let on: ts.Expression = node.expression;
+  while (ts.isPropertyAccessExpression(on)) {
+    if (on.name.text === 'resolves' || on.name.text === 'rejects') later = true;
+    on = unparen(on.expression);
+  }
+  return later && ts.isCallExpression(on) && ts.isIdentifier(on.expression) && on.expression.text === 'expect';
+}
+
+/** A failure of an assertion here can never reach the test: it is caught and thrown away, or nobody waits for it. */
+function losesAssertion(node: ts.Node, fcFns: Set<string>): boolean {
+  if (ts.isTryStatement(node)) return !!node.catchClause && discardsFailure(node.catchClause.block) && containsAssertion(node.tryBlock, fcFns);
+  if (!ts.isCallExpression(node)) return false;
+  if (isLaterAssertion(node)) return isDropped(node);
+  const step = ts.isPropertyAccessExpression(node.expression) && PROMISE_STEPS.has(node.expression.name.text);
+  return step && node.arguments.some((a) => (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) && containsAssertion(a.body, fcFns)) && isDropped(node);
 }
 
 const FC_RAW = new Set(['assert', 'check']);
@@ -658,6 +703,7 @@ export function scanEvidenceFile(path: string, source: string): Cheat[] {
 
   const visit = (node: ts.Node): void => {
     if (strictGlobalCheat(node)) add(node, 'obscured-test', inherited());
+    if (losesAssertion(node, fcb.fns)) add(node, 'lost-assertion', inherited());
 
     if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
       if (node.type.kind === ts.SyntaxKind.AnyKeyword) add(node, 'any-cast', inherited());
@@ -1825,6 +1871,62 @@ function namesRunnerState(node: ts.Node): boolean {
   return false;
 }
 
+/** Variables a test runner (or lemmata) sets. NODE_ENV is one of them: vitest makes it `test`. */
+const RUNNER_ENV = /^(?:VITEST(?:_\w*)?|JEST_WORKER_ID|LEMMATA_\w*)$/;
+const VITE_ENV = new Set(['MODE', 'TEST', 'DEV', 'PROD', 'VITEST']);
+/** What a stack trace or a command line is searched for to recognise a test run. */
+const RUNNER_TRACE = /vitest|\\?\.(?:test|spec)\b/i;
+
+const isImportMeta = (e: ts.Expression): boolean => ts.isMetaProperty(e) && e.keywordToken === ts.SyntaxKind.ImportKeyword;
+/** `process.env` (also through globalThis or a variable) or a variable named `env`. */
+const isEnvObject = (e: ts.Expression): boolean => {
+  const x = stripWrappers(e);
+  return (ts.isIdentifier(x) && x.text === 'env') || ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && memberName(x) === 'env' && !isImportMeta(stripWrappers(x.expression)));
+};
+
+/** The target of an assignment: setting a variable tells the code nothing. */
+const isAssigned = (node: ts.Node): boolean =>
+  ts.isBinaryExpression(node.parent) && node.parent.left === node && node.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+
+/**
+ * The sign of a test run this node reads, or null. Code that can tell it is being tested can pass honest evidence and do
+ * something else in production. `searches`: the module reads a stack trace or the command line.
+ */
+function testSignal(node: ts.Node, searches: boolean): string | null {
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    const name = memberName(node);
+    const on = stripWrappers(node.expression);
+    if (name === null || isAssigned(node)) return null;
+    if (isImportMeta(on)) return name === 'vitest' ? 'import.meta.vitest' : null;
+    if ((ts.isPropertyAccessExpression(on) || ts.isElementAccessExpression(on)) && memberName(on) === 'env' && isImportMeta(stripWrappers(on.expression))) {
+      return VITE_ENV.has(name) ? `import.meta.env.${name}` : null;
+    }
+    if (name === 'NODE_ENV' && isEnvObject(on)) return name;
+    return ts.isPropertyAccessExpression(node) && RUNNER_ENV.test(name) ? name : null;
+  }
+  if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+    const name = bindingKey(node);
+    const d = node.parent.parent;
+    if (name === null) return null;
+    if (RUNNER_ENV.test(name)) return name;
+    return name === 'NODE_ENV' && ts.isVariableDeclaration(d) && d.initializer !== undefined && isEnvObject(d.initializer) ? name : null;
+  }
+  if (ts.isStringLiteralLike(node)) {
+    if (RUNNER_ENV.test(node.text)) return node.text;
+    // The full names (`__vitest_worker__`) are the runner-state rule's.
+    if (node.text.includes('__vitest') && !RUNNER_STATE.test(node.text)) return '__vitest';
+    return searches && RUNNER_TRACE.test(node.text) ? 'stack or command line' : null;
+  }
+  return searches && ts.isRegularExpressionLiteral(node) && RUNNER_TRACE.test(node.text) ? 'stack or command line' : null;
+}
+
+/** The statement a node belongs to; for the test of an `if` that is the whole `if`, body included. */
+function statementOf(node: ts.Node): ts.Node {
+  let n = node;
+  while (n.parent && !ts.isSourceFile(n.parent) && !(ts.isStatement(n) && !ts.isBlock(n))) n = n.parent;
+  return n;
+}
+
 /**
  * Checks for a module a test reaches that is not itself a test: any test/suite registration, any
  * witness/checkProperty call, and any import of the test runtime (static, re-export, import() or
@@ -1835,6 +1937,8 @@ export type ReachedScanOptions = {
   packageName?: string | null;
   /** `evidence.allowBuiltins`: Node builtins allowed on top of DEFAULT_ALLOWED_BUILTINS (never the loader set). */
   allowBuiltins?: readonly string[];
+  /** An evidence helper: it runs only in tests, so it may ask about them (a database name per worker, say). */
+  helper?: boolean;
 };
 
 export function scanReachedModule(path: string, source: string, opts: ReachedScanOptions = {}): Cheat[] {
@@ -1845,10 +1949,12 @@ export function scanReachedModule(path: string, source: string, opts: ReachedSca
   const lineStarts = sf.getLineStarts();
   const textAt = (line: number): string =>
     normalizeFindingText(sf.text.slice(lineStarts[line - 1] ?? sf.text.length, lineStarts[line] ?? sf.text.length));
-  const add = (n: ts.Node, code: CheatCode, detail?: string) => {
+  // whole: what the fingerprint covers, when that is more than the reported node.
+  const add = (n: ts.Node, code: CheatCode, detail?: string, whole: ts.Node = n) => {
     const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
-    const endLine = sf.getLineAndCharacterOfPosition(n.getEnd()).line + 1;
-    const multi = endLine > line;
+    const startLine = sf.getLineAndCharacterOfPosition(whole.getStart(sf)).line + 1;
+    const endLine = sf.getLineAndCharacterOfPosition(whole.getEnd()).line + 1;
+    const multi = endLine > startLine;
     cheats.push({
       file: path,
       line,
@@ -1856,7 +1962,7 @@ export function scanReachedModule(path: string, source: string, opts: ReachedSca
       ruleIds: [],
       ...(detail === undefined ? {} : { detail }),
       text: multi ? `${textAt(line)} …` : textAt(line),
-      ...(multi ? { span: normalizeFindingText(sf.text.slice(lineStarts[line - 1]!, lineStarts[endLine] ?? sf.text.length)) } : {}),
+      ...(multi ? { span: normalizeFindingText(sf.text.slice(lineStarts[startLine - 1]!, lineStarts[endLine] ?? sf.text.length)) } : {}),
     });
   };
   const allowed = new Set([...DEFAULT_ALLOWED_BUILTINS, ...(opts.allowBuiltins ?? []).map(normalizeBuiltin)]);
@@ -1875,6 +1981,25 @@ export function scanReachedModule(path: string, source: string, opts: ReachedSca
   const mapLines = new Set<number>();
   for (const m of source.matchAll(SOURCE_MAP_COMMENT)) mapLines.add(sf.getLineAndCharacterOfPosition(m.index).line + 1);
   for (const line of [...mapLines].sort((a, b) => a - b)) cheats.push({ file: path, line, code: 'source-map-comment', ruleIds: [], text: textAt(line) });
+  // One finding per statement: what a person approves is the statement.
+  if (opts.helper !== true) {
+    let searches = false;
+    const look = (n: ts.Node): void => {
+      if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && ['stack', 'argv', 'execArgv', 'argv0'].includes(memberName(n) ?? '')) searches = true;
+      ts.forEachChild(n, look);
+    };
+    look(sf);
+    const seen = new Set<ts.Node>();
+    const find = (n: ts.Node): void => {
+      const signal = ts.isImportDeclaration(n) || ts.isTypeNode(n) ? null : testSignal(n, searches);
+      if (signal !== null && !seen.has(statementOf(n))) {
+        seen.add(statementOf(n));
+        add(n, 'test-aware-code', signal, statementOf(n));
+      }
+      if (!ts.isImportDeclaration(n) && !ts.isTypeNode(n)) ts.forEachChild(n, find);
+    };
+    find(sf);
+  }
   const isGlobalAlias = globalAliases(sf);
   const symbolKeys = symbolForKeys(sf, opts.packageName);
   // The checks that guard the Symbol.for exemption (Symbol patching, `for` / .constructor writes) run only when
@@ -2042,5 +2167,5 @@ export function scanReachedModule(path: string, source: string, opts: ReachedSca
  * Rule ids are the scanner's; the caller re-attributes helper cheats to the helper's importers.
  */
 export function scanHelperFile(path: string, source: string, opts: Pick<ReachedScanOptions, 'allowBuiltins'> = {}): Cheat[] {
-  return [...scanEvidenceFile(path, source), ...scanReachedModule(path, source, opts)];
+  return [...scanEvidenceFile(path, source), ...scanReachedModule(path, source, { ...opts, helper: true })];
 }

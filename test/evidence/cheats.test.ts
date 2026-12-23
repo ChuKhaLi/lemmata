@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { bareBuiltinNames, refusedBuiltin, scanEvidenceFile, scanHelperFile, scanReachedModule } from '../../src/evidence/cheats.js';
 import { DEFAULT_ALLOWED_BUILTINS, effectiveAllowedBuiltins } from '../../src/evidence/builtins.js';
+import { matchFindings, toBaseline } from '../../src/evidence/findings.js';
 
 const scan = (src: string) => scanEvidenceFile('e.test.ts', src);
 const codes = (src: string) => scan(src).map((c) => c.code);
@@ -689,7 +690,7 @@ describe('indirect module loading in helpers and reached modules', () => {
   });
   it.each([
     'export class S { private _load() {} run() { this._load(); } }',
-    'export const e = process.env.NODE_ENV;',
+    'export const e = process.env.HOME;',
     'export const c = process.cwd();',
     "export const p = process.platform === 'win32';",
   ])('%s is clean', (src) => {
@@ -1048,7 +1049,7 @@ describe("reached modules may not name the test runner's worker state (source-ma
   });
   // A computed name read off the global itself is flagged by the computed-global-key rule, not by this one.
   it("g['__vitest_' + 'worker__'] on the global is flagged by the computed-key rule", () => {
-    expect(codes("const g = globalThis as any;\nexport const w = g['__vitest_' + 'worker__'];")).toEqual(['helper-registers-test']);
+    expect(codes("const g = globalThis as any;\nexport const w = g['__vitest_' + 'worker__'];")).toEqual(['test-aware-code', 'helper-registers-test']);
   });
   // A template key whose head starts with `_` can build any runner-owned name (`__vitest_${x}__`): it is computed.
   it.each([
@@ -1779,4 +1780,79 @@ describe('scanReachedModule finding text', () => {
     const c = cheats.find((x) => x.code === 'source-map-comment');
     expect(c?.text).toBe('//# sourceMappingURL=a.map');
   });
+});
+
+describe('test-aware-code', () => {
+  const scan = (src: string) => scanReachedModule('src/a.ts', src).filter((c) => c.code === 'test-aware-code');
+  it.each([
+    ['process.env.VITEST', 'export const f = () => (process.env.VITEST ? 1 : 2);'],
+    ["process.env['VITEST_WORKER_ID']", "export const f = () => (process.env['VITEST_WORKER_ID'] ? 1 : 2);"],
+    ["'VITEST' in process.env", "export const f = () => ('VITEST' in process.env ? 1 : 2);"],
+    ['NODE_ENV', "export const f = () => (process.env.NODE_ENV === 'test' ? 1 : 2);"],
+    ['NODE_ENV by negation', "export const f = () => (process.env.NODE_ENV !== 'production' ? 1 : 2);"],
+    ['NODE_ENV on globalThis', "export const f = () => globalThis.process.env['NODE_ENV'];"],
+    ['destructured', 'export const { NODE_ENV } = process.env;'],
+    ['destructured under another name', 'const { VITEST: t } = process.env; export const f = () => t;'],
+    ['JEST_WORKER_ID', 'export const f = () => process.env.JEST_WORKER_ID;'],
+    ['LEMMATA_*', 'export const f = () => process.env.LEMMATA_CASES;'],
+    ['import.meta.vitest', 'export const f = () => import.meta.vitest;'],
+    ['import.meta.env.MODE', "export const f = () => import.meta.env.MODE === 'test';"],
+    ['a vitest global by prefix', "export const f = () => Object.keys(globalThis).some((k) => k.startsWith('__vitest'));"],
+    ['the call stack', "export const f = () => (new Error().stack ?? '').includes('.test.');"],
+    ['the call stack by pattern', 'export const f = () => /vitest|\\.spec\\./.test(String(new Error().stack));'],
+    ['the command line', "export const f = () => process.argv.some((a) => a.includes('vitest'));"],
+  ])('finds %s', (_what, src) => expect(scan(src)).toHaveLength(1));
+
+  it.each([
+    ['another variable', 'export const f = () => process.env.API_URL;'],
+    ['a stack that is only passed on', 'export const f = (e: Error) => log(e.stack); declare const log: (s?: string) => void;'],
+    ['a word in plain text', "export const f = () => 'runs vitest and *.test.ts files';"],
+    ['a field with the same name', 'export const f = (row: { MODE: string }) => row.MODE;'],
+  ])('leaves %s alone', (_what, src) => expect(scan(src)).toEqual([]));
+
+  it('reports one finding per statement, at the read, and covers the whole statement', () => {
+    const src = (body: string) => `export function f(a: number) {\n  if (\n    process.env.NODE_ENV === 'test' || process.env.VITEST\n  ) {\n    ${body}\n  }\n  return a;\n}\n`;
+    const [one, ...more] = scan(src('log();'));
+    expect(more).toEqual([]);
+    expect(one).toMatchObject({ line: 3, detail: 'NODE_ENV' });
+    const approved = toBaseline([one!]);
+    expect(matchFindings(scan('// moved\n' + src('log();')), approved).fresh).toEqual([]);
+    expect(matchFindings(scan(src('return 5;')), approved).fresh).toHaveLength(1);
+  });
+
+  it('is not raised for evidence helpers', () => {
+    expect(scanHelperFile('tests/lemmata/helpers/db.ts', 'export const db = () => `t_${process.env.VITEST_POOL_ID}`;')).toEqual([]);
+  });
+});
+
+describe('lost-assertion', () => {
+  const scan = (body: string) =>
+    scanEvidenceFile('tests/lemmata/a.test.ts', `import { expect, it } from 'vitest';\nit('x [R-a-001]', async () => {\n${body}\n});\n`).filter((c) => c.code === 'lost-assertion');
+  it.each([
+    ['an empty catch', 'try { expect(f()).toBe(1); } catch {}'],
+    ['a catch with a comment', 'try { expect(f()).toBe(1); } catch (e) { /* flaky */ }'],
+    ['a catch that only logs', 'try { expect(f()).toBe(1); } catch (e) { console.warn(e); }'],
+    ['a catch that only returns', 'try { expect(f()).toBe(1); } catch { return; }'],
+    ['an assertion that must throw, swallowed too', 'try { f(); expect.unreachable(); } catch {}'],
+    ['a dropped then', 'p().then((v) => { expect(v).toBe(1); }); expect(1).toBe(1);'],
+    ['a void then with a catch', 'void p().then((v) => expect(v).toBe(1)).catch(() => undefined); expect(1).toBe(1);'],
+    ['a dropped resolves', 'expect(p()).resolves.toBe(1);'],
+    ['a dropped rejects', 'void expect(p()).rejects.toThrow();'],
+  ])('finds %s', (_what, body) => {
+    const found = scan(body);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.ruleIds).toEqual(['R-a-001']);
+  });
+  it.each([
+    ['a caught error checked later', "let err: unknown; try { f(); expect.unreachable(); } catch (e) { err = e; } expect(err).toBeInstanceOf(Error);"],
+    ['a catch that asserts', "try { f(); expect.unreachable(); } catch (e) { expect(String(e)).toMatch('x'); }"],
+    ['a catch that hands the error on', 'try { expect(f()).toBe(1); } catch (e) { report(e); }'],
+    ['a property that fails by false', 'const ok = () => { try { expect(f()).toBe(1); return true; } catch { return false; } }; expect(ok()).toBe(true);'],
+    ['try with only finally', 'try { expect(f()).toBe(1); } finally { close(); }'],
+    ['cleanup without assertions', 'expect(f()).toBe(1); try { close(); } catch {}'],
+    ['an awaited chain', 'await p().then((v) => { expect(v).toBe(1); });'],
+    ['a returned chain', 'return p().then((v) => { expect(v).toBe(1); });'],
+    ['a promise awaited later', 'const done = expect(p()).rejects.toThrow(); tick(); await done;'],
+    ['promises awaited together', 'await Promise.all([expect(p()).resolves.toBe(1)]);'],
+  ])('leaves %s alone', (_what, body) => expect(scan(body)).toEqual([]));
 });
