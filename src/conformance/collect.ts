@@ -21,10 +21,10 @@ const MAX_DETAIL = 200;
 const MAX_OUTPUT = 64 * 1024;
 
 /**
- * What a site is collected for. cases: the locked case set as read (its bytes, handed to a `run` harness) and its hash
- * (handed as LEMMATA_CASES_HASH); absent when the rule has none locked.
+ * What a site is collected for. cases: the file a `run` harness gets (see `handedCases`), the locked case set's hash
+ * (handed as LEMMATA_CASES_HASH) and the hash of the file itself; absent when the rule has no locked cases.
  */
-export type SiteInput = { ruleId: string; cases?: { bytes: Buffer; hash: string } };
+export type SiteInput = { ruleId: string; cases?: { bytes: Buffer; hash: string; handedHash?: string } };
 
 /** Never throws for a site's own problems (bad command, timeout, unreadable file): those become `error` results. */
 export async function collectSite(root: string, siteId: string, site: Site, input: SiteInput, timeoutMs: number): Promise<SiteResult> {
@@ -92,13 +92,13 @@ async function runSite(
   run: string,
   cwdRel: string | undefined,
   ruleId: string,
-  cases: { bytes: Buffer; hash: string },
+  cases: NonNullable<SiteInput['cases']>,
   timeoutMs: number,
 ): Promise<SiteResult> {
   const cwd = path.resolve(root, cwdRel ?? '.');
   if (!isDir(cwd)) return { site: siteId, problem: 'error', detail: `cwd not found: ${cwd}` };
   const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-site-'));
-  // A harness gets its own read-only copy of the case set as locked: one writing to the file it was handed (a bug)
+  // A harness gets its own read-only copy of the cases: one writing to the file it was handed (a bug)
   // must not change the oracle of the sites after it, nor the locked file.
   const casesFile = path.join(dir, `${ruleId}.cases.json`);
   try {
@@ -124,6 +124,8 @@ async function runSite(
       return { site: siteId, problem: 'error', detail: 'the harness exited 0 but wrote no result file' };
     }
     const result = parseResultFile(text, `from site ${siteId}`);
+    // A harness that hashed the file it was given ran the locked cases just as well as one that copied their hash.
+    if (result.casesHash === cases.handedHash) result.casesHash = cases.hash;
     return { site: siteId, via: 'ran', file: out, result, mtimeMs };
   } finally {
     removeDir(dir, casesFile);

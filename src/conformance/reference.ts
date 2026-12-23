@@ -97,9 +97,50 @@ const MAX_DRAWN_TEXT = 5_000_000;
  */
 export function chooseProbes(program: Program | null, file: CaseFile): { file: CaseFile } | { problems: string[] } {
   if (file.probes === undefined) return withProbeOutcomes(program, file);
-  const { count } = file.probes;
   if (program === null) return { file: { ...file, probeInputs: expandProbes(file.probes) } };
+  const { chosen, repeats, problems } = draw(program, file, file.probes, { edges: true, known: [] });
+  if (problems.length > 0) return { problems };
+  // Generators with few possible inputs: the number of probes stays what the case set says.
+  chosen.push(...repeats.slice(0, file.probes.count - chosen.length));
+  return withProbeOutcomes(program, { ...file, probeInputs: chosen.map((input, i) => ({ id: `p${i + 1}`, input })) });
+}
+
+export type FreshInput = { id: string; input: unknown; expect: Expected };
+
+/**
+ * Inputs for one run of `verify`, with the reference's answers: none is a locked one, and they are written nowhere, so
+ * code that is right only on the locked inputs, or a harness that knows their answers, shows. dropped: why the reference
+ * has no answer for some input drawn; that is its fault and no site's.
+ */
+export function freshInputs(program: Program, file: CaseFile, seed: number, count: number): { inputs: FreshInput[]; dropped: string[] } {
+  if (file.probes === undefined || count === 0) return { inputs: [], dropped: [] };
+  const known = [...file.examples, ...(file.probeInputs ?? [])];
+  const { chosen, problems } = draw(program, file, { ...file.probes, seed, count }, { edges: false, known: known.map((c) => c.input) });
+  const ids = new Set(known.map((c) => c.id));
+  let prefix = 'fresh-';
+  while ([...ids].some((id) => id.startsWith(prefix))) prefix = `x${prefix}`;
+  const inputs = chosen.flatMap((input, i): FreshInput[] => {
+    const a = answer(program, file, input);
+    return 'error' in a ? [] : [{ id: `${prefix}${i + 1}`, input, expect: a.outcome === 'value' ? { value: a.value } : a.outcome }];
+  });
+  return { inputs, dropped: problems };
+}
+
+/** Sites some example says are meant to differ from the rule somewhere: random inputs would blame them by chance. */
+export function meantToDiffer(file: CaseFile): Set<string> {
+  return new Set(file.examples.flatMap((e) => [...(e.offReference === undefined ? [] : (e.sites ?? [])), ...Object.keys(e.notApplicable ?? {})]));
+}
+
+/** Up to `count` different inputs: the edge inputs first (unless left out), then those whose outcome has the fewest. */
+function draw(
+  program: Program,
+  file: CaseFile,
+  probes: { seed: number; count: number; generators: Record<string, Gen> },
+  opts: { edges: boolean; known: unknown[] },
+): { chosen: unknown[]; repeats: unknown[]; problems: string[] } {
+  const { count } = probes;
   const spent = { steps: 0 };
+  const known = new Set(opts.known.map(canonicalJson));
   const seen = new Set<string>();
   /** taken: how many chosen probes reach the outcome; rest: inputs that also would, in the order drawn. */
   const byOutcome = new Map<string, { taken: number; rest: unknown[]; next: number }>();
@@ -108,11 +149,12 @@ export function chooseProbes(program: Program | null, file: CaseFile): { file: C
   const problems: string[] = [];
   let drawn = 0;
   let text = 0;
-  for (const { input, edge } of probeStream(file.probes)) {
+  for (const { input, edge } of probeStream(probes)) {
     if (drawn >= count && (drawn >= MAX_DRAWN || spent.steps > MAX_DRAW_STEPS || text > MAX_DRAWN_TEXT)) break;
     drawn++;
     const key = canonicalJson(input);
     text += key.length;
+    if (known.has(key) || (edge && !opts.edges)) continue;
     if (seen.has(key)) {
       repeats.push(input);
       continue;
@@ -130,7 +172,6 @@ export function chooseProbes(program: Program | null, file: CaseFile): { file: C
       group.taken++;
     } else group.rest.push(input);
   }
-  if (problems.length > 0) return { problems };
   while (chosen.length < count) {
     const open = [...byOutcome.values()].filter((g) => g.next < g.rest.length);
     if (open.length === 0) break;
@@ -138,9 +179,7 @@ export function chooseProbes(program: Program | null, file: CaseFile): { file: C
     chosen.push(fewest.rest[fewest.next++]);
     fewest.taken++;
   }
-  // Generators with few possible inputs: the number of probes stays what the case set says.
-  chosen.push(...repeats.slice(0, count - chosen.length));
-  return withProbeOutcomes(program, { ...file, probeInputs: chosen.map((input, i) => ({ id: `p${i + 1}`, input })) });
+  return { chosen, repeats, problems };
 }
 
 /** `probes by outcome: value 21, reject:late 22; none reaches reject:odd`; null when no probe has an outcome. */

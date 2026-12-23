@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { readTestTarget, runnerConfigSearches, watchedFiles } from './adapters/angularWorkspace.js';
 import { CONFIG_FILES } from './adapters/vitestConfigFiles.js';
 import { DEFAULT_PERMISSIONS, type EvidencePermissions } from './adapters/permissions.js';
-import { SITE_ID_PATTERN } from './conformance/schema.js';
+import { MAX_PROBES, SITE_ID_PATTERN } from './conformance/schema.js';
 import { CRITICALITIES, RULE_ID_PATTERN, type Criticality } from './rules/schema.js';
 
 export type Price = { input: number; output: number; cacheWrite?: number; cacheRead?: number };
@@ -46,7 +46,8 @@ export type SuiteConfig = AngularSuiteConfig | VitestSuiteConfig;
 export type Site = { label: string; run?: string; cwd?: string; report?: string; outcomeMap?: Record<string, string> };
 
 /** sites: by site id. rules: rule id -> ids of the sites that implement it. */
-export type ConformanceConfig = { maxReportAgeDays: number; timeoutSeconds: number; sites: Record<string, Site>; rules: Record<string, string[]> };
+/** freshInputs: how many new inputs each `verify` tries at `run` sites of a rule with a reference function. */
+export type ConformanceConfig = { maxReportAgeDays: number; timeoutSeconds: number; freshInputs: number; sites: Record<string, Site>; rules: Record<string, string[]> };
 
 export type Config = {
   evidenceDir: string;
@@ -80,7 +81,7 @@ export type Config = {
   conformance?: ConformanceConfig;
 };
 
-const CONFORMANCE_DEFAULTS = { maxReportAgeDays: 14, timeoutSeconds: 300 };
+const CONFORMANCE_DEFAULTS = { maxReportAgeDays: 14, timeoutSeconds: 300, freshInputs: 20 };
 
 /**
  * An outcomeMap may only coarsen: `reject:*` -> `reject`, never `reject:*` -> `accept`, which would turn a site's wrong
@@ -321,6 +322,7 @@ const ConfigSchema = z
       .object({
         maxReportAgeDays: z.number().positive().optional(),
         timeoutSeconds: z.number().int().positive().optional(),
+        freshInputs: z.number().int().min(0).max(MAX_PROBES).optional(),
         sites: z
           .record(
             z.string().regex(SITE_ID_PATTERN, 'site id must match ^[a-z0-9][a-z0-9-]*$'),

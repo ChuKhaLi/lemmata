@@ -1,4 +1,4 @@
-import type { CaseFailure, ConformanceStatus, SiteState } from '../conformance/grade.js';
+import type { CaseFailure, ConformanceStatus, FreshStatus, SiteState } from '../conformance/grade.js';
 import { strengthLine } from '../conformance/reference.js';
 import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
@@ -107,6 +107,14 @@ const gotText = (line: unknown): string => {
   return l.outcome === 'value' ? ('value' in l ? `value ${json(l.value)}` : 'value (none)') : String(l.outcome);
 };
 
+/** `Fresh inputs: 20 at api (seed 7); none at web, which is meant to differ from the rule` */
+function freshLine(f: FreshStatus): string {
+  const some = f.sites.length > 0 ? [`${f.count} at ${f.sites.join(', ')} (seed ${f.seed})`] : [];
+  const none = f.differ.length > 0 ? [`none at ${f.differ.join(', ')}, which some example says is meant to differ from the rule`] : [];
+  const dropped = f.dropped.length > 0 ? [`${f.dropped.length} left out, e.g. ${f.dropped[0]}`] : [];
+  return `Fresh inputs: ${[...some, ...none, ...dropped].join('; ')}`;
+}
+
 function conformanceLines(c: ConformanceStatus): string[] {
   const lines = ['', 'Conformance:', '', ...c.sites.map(siteLine)];
   if (c.reference) {
@@ -116,10 +124,11 @@ function conformanceLines(c: ConformanceStatus): string[] {
     if (missed.length > 0) lines.push('', 'No case catches:', '', ...missed.slice(0, MAX_UNCAUGHT).map((m) => `- ${esc(`line ${m.line}: ${m.from} → ${m.to}; an input that shows it: ${json(m.input)}`)}`));
     if (missed.length > MAX_UNCAUGHT) lines.push(`… and ${missed.length - MAX_UNCAUGHT} more`);
   }
+  if (c.fresh) lines.push('', esc(freshLine(c.fresh)));
   if (c.failures.length > 0) lines.push('');
   for (const f of c.failures.slice(0, MAX_CONFORMANCE_FAILURES)) {
     const got = Object.entries(f.bySite).map(([site, line]) => `${site}: ${gotText(line)}`);
-    lines.push(`- ${esc(`${f.caseId} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}`)}`);
+    lines.push(`- ${esc(`${f.caseId} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}${f.fresh ? ' (new input; add it as an example to keep it)' : ''}`)}`);
   }
   if (c.failures.length > MAX_CONFORMANCE_FAILURES) lines.push(`… and ${c.failures.length - MAX_CONFORMANCE_FAILURES} more failing cases`);
   return lines;
@@ -266,7 +275,9 @@ export function renderSummary(
     const failing = withSites.filter((s) => s.reasons.some((r) => r.startsWith('conformance-'))).length;
     const reported = withSites.flatMap((s) => s.conformance!.sites).filter((x) => x.state === 'ok' && x.via === 'reported').length;
     const reportedNote = reported > 0 ? `, ${reported} passing site${reported === 1 ? '' : 's'} self-reported` : '';
+    const seed = withSites.find((s) => s.reasons.some((r) => r.startsWith('conformance-fresh:')))?.conformance?.fresh?.seed;
     lines.push(`conformance: ${withSites.length} rule${withSites.length === 1 ? '' : 's'}, ${failing} failing${reportedNote}`);
+    if (seed !== undefined) lines.push(`fresh conformance inputs found a difference; the same inputs again: lemmata verify --fresh-seed ${seed}`);
   }
   const blocking = opts.blocking ?? [];
   lines.push(...blocking);

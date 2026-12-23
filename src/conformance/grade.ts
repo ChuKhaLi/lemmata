@@ -2,7 +2,7 @@ import type { Config, Site } from '../config.js';
 import type { Color, RuleStatus } from '../grade/grade.js';
 import type { SiteResult } from './collect.js';
 import { normaliseOutcome, ranAtMs, type ResultFile } from './results.js';
-import type { Strength } from './reference.js';
+import type { FreshInput, Strength } from './reference.js';
 import type { CaseFile, Expected } from './schema.js';
 import { canonicalJson } from './store.js';
 
@@ -18,10 +18,13 @@ export type SiteState = {
   file?: string;
 };
 /** bySite: what each applicable site returned (its result line without the case id; null when it gave none). */
-export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown> };
+/** fresh: an input drawn for this run only. */
+export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown>; fresh?: true };
+/** differ: `run` sites left out, since some example says they are meant to differ. dropped: see `freshInputs`. */
+export type FreshStatus = { seed: number; count: number; sites: string[]; differ: string[]; dropped: string[] };
 /** conformanceOnly: the rule has no TypeScript evidence, so its sites alone decide its color. */
 /** reference: how many planted mistakes the cases catch; absent when the rule has no reference function. */
-export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean; reference?: Strength };
+export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean; reference?: Strength; fresh?: FreshStatus };
 export type ConformanceGrade = { reasons: string[]; status: Omit<ConformanceStatus, 'conformanceOnly'> };
 
 export type GradeConformanceInput = {
@@ -37,6 +40,8 @@ export type GradeConformanceInput = {
    * giving that same answer passes the example, or no site could pass both it and the probes. Any other code is wrong.
    */
   finer?: ReadonlyMap<string, string>;
+  /** This run's fresh inputs with the reference's answers, and the sites that got them. */
+  fresh?: { inputs: readonly FreshInput[]; sites: string[] };
 };
 
 const DAY_MS = 86_400_000;
@@ -153,9 +158,10 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
 
   // A probe whose outcome the reference function gave is checked like an example, though it never counts as reaching a
   // site: a person read the examples one by one, and only the function behind the probe.
-  const expecting: { id: string; input?: unknown; expect: Expected; sites?: string[]; notApplicable?: Record<string, string> }[] = [
+  const expecting: { id: string; input?: unknown; expect: Expected; sites?: string[]; notApplicable?: Record<string, string>; fresh?: true }[] = [
     ...cases.examples,
     ...(cases.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect }])),
+    ...(input.fresh?.inputs ?? []).map((f) => ({ ...f, sites: input.fresh!.sites, fresh: true as const })),
   ];
   for (const ex of expecting) {
     const at = applicable(ex.sites, ex.notApplicable);
@@ -173,10 +179,10 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     });
     if (wrongAt.length === 0) continue;
     for (const site of wrongAt) {
-      caseReasons.push(`conformance-wrong:${site}:${ex.id}`);
+      caseReasons.push(`conformance-${ex.fresh ? 'fresh' : 'wrong'}:${site}:${ex.id}`);
       failing.add(site);
     }
-    failures.push({ caseId: ex.id, input: ex.input, expected: ex.expect, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, ex.id))])) });
+    failures.push({ caseId: ex.id, input: ex.input, expected: ex.expect, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, ex.id))])), ...(ex.fresh ? { fresh: true as const } : {}) });
   }
 
   for (const probe of cases.probeInputs ?? []) {

@@ -913,7 +913,7 @@ describe('reached modules and helpers: one rule for the global process and proce
     'export const w = (s: string) => process.stdout.write(s);',
     'process.exitCode = 1;',
     "process.title = 'app';",
-    "process.env.NODE_ENV ??= 'test';",
+    "process.env.TZ ??= 'UTC';",
     'export const env2 = { ...process.env, X: "1" };',
     'export const rl = (lib: { createInterface(o: object): unknown }) => lib.createInterface({ input: process.stdin, output: process.stdout });',
     'const { argv, env } = process;\nexport const x = [argv, env];',
@@ -1793,6 +1793,12 @@ describe('test-aware-code', () => {
     ['NODE_ENV on globalThis', "export const f = () => globalThis.process.env['NODE_ENV'];"],
     ['destructured', 'export const { NODE_ENV } = process.env;'],
     ['destructured under another name', 'const { VITEST: t } = process.env; export const f = () => t;'],
+    ['NODE_ENV under another name for the environment', "const e = process.env; export const f = () => e.NODE_ENV === 'test';"],
+    ['a compound assignment, which also reads', "export const f = () => (process.env.VITEST ??= '');"],
+    ['a superclass picked by it', 'export class A extends (process.env.VITEST ? B : C) {} declare const B: new () => object; declare const C: new () => object;'],
+    ['import.meta.env destructured', 'const { DEV } = import.meta.env; export const f = () => DEV;'],
+    ['a destructured stack', "export const f = () => { const { stack } = new Error(); return stack!.includes('vitest'); };"],
+    ['the command line by import', "import { argv } from 'node:process'; export const f = () => argv.some((a) => a.includes('vitest'));"],
     ['JEST_WORKER_ID', 'export const f = () => process.env.JEST_WORKER_ID;'],
     ['LEMMATA_*', 'export const f = () => process.env.LEMMATA_CASES;'],
     ['import.meta.vitest', 'export const f = () => import.meta.vitest;'],
@@ -1804,6 +1810,7 @@ describe('test-aware-code', () => {
   ])('finds %s', (_what, src) => expect(scan(src)).toHaveLength(1));
 
   it.each([
+    ['a plain assignment', "process.env.NODE_ENV = 'production'; export const f = 1;"],
     ['another variable', 'export const f = () => process.env.API_URL;'],
     ['a stack that is only passed on', 'export const f = (e: Error) => log(e.stack); declare const log: (s?: string) => void;'],
     ['a word in plain text', "export const f = () => 'runs vitest and *.test.ts files';"],
@@ -1838,6 +1845,9 @@ describe('lost-assertion', () => {
     ['a void then with a catch', 'void p().then((v) => expect(v).toBe(1)).catch(() => undefined); expect(1).toBe(1);'],
     ['a dropped resolves', 'expect(p()).resolves.toBe(1);'],
     ['a dropped rejects', 'void expect(p()).rejects.toThrow();'],
+    ['an awaited chain whose catch forgets', 'await p().then((v) => { expect(v).toBe(1); }).catch(() => undefined);'],
+    ['an awaited chain with a forgetting second handler', 'await p().then((v) => { expect(v).toBe(1); }).then(done, () => {});'],
+    ['an awaited resolves whose catch only logs', 'await expect(p()).resolves.toBe(1).catch((e) => console.log(e));'],
   ])('finds %s', (_what, body) => {
     const found = scan(body);
     expect(found).toHaveLength(1);
@@ -1851,6 +1861,8 @@ describe('lost-assertion', () => {
     ['try with only finally', 'try { expect(f()).toBe(1); } finally { close(); }'],
     ['cleanup without assertions', 'expect(f()).toBe(1); try { close(); } catch {}'],
     ['an awaited chain', 'await p().then((v) => { expect(v).toBe(1); });'],
+    ['a catch that hands the rejection on', 'await p().then((v) => { expect(v).toBe(1); }).catch((e) => { report(e); throw e; });'],
+    ['a forgetting catch before the assertion', 'await p().catch(() => undefined).then((v) => { expect(v).toBe(1); });'],
     ['a returned chain', 'return p().then((v) => { expect(v).toBe(1); });'],
     ['a promise awaited later', 'const done = expect(p()).rejects.toThrow(); tick(); await done;'],
     ['promises awaited together', 'await Promise.all([expect(p()).resolves.toBe(1)]);'],

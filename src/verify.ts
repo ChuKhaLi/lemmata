@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, relative, resolve, isAbsolute, sep } from 'node:path';
 import { angularAdapter } from './adapters/angular.js';
@@ -27,13 +28,13 @@ import { byPlace, cheatLine, META_WITNESS_LINE, renderMarkdown, renderSummary, s
 import { reliesOn } from './report/relies.js';
 import { loadRuleSets } from './rules/store.js';
 import { activeRules, isSuperseded, ruleKey, supersedeState, type SupersedeState } from './rules/supersede.js';
-import { collectSite, type SiteResult } from './conformance/collect.js';
+import { collectSite, type SiteInput, type SiteResult } from './conformance/collect.js';
 import { applyConformance, gradeConformance, type ConformanceGrade } from './conformance/grade.js';
 import { ranAtMs } from './conformance/results.js';
-import { exampleOutcomes, lockedReference, measureStrength } from './conformance/reference.js';
+import { exampleOutcomes, freshInputs, lockedReference, meantToDiffer, measureStrength } from './conformance/reference.js';
 import type { CaseFile } from './conformance/schema.js';
 import type { Program } from './reference/tree.js';
-import { casesHash, readCases } from './conformance/store.js';
+import { casesHash, handedCases, loadCases } from './conformance/store.js';
 
 export type CliResult = { exitCode: 0 | 1 | 2; summary: string };
 
@@ -73,11 +74,12 @@ export type VerifyRun = { result: CliResult; statuses: Map<string, { color: Colo
 /**
  * cache: read and write the per-rule mutation score cache (opt-in; never when CI is set).
  * acceptTimeouts: serve a cached timeout from its first strike (only acts with the cache).
+ * freshSeed: draw the fresh conformance inputs of an earlier run again (default: new ones each run).
  */
 export async function verify(
   root: string,
   adapter: LanguageAdapter = vitestAdapter,
-  opts: { cache?: boolean; mutation?: boolean; acceptTimeouts?: boolean } = {},
+  opts: { cache?: boolean; mutation?: boolean; acceptTimeouts?: boolean; freshSeed?: number } = {},
 ): Promise<CliResult> {
   // The build the tests need runs once here, never inside verifyRun (invert calls that many times per tree).
   // A config that does not load is verifyRun's to report.
@@ -95,6 +97,7 @@ export async function verify(
     ...(opts.mutation === false ? { mutation: false } : {}),
     ...(opts.acceptTimeouts === true ? { acceptTimeouts: true } : {}),
     conformance: true,
+    ...(opts.freshSeed === undefined ? {} : { freshSeed: opts.freshSeed }),
     onProgress: (line) => void process.stderr.write(line + String.fromCharCode(10)),
   })).result;
 }
@@ -112,8 +115,9 @@ export async function verifyRun(
    * acceptTimeouts: serve a cached timeout from its first strike (default false; only `verify` sets it).
    * conformance: collect and grade the implementation sites of config.conformance (default false; only `verify` sets
    * it: invert's reverted trees change no site, and their harnesses may be heavy).
+   * freshSeed: the seed of the fresh conformance inputs (default: a new one).
    */
-  opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; acceptTimeouts?: boolean; prepareMs?: number; onProgress?: (line: string) => void; conformance?: boolean } = {},
+  opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; acceptTimeouts?: boolean; prepareMs?: number; onProgress?: (line: string) => void; conformance?: boolean; freshSeed?: number } = {},
 ): Promise<VerifyRun> {
   // The static scan's cheats (approved findings left out), kept for the summary when the test runner then fails.
   let scanned: Cheat[] = [];
@@ -294,7 +298,7 @@ export async function verifyRun(
     }
     if (scores) graded = gradeAll(scores);
     const conformanceStart = Date.now();
-    const conformance = await collectConformance(root, config, conformancePlan, opts.onProgress);
+    const conformance = await collectConformance(root, config, conformancePlan, opts.freshSeed ?? randomInt(2 ** 32), opts.onProgress);
     const conformanceMs = conformancePlan.length > 0 ? Date.now() - conformanceStart : null;
     if (conformance.size > 0) {
       graded = graded.map((g) => ({
@@ -417,11 +421,8 @@ async function lockedScopes(root: string, sets: { specId: string; rules: { id: s
   return scopes;
 }
 
-/**
- * bytes: the locked case file as read, the one copy every `run` site of the rule is handed.
- * reference: the rule's locked reference function, if it has one.
- */
-type ConformancePlan = { ruleId: string; siteIds: string[]; cases: CaseFile | null; bytes: Buffer | null; reference: Program | null };
+/** reference: the rule's locked reference function, if it has one. */
+type ConformancePlan = { ruleId: string; siteIds: string[]; cases: CaseFile | null; reference: Program | null };
 
 /**
  * The rules of config.conformance to grade, in id order, each with its locked cases. A rule id no rule set has throws
@@ -437,9 +438,9 @@ async function planConformance(root: string, config: Config, sets: RuleSet[], st
   const plan: ConformancePlan[] = [];
   for (const ruleId of Object.keys(rules).sort()) {
     if (!active.has(ruleId) || (only !== undefined && !only.includes(ruleId))) continue;
-    const locked = await readCases(root, ruleId, 'locked');
-    const reference = await lockedReference(root, ruleId, locked?.file ?? null);
-    plan.push({ ruleId, siteIds: rules[ruleId]!, cases: locked?.file ?? null, bytes: locked?.bytes ?? null, reference });
+    const cases = await loadCases(root, ruleId, 'locked');
+    const reference = await lockedReference(root, ruleId, cases);
+    plan.push({ ruleId, siteIds: rules[ruleId]!, cases, reference });
   }
   return plan;
 }
@@ -462,6 +463,7 @@ async function collectConformance(
   root: string,
   config: Config,
   plan: ConformancePlan[],
+  freshSeed: number,
   onProgress: ((line: string) => void) | undefined,
 ): Promise<Map<string, ConformanceGrade>> {
   const grades = new Map<string, ConformanceGrade>();
@@ -470,12 +472,23 @@ async function collectConformance(
   for (const p of plan) {
     const hash = p.cases === null ? null : casesHash(p.cases);
     const results: SiteResult[] = [];
+    const running = p.siteIds.filter((id) => conf.sites[id]!.run !== undefined);
+    const differ = new Set(p.cases === null ? [] : meantToDiffer(p.cases));
+    const freshSites = running.filter((id) => !differ.has(id));
+    const fresh =
+      p.reference !== null && p.cases!.probes !== undefined && conf.freshInputs > 0 && running.length > 0
+        ? freshInputs(p.reference, p.cases!, freshSeed, freshSites.length > 0 ? conf.freshInputs : 0)
+        : null;
     for (const id of p.siteIds) {
       const site = conf.sites[id]!;
       const start = Date.now();
       // With no locked cases a harness has nothing to run; a reported result is still read and listed.
-      const cases = p.bytes !== null && hash !== null ? { cases: { bytes: p.bytes, hash } } : {};
-      const r = await collectSite(root, id, site, { ruleId: p.ruleId, ...cases }, conf.timeoutSeconds * 1000);
+      let cases: SiteInput['cases'];
+      if (p.cases !== null && hash !== null) {
+        const handed = handedCases(p.cases, freshSites.includes(id) ? fresh?.inputs : []);
+        cases = { bytes: handed.bytes, hash, handedHash: handed.hash };
+      }
+      const r = await collectSite(root, id, site, { ruleId: p.ruleId, ...(cases ? { cases } : {}) }, conf.timeoutSeconds * 1000);
       onProgress?.(progressLine(p.ruleId, r, Date.now() - start, Date.now()));
       results.push(r);
     }
@@ -488,6 +501,7 @@ async function collectConformance(
       now: Date.now(),
       maxReportAgeDays: conf.maxReportAgeDays,
       ...(p.reference !== null ? { finer: exampleOutcomes(p.reference, p.cases!) } : {}),
+      ...(fresh ? { fresh: { inputs: fresh.inputs, sites: freshSites } } : {}),
     });
     // A `ran` result's file was a temp file, gone by now; a reported one is named so the reader can find it.
     const reported = new Map(results.flatMap((r) => ('via' in r && r.via === 'reported' ? [[r.site, r.file] as const] : [])));
@@ -500,6 +514,7 @@ async function collectConformance(
       return { ...s, file: outside ? file : posix(rel) };
     });
     if (p.reference !== null) grade.status.reference = measureStrength(p.reference, p.cases!, { sites: conf.sites, siteIds: p.siteIds });
+    if (fresh) grade.status.fresh = { seed: freshSeed, count: fresh.inputs.length, sites: freshSites, differ: running.filter((id) => differ.has(id)), dropped: fresh.dropped };
     grades.set(p.ruleId, grade);
   }
   return grades;

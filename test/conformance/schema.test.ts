@@ -42,6 +42,7 @@ describe('conformance config', () => {
     expect((await loadConfig(root)).conformance).toEqual({
       maxReportAgeDays: 14,
       timeoutSeconds: 300,
+      freshInputs: 20,
       sites: {
         web: { label: 'front end (ts)', run: 'node harness.js {cases} {out}', cwd: '../web', outcomeMap: { 'reject:*': 'reject' } },
         ios: { label: 'iOS app (swift)', report: 'ci/ios-*.json' },

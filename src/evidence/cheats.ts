@@ -171,13 +171,30 @@ function isLaterAssertion(node: ts.CallExpression): boolean {
   return later && ts.isCallExpression(on) && ts.isIdentifier(on.expression) && on.expression.text === 'expect';
 }
 
+/** `() => {}`, `() => undefined`, `(e) => console.log(e)`: a rejection handler after which nothing is wrong any more. */
+function discardsRejection(h: ts.Expression): boolean {
+  const f = unparen(h);
+  if (!ts.isArrowFunction(f) && !ts.isFunctionExpression(f)) return false;
+  if (ts.isBlock(f.body)) return discardsFailure(f.body);
+  const e = unparen(f.body);
+  if (ts.isVoidExpression(e) || (ts.isIdentifier(e) && e.text === 'undefined') || e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.TrueKeyword) return true;
+  return ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ts.isIdentifier(e.expression.expression) && e.expression.expression.text === 'console';
+}
+
+
+
 /** A failure of an assertion here can never reach the test: it is caught and thrown away, or nobody waits for it. */
 function losesAssertion(node: ts.Node, fcFns: Set<string>): boolean {
   if (ts.isTryStatement(node)) return !!node.catchClause && discardsFailure(node.catchClause.block) && containsAssertion(node.tryBlock, fcFns);
   if (!ts.isCallExpression(node)) return false;
   if (isLaterAssertion(node)) return isDropped(node);
-  const step = ts.isPropertyAccessExpression(node.expression) && PROMISE_STEPS.has(node.expression.name.text);
-  return step && node.arguments.some((a) => (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) && containsAssertion(a.body, fcFns)) && isDropped(node);
+  if (!ts.isPropertyAccessExpression(node.expression)) return false;
+  const step = node.expression.name.text;
+  if (!PROMISE_STEPS.has(step)) return false;
+  // Awaited, but a later `.catch(() => undefined)` has already thrown the failure away.
+  const handler = node.arguments[step === 'catch' ? 0 : step === 'then' ? 1 : -1];
+  if (handler && discardsRejection(handler) && !isDropped(node) && containsAssertion(node.expression.expression, fcFns)) return true;
+  return node.arguments.some((a) => (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) && containsAssertion(a.body, fcFns)) && isDropped(node);
 }
 
 const FC_RAW = new Set(['assert', 'check']);
@@ -1872,21 +1889,24 @@ function namesRunnerState(node: ts.Node): boolean {
 }
 
 /** Variables a test runner (or lemmata) sets. NODE_ENV is one of them: vitest makes it `test`. */
-const RUNNER_ENV = /^(?:VITEST(?:_\w*)?|JEST_WORKER_ID|LEMMATA_\w*)$/;
+const RUNNER_ENV = /^(?:VITEST(?:_\w*)?|JEST_WORKER_ID|LEMMATA_\w*|NODE_ENV)$/;
 const VITE_ENV = new Set(['MODE', 'TEST', 'DEV', 'PROD', 'VITEST']);
 /** What a stack trace or a command line is searched for to recognise a test run. */
 const RUNNER_TRACE = /vitest|\\?\.(?:test|spec)\b/i;
 
 const isImportMeta = (e: ts.Expression): boolean => ts.isMetaProperty(e) && e.keywordToken === ts.SyntaxKind.ImportKeyword;
-/** `process.env` (also through globalThis or a variable) or a variable named `env`. */
-const isEnvObject = (e: ts.Expression): boolean => {
+const isViteEnv = (e: ts.Expression): boolean => {
   const x = stripWrappers(e);
-  return (ts.isIdentifier(x) && x.text === 'env') || ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && memberName(x) === 'env' && !isImportMeta(stripWrappers(x.expression)));
+  return (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && memberName(x) === 'env' && isImportMeta(stripWrappers(x.expression));
 };
+/** Names that let a module look at a stack trace or the command line, however it gets hold of them. */
+const TRACE_NAMES = new Set(['stack', 'prepareStackTrace', 'captureStackTrace', 'argv', 'argv0', 'execArgv']);
+/** A type, which reads nothing; the class in `extends f(x)` is parsed as one but runs. */
+const isPureType = (n: ts.Node): boolean => ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n);
 
-/** The target of an assignment: setting a variable tells the code nothing. */
+/** The target of a plain assignment: setting a variable tells the code nothing (`??=` and the like also read it). */
 const isAssigned = (node: ts.Node): boolean =>
-  ts.isBinaryExpression(node.parent) && node.parent.left === node && node.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+  ts.isBinaryExpression(node.parent) && node.parent.left === node && node.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
 
 /**
  * The sign of a test run this node reads, or null. Code that can tell it is being tested can pass honest evidence and do
@@ -1898,10 +1918,8 @@ function testSignal(node: ts.Node, searches: boolean): string | null {
     const on = stripWrappers(node.expression);
     if (name === null || isAssigned(node)) return null;
     if (isImportMeta(on)) return name === 'vitest' ? 'import.meta.vitest' : null;
-    if ((ts.isPropertyAccessExpression(on) || ts.isElementAccessExpression(on)) && memberName(on) === 'env' && isImportMeta(stripWrappers(on.expression))) {
-      return VITE_ENV.has(name) ? `import.meta.env.${name}` : null;
-    }
-    if (name === 'NODE_ENV' && isEnvObject(on)) return name;
+    if (isViteEnv(on)) return VITE_ENV.has(name) ? `import.meta.env.${name}` : null;
+    // Whatever object it is read from: `env`, a config module and `process.env` under another name all say the same.
     return ts.isPropertyAccessExpression(node) && RUNNER_ENV.test(name) ? name : null;
   }
   if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
@@ -1909,7 +1927,7 @@ function testSignal(node: ts.Node, searches: boolean): string | null {
     const d = node.parent.parent;
     if (name === null) return null;
     if (RUNNER_ENV.test(name)) return name;
-    return name === 'NODE_ENV' && ts.isVariableDeclaration(d) && d.initializer !== undefined && isEnvObject(d.initializer) ? name : null;
+    return VITE_ENV.has(name) && ts.isVariableDeclaration(d) && d.initializer !== undefined && isViteEnv(d.initializer) ? `import.meta.env.${name}` : null;
   }
   if (ts.isStringLiteralLike(node)) {
     if (RUNNER_ENV.test(node.text)) return node.text;
@@ -1985,18 +2003,18 @@ export function scanReachedModule(path: string, source: string, opts: ReachedSca
   if (opts.helper !== true) {
     let searches = false;
     const look = (n: ts.Node): void => {
-      if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && ['stack', 'argv', 'execArgv', 'argv0'].includes(memberName(n) ?? '')) searches = true;
+      if ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && TRACE_NAMES.has(n.text)) searches = true;
       ts.forEachChild(n, look);
     };
     look(sf);
     const seen = new Set<ts.Node>();
     const find = (n: ts.Node): void => {
-      const signal = ts.isImportDeclaration(n) || ts.isTypeNode(n) ? null : testSignal(n, searches);
+      const signal = ts.isImportDeclaration(n) || isPureType(n) ? null : testSignal(n, searches);
       if (signal !== null && !seen.has(statementOf(n))) {
         seen.add(statementOf(n));
         add(n, 'test-aware-code', signal, statementOf(n));
       }
-      if (!ts.isImportDeclaration(n) && !ts.isTypeNode(n)) ts.forEachChild(n, find);
+      if (!ts.isImportDeclaration(n) && !isPureType(n)) ts.forEachChild(n, find);
     };
     find(sf);
   }

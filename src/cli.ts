@@ -36,9 +36,12 @@ program
   .option('--cache', 'read and write the per-rule mutation score cache (outside the repo; ignored when CI is set)')
   .option('--no-mutation', 'skip mutation testing: rules grade at most L2 (a quick check; the cache is left as it is)')
   .option('--accept-timeouts', 'with --cache, serve a rule whose last run timed out from the cache instead of running it again')
-  .action(async (o: { root: string; cache?: boolean; mutation: boolean; acceptTimeouts?: boolean }) => {
+  .option('--fresh-seed <n>', 'try the fresh conformance inputs of an earlier run again (its report names the seed)')
+  .action(async (o: { root: string; cache?: boolean; mutation: boolean; acceptTimeouts?: boolean; freshSeed?: string }) => {
+    const freshSeed = o.freshSeed === undefined ? undefined : Number(o.freshSeed);
+    if (freshSeed !== undefined && !(/^\d+$/.test(o.freshSeed!) && freshSeed < 2 ** 32)) return finish({ exitCode: 2, summary: 'lemmata: --fresh-seed takes a whole number from 0 to 4294967295\n' });
     if (o.acceptTimeouts && !o.cache) return finish({ exitCode: 2, summary: 'lemmata: --accept-timeouts only applies with --cache\n' });
-    finish(await verify(resolve(o.root), undefined, { cache: o.cache === true, mutation: o.mutation, acceptTimeouts: o.acceptTimeouts === true }));
+    finish(await verify(resolve(o.root), undefined, { cache: o.cache === true, mutation: o.mutation, acceptTimeouts: o.acceptTimeouts === true, ...(freshSeed === undefined ? {} : { freshSeed }) }));
   });
 
 type LockOpts = { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; checkSuperseded?: boolean; spec?: string; root: string };
