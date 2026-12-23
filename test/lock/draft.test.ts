@@ -2358,12 +2358,28 @@ describe('acceptDrafts: reference functions', () => {
     const r = await acceptDrafts(root, { allowChanges: false });
     expect(r.summary).toContain('probes by outcome: accept 6, reject 14');
     expect(probes().filter((p) => p.expect === 'accept')).toHaveLength(6);
-    // as if another version had chosen them: right outcomes are reason enough to keep them
-    const file = JSON.parse(read(CASES)) as { probeInputs: Probe[] };
-    file.probeInputs = file.probeInputs.slice(0, 19);
-    writeFileSync(join(root, CASES), JSON.stringify(file, null, 2) + '\n');
-    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    // as if another version had chosen and locked them: right outcomes are reason enough to keep them
+    const file = JSON.parse(read(CASES)) as { probeInputs: Probe[]; probes: { generators: { count: { max: number } } } };
+    writeFileSync(join(root, CASES), JSON.stringify({ ...file, probeInputs: file.probeInputs.slice(0, 19) }, null, 2) + '\n');
+    expect((await lockAccept(root, { allowChanges: true })).exitCode).toBe(0);
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
     expect(probes()).toHaveLength(19);
+    // edited generators are a change to the cases: the probes are drawn again
+    file.probes.generators.count.max = 4000;
+    writeFileSync(join(root, CASES), JSON.stringify(file, null, 2) + '\n');
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(2);
+    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    expect(Math.max(...probes().map((p) => p.input.count))).toBeGreaterThan(100);
+    await lockIsClean();
+  });
+
+  it('a site added to the config does not block the accept; verify reports it as before', async () => {
+    putCases(cases({ examples: cases().examples.map((e) => ({ ...e, sites: ['api', 'web'] })) }));
+    putReference();
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    const config = join(root, '.lemmata/config.yaml');
+    writeFileSync(config, readFileSync(config, 'utf8').replace('  rules:', '    ios:\n      label: iOS\n      run: node i.mjs\n  rules:').replace('[api, web]', '[api, web, ios]'));
+    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
   });
 
   it('refuses while an example and the reference disagree, whatever the flag; offReference settles it', async () => {

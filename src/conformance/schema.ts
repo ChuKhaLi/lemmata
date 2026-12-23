@@ -140,14 +140,19 @@ export function caseSiteProblems(file: CaseFile, siteIds: readonly string[]): st
   };
   for (const e of file.examples) unknown(e.id, [...(e.sites ?? []), ...Object.keys(e.notApplicable ?? {})]);
   for (const p of file.probeInputs ?? []) unknown(p.id, p.sites ?? []);
-  for (const e of file.examples) {
-    if (e.offReference !== undefined && siteIds.every((s) => e.sites?.includes(s))) problems.push(`case "${e.id}" has offReference for every site of the rule; change the reference instead`);
-  }
+  problems.push(...offReferenceProblems(file, siteIds));
   for (const s of siteIds) {
     const reached = file.examples.some((e) => (e.sites === undefined || e.sites.includes(s)) && !(e.notApplicable && Object.hasOwn(e.notApplicable, s)));
     if (!reached) problems.push(`no example applies to site ${s}`);
   }
   return problems;
+}
+
+/** An example meant to differ from the reference must leave some site following it, or it overrules it everywhere. */
+export function offReferenceProblems(file: CaseFile, siteIds: readonly string[]): string[] {
+  return file.examples
+    .filter((e) => e.offReference !== undefined && siteIds.every((s) => e.sites?.includes(s)))
+    .map((e) => `case "${e.id}" has offReference for every site of the rule; change the reference instead`);
 }
 export type Example = CaseFile['examples'][number];
 export type Expected = Example['expect'];

@@ -3,7 +3,9 @@ import { join } from 'node:path';
 import type { Config } from '../config.js';
 import type { Program } from '../reference/tree.js';
 import { chooseProbes, disagreements, measureStrength, parseFor, readReference, REFERENCE_SUFFIX, referenceRel, strengthLine, withProbeOutcomes, type Disagreement } from './reference.js';
-import { caseSiteProblems, type CaseFile } from './schema.js';
+import { hashFile } from '../lock/hash.js';
+import { readLock } from '../lock/lock.js';
+import { offReferenceProblems, type CaseFile } from './schema.js';
 import { canonicalJson, casesPath, loadCases } from './store.js';
 
 const NL = '\n';
@@ -91,7 +93,8 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
       return;
     }
     program = parsed.program;
-    const misfits = caseSiteProblems(base, config.conformance?.rules[id] ?? []);
+    // Other misfits (a site added since, say) are for verify to report: refusing them here would leave no way to lock.
+    const misfits = offReferenceProblems(base, config.conformance?.rules[id] ?? []);
     if (misfits.length > 0) {
       plan.problems.push(...misfits.map((p) => `${id}: ${p}`));
       return;
@@ -103,8 +106,10 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
     }
   }
   const had = lockedSource !== null || (before?.probeInputs ?? []).some((p) => p.expect !== undefined);
-  // Locked probes whose outcomes still hold are left as they are: a newer lemmata choosing others is no change to approve.
-  const kept = !draft.touched && before !== null ? withProbeOutcomes(program, before) : null;
+  // Locked probes whose outcomes still hold are left as they are: a newer lemmata choosing others is no change to
+  // approve. A case file edited by hand may have new generators, so its probes are drawn again.
+  const edited = disk !== null && (await readLock(root))?.files[casesRel(id)] !== (await hashFile(casesPath(root, id)));
+  const kept = !draft.touched && !edited && before !== null ? withProbeOutcomes(program, before) : null;
   const holds = kept !== null && 'file' in kept && canonicalJson(kept.file) === canonicalJson(before);
   const filled = holds || (program === null && !had && !draft.touched) ? { file: base } : chooseProbes(program, base);
   if ('problems' in filled) {

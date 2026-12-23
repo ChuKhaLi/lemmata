@@ -99,6 +99,8 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
   };
 
   const compare = (n: Extract<Expr, { k: 'compare' }>, left: unknown, right: unknown): boolean => {
+    // Whether something is there can be asked of anything.
+    if ((n.op === '===' || n.op === '!==') && [left, right].some((v) => v === null || v === undefined)) return (left === right) === (n.op === '===');
     const [a, b] = [plain(n.a, left), plain(n.b, right)];
     if (typeof a === 'string' && typeof b === 'string') tick(n, reading(Math.min(a.length, b.length)));
     if (n.op === '===') return a === b;

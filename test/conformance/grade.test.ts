@@ -370,14 +370,18 @@ describe('probes with an outcome from the reference function', () => {
   });
   it('a site may answer finer than a coarse example, as the reference does, but only for a rule with a reference', () => {
     const cases: CaseFile = { protocol: 1, rule: 'R-money-001', outcomes: ['reject', 'reject:x'], examples: [{ id: 'e', input: 1, expect: 'reject' }] };
-    const go = (finer: boolean) =>
+    const go = (finer: ReadonlyMap<string, string>, outcome = 'reject:x') =>
       gradeConformance({
         cases, casesHash: HASH, siteIds: ['one'], sites: { one: { label: '1', run: 'x' } } as Record<string, Site>, finer,
-        results: [{ site: 'one', via: 'ran', result: { protocol: 1, site: 'one', casesHash: HASH, ranAt: new Date(NOW).toISOString(), results: [{ case: 'e', outcome: 'reject:x' }] } } as unknown as SiteResult],
+        results: [{ site: 'one', via: 'ran', result: { protocol: 1, site: 'one', casesHash: HASH, ranAt: new Date(NOW).toISOString(), results: [{ case: 'e', outcome }] } } as unknown as SiteResult],
         now: NOW, maxReportAgeDays: 14,
       }).reasons;
-    expect(go(true)).toEqual([]);
-    expect(go(false)).toEqual(['conformance-wrong:one:e']);
+    const answers = new Map([['e', 'reject:x']]);
+    expect(go(answers)).toEqual([]);
+    expect(go(answers, 'reject')).toEqual([]);
+    // only the reference's own answer, never just any reject code
+    expect(go(answers, 'reject:nonsense')).toEqual(['conformance-wrong:one:e']);
+    expect(go(new Map())).toEqual(['conformance-wrong:one:e']);
   });
   it('pass at a site that answers coarser through its outcomeMap, and show the expected outcome when wrong', () => {
     expect(grade({ outcome: 'reject:x' }, { outcome: 'reject' }).reasons).toEqual([]);

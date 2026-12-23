@@ -30,7 +30,7 @@ import { activeRules, isSuperseded, ruleKey, supersedeState, type SupersedeState
 import { collectSite, type SiteResult } from './conformance/collect.js';
 import { applyConformance, gradeConformance, type ConformanceGrade } from './conformance/grade.js';
 import { ranAtMs } from './conformance/results.js';
-import { lockedReference, measureStrength } from './conformance/reference.js';
+import { exampleOutcomes, lockedReference, measureStrength } from './conformance/reference.js';
 import type { CaseFile } from './conformance/schema.js';
 import type { Program } from './reference/tree.js';
 import { casesHash, readCases } from './conformance/store.js';
@@ -487,7 +487,7 @@ async function collectConformance(
       results,
       now: Date.now(),
       maxReportAgeDays: conf.maxReportAgeDays,
-      finer: p.reference !== null,
+      ...(p.reference !== null ? { finer: exampleOutcomes(p.reference, p.cases!) } : {}),
     });
     // A `ran` result's file was a temp file, gone by now; a reported one is named so the reader can find it.
     const reported = new Map(results.flatMap((r) => ('via' in r && r.via === 'reported' ? [[r.site, r.file] as const] : [])));

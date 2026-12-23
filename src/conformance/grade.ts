@@ -33,10 +33,10 @@ export type GradeConformanceInput = {
   now: number;
   maxReportAgeDays: number;
   /**
-   * The rule has a reference function, whose finer answer (`reject:late`) satisfies an example that says only `reject`.
-   * A site giving that same answer must then pass too, or no site could pass both that example and the probes.
+   * For a rule with a reference function: its answer (`reject:late`) on each example that says only `reject`. A site
+   * giving that same answer passes the example, or no site could pass both it and the probes. Any other code is wrong.
    */
-  finer?: boolean;
+  finer?: ReadonlyMap<string, string>;
 };
 
 const DAY_MS = 86_400_000;
@@ -165,7 +165,8 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       const got = outcome(site, line);
       if (typeof ex.expect === 'string') {
         const want = normaliseOutcome(ex.expect, sites[site]?.outcomeMap);
-        return got !== want && !(input.finer === true && got.startsWith(`${want}:`));
+        const finer = input.finer?.get(ex.id);
+        return got !== want && (finer === undefined || got !== normaliseOutcome(finer, sites[site]?.outcomeMap));
       }
       // A `value` outcome with no value key returned nothing: it matches no expected value, not even null.
       return got !== 'value' || !('value' in line) || !sameValue(line.value, ex.expect.value, ex.expect.tolerance);

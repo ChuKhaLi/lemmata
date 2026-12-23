@@ -6,7 +6,7 @@ import { parseReference } from '../reference/parse.js';
 import { run, type Answer } from '../reference/run.js';
 import type { Program } from '../reference/tree.js';
 import { sameValue } from './grade.js';
-import { expandProbes } from './probes.js';
+import { expandProbes, probeStream } from './probes.js';
 import { normaliseOutcome } from './results.js';
 import type { CaseFile, Expected, Gen } from './schema.js';
 import { canonicalJson, casesPath } from './store.js';
@@ -24,9 +24,17 @@ export async function readReference(root: string, ruleId: string, where: 'locked
   }
 }
 
+const weight = (v: unknown): number => {
+  if (typeof v === 'string') return Math.ceil(v.length / 50);
+  if (typeof v !== 'object' || v === null) return 1;
+  return Object.values(v).reduce((n: number, x) => n + weight(x), 1);
+};
+
 /** The reference's answer; an outcome the case file does not list is an error like any other. */
 function answer(program: Program, file: CaseFile, input: unknown, spent?: { steps: number }): Answer {
   const a = run(program, input, spent);
+  // Answers are compared and written out: a long one costs time that no step of the reference pays for.
+  if (spent && 'value' in a) spent.steps += weight(a.value);
   return 'outcome' in a && !file.outcomes.includes(a.outcome) ? { error: `the outcome ${a.outcome} is not in outcomes` } : a;
 }
 
@@ -36,6 +44,17 @@ function satisfies(a: Answer, expect: Expected, map?: Site['outcomeMap']): boole
   if (typeof expect !== 'string') return a.outcome === 'value' && sameValue(a.value, expect.value, expect.tolerance);
   const [got, want] = [normaliseOutcome(a.outcome, map), normaliseOutcome(expect, map)];
   return got === want || got.startsWith(`${want}:`);
+}
+
+/** The reference's outcome on each example that names only a coarser one (`reject`), by case id. */
+export function exampleOutcomes(program: Program, file: CaseFile): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const e of file.examples) {
+    if (typeof e.expect !== 'string' || e.offReference !== undefined) continue;
+    const a = answer(program, file, e.input);
+    if ('outcome' in a && a.outcome !== e.expect && satisfies(a, e.expect)) out.set(e.id, a.outcome);
+  }
+  return out;
 }
 
 export type Disagreement = { caseId: string; input: unknown; expect: Expected; reference: Answer };
@@ -68,10 +87,13 @@ export function withProbeOutcomes(program: Program | null, file: CaseFile): { fi
 /** Inputs drawn to choose the probes from; enough for an outcome one input in a few hundred has. */
 const MAX_DRAWN = 4000;
 const MAX_DRAW_STEPS = 10_000_000;
+/** Characters of input drawn, beyond which only the number of probes asked for is drawn. */
+const MAX_DRAWN_TEXT = 5_000_000;
 
 /**
  * The case file with its probes chosen and their outcomes filled in. Plain random inputs mostly stop at a rule's first
- * check, so with a reference each outcome gets an equal share of the probes, as far as the generators make inputs for it.
+ * check, so with a reference the edge inputs are kept and the other probes go to the outcomes that have the fewest, as far
+ * as the generators make inputs for them.
  */
 export function chooseProbes(program: Program | null, file: CaseFile): { file: CaseFile } | { problems: string[] } {
   if (file.probes === undefined) return withProbeOutcomes(program, file);
@@ -79,12 +101,18 @@ export function chooseProbes(program: Program | null, file: CaseFile): { file: C
   if (program === null) return { file: { ...file, probeInputs: expandProbes(file.probes) } };
   const spent = { steps: 0 };
   const seen = new Set<string>();
-  const byOutcome = new Map<string, unknown[]>();
+  /** taken: how many chosen probes reach the outcome; rest: inputs that also would, in the order drawn. */
+  const byOutcome = new Map<string, { taken: number; rest: unknown[]; next: number }>();
+  const chosen: unknown[] = [];
   const repeats: unknown[] = [];
   const problems: string[] = [];
-  for (const [i, { input }] of expandProbes({ ...file.probes, count: Math.max(count, MAX_DRAWN) }).entries()) {
-    if (i >= count && spent.steps > MAX_DRAW_STEPS) break;
+  let drawn = 0;
+  let text = 0;
+  for (const { input, edge } of probeStream(file.probes)) {
+    if (drawn >= count && (drawn >= MAX_DRAWN || spent.steps > MAX_DRAW_STEPS || text > MAX_DRAWN_TEXT)) break;
+    drawn++;
     const key = canonicalJson(input);
+    text += key.length;
     if (seen.has(key)) {
       repeats.push(input);
       continue;
@@ -95,15 +123,20 @@ export function chooseProbes(program: Program | null, file: CaseFile): { file: C
       problems.push(`the reference gives no outcome for the generated input ${JSON.stringify(input)}: ${a.error}`);
       continue;
     }
-    const same = byOutcome.get(a.outcome);
-    if (same) same.push(input);
-    else byOutcome.set(a.outcome, [input]);
+    let group = byOutcome.get(a.outcome);
+    if (!group) byOutcome.set(a.outcome, (group = { taken: 0, rest: [], next: 0 }));
+    if (edge && chosen.length < count) {
+      chosen.push(input);
+      group.taken++;
+    } else group.rest.push(input);
   }
   if (problems.length > 0) return { problems };
-  const chosen: unknown[] = [];
-  const queues = [...byOutcome.values()];
-  for (let round = 0; chosen.length < count && queues.some((q) => round < q.length); round++) {
-    for (const q of queues) if (round < q.length && chosen.length < count) chosen.push(q[round]);
+  while (chosen.length < count) {
+    const open = [...byOutcome.values()].filter((g) => g.next < g.rest.length);
+    if (open.length === 0) break;
+    const fewest = open.reduce((x, g) => (g.taken < x.taken ? g : x));
+    chosen.push(fewest.rest[fewest.next++]);
+    fewest.taken++;
   }
   // Generators with few possible inputs: the number of probes stays what the case set says.
   chosen.push(...repeats.slice(0, count - chosen.length));
@@ -213,14 +246,14 @@ export function measureStrength(
   return out;
 }
 
-type Candidate = { input: unknown; reference: Answer; outside: boolean };
+type Candidate = { input: unknown; reference: Answer; key: string; outside: boolean };
 
 function findDifference(m: Mistake, file: CaseFile, pool: () => Generator<Candidate>, spent: { steps: number }): Pick<MissedMistake, 'input' | 'reference' | 'mistake' | 'outside'> | null {
   let fallback: ReturnType<typeof findDifference> = null;
   for (const c of pool()) {
     if (c.outside && fallback !== null) continue;
     const mistake = answer(m.program, file, c.input, spent);
-    if (canonicalJson(mistake) === canonicalJson(c.reference)) continue;
+    if (canonicalJson(mistake) === c.key) continue;
     const found = { input: c.input, reference: c.reference, mistake, outside: c.outside };
     if (!c.outside) return found;
     fallback = found;
@@ -243,7 +276,13 @@ function searchPool(program: Program, file: CaseFile, spent: { steps: number }):
     yield* file.examples.map((e) => e.input);
     yield* changed(file.examples.map((e) => e.input));
     yield* probes;
-    if (file.probes) yield* expandProbes({ ...file.probes, seed: (file.probes.seed ^ 0x9e3779b9) >>> 0, count: 300 }).map((p) => p.input);
+    if (file.probes) {
+      let n = 0;
+      for (const { input } of probeStream({ ...file.probes, seed: (file.probes.seed ^ 0x9e3779b9) >>> 0 })) {
+        if (++n > 300) break;
+        yield input;
+      }
+    }
     yield* changed(probes);
   })();
   const seen = new Set<string>();
@@ -255,9 +294,10 @@ function searchPool(program: Program, file: CaseFile, spent: { steps: number }):
       const key = canonicalJson(input);
       if (seen.has(key)) continue;
       seen.add(key);
+      spent.steps += Math.ceil(key.length / 50);
       const reference = answer(program, file, input, spent);
       if ('error' in reference) continue;
-      return { input, reference, outside: generators !== undefined && !fits({ type: 'object', fields: generators }, input) };
+      return { input, reference, key: canonicalJson(reference), outside: generators !== undefined && !fits({ type: 'object', fields: generators }, input) };
     }
     return null;
   };

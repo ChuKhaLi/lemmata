@@ -70,6 +70,10 @@ describe('run', () => {
     expect(error(wrap, { ...base, list: Array.from({ length: 9000 }, () => 1) })).toMatch(/the value grew too deep/);
   });
 
+  it('can ask whether an object or list is there', () => {
+    expect(answer(value('[input.list === undefined, input.list !== null, undefined === input.role]'))).toEqual({ outcome: 'value', value: [false, true, true] });
+  });
+
   it('does not guess about names every JavaScript object has', () => {
     expect(error(value('input.toString === undefined'))).toMatch(/toString is not a field of the input/);
     expect(answer(`export function reference(input: { constructor?: number }): { outcome: 'value'; value: number } { return { outcome: 'value', value: input.constructor ?? 0 }; }`, { constructor: 4 })).toEqual({ outcome: 'value', value: 4 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Site } from '../../src/config.js';
 import { expandProbes } from '../../src/conformance/probes.js';
-import { chooseProbes, disagreements, measureStrength, parseFor, probesLine, strengthLine, withProbeOutcomes } from '../../src/conformance/reference.js';
+import { chooseProbes, disagreements, exampleOutcomes, measureStrength, parseFor, probesLine, strengthLine, withProbeOutcomes } from '../../src/conformance/reference.js';
 import { CaseFileSchema, caseSiteProblems, type CaseFile } from '../../src/conformance/schema.js';
 import type { Program } from '../../src/reference/tree.js';
 
@@ -78,6 +78,13 @@ describe('withProbeOutcomes', () => {
   });
 });
 
+describe('exampleOutcomes', () => {
+  it('gives the reference its say on coarse examples only, never on one meant to differ', () => {
+    const f = file([ex('c', { paid: 1, asked: -1 }, 'reject'), ex('exact', { paid: 1, asked: -1 }, 'reject:negative'), ex('off', { paid: 1, asked: -1 }, 'reject', { sites: ['web'], offReference: 'x' }), ex('v', { paid: 1, asked: 1 }, { value: 1 })]);
+    expect([...exampleOutcomes(program, f)]).toEqual([['c', 'reject:negative']]);
+  });
+});
+
 describe('chooseProbes', () => {
   /** Most random days are too late, so few plain probes get past the first check. */
   const late = parse(`export function reference(input: { days: number; cents: number }): { outcome: 'reject:late' } | { outcome: 'reject:none' } | { outcome: 'value'; value: number } {
@@ -123,6 +130,22 @@ describe('chooseProbes', () => {
   it('makes do when there are fewer different inputs than probes', () => {
     const probes = { seed: 1, count: 10, generators: { days: int(30, 31), cents: int(1, 1) } };
     expect(chosen(f({ probes })).probeInputs).toHaveLength(10);
+  });
+  it('keeps every edge input, then evens out the rest', () => {
+    const probes = { seed: 2, count: 24, generators: { days: int(0, 400, [29, 30, 31, 32]), cents: int(0, 100_000, [0, 1, 2, 99_999]) } };
+    const edges = expandProbes({ ...probes, count: 8 }).map((p) => JSON.stringify(p.input));
+    const c = chosen(f({ probes }));
+    const have = c.probeInputs!.map((p) => JSON.stringify(p.input));
+    for (const e of edges) expect(have).toContain(e);
+    expect(have).toHaveLength(24);
+    expect(counts(c).value).toBeGreaterThanOrEqual(8);
+  });
+  it('does not build thousands of long inputs to choose from', () => {
+    const long = parse(`export function reference(input: { s: string }): { outcome: 'value'; value: number } { return { outcome: 'value', value: input.s.length }; }`);
+    const start = Date.now();
+    const c = chosen(f({ outcomes: ['value'], probes: { seed: 1, count: 50, generators: { s: { type: 'string', minLength: 40_000, maxLength: 50_000 } } } }), long);
+    expect(c.probeInputs).toHaveLength(50);
+    expect(Date.now() - start).toBeLessThan(3000);
   });
   it('names a generated input the reference cannot answer', () => {
     const r = chooseProbes(late, f({ probes: { seed: 1, count: 5, generators: { days: int(0, 9) } } }));
@@ -229,6 +252,17 @@ export function reference(input: { ${names.map((n) => n + ': number').join('; ')
     const f: CaseFile = { protocol: 1, rule: RULE, outcomes: ['accept', 'reject:late', 'reject:early'], examples: [ex('in', { a: 5 }, 'accept'), ex('out', { a: 6 }, 'reject:late')] };
     const line = strengthLine(measureStrength(p, f, both));
     expect(line).not.toContain("web's");
+  });
+  it('counts the size of long answers, so a slow comparison cannot run on', () => {
+    const p = parse(`export function reference(input: { l: number[]; n: number }): { outcome: 'value'; value: number[] } {
+  if (input.n > 900 && input.n < 0 || input.n > 800 && input.n < 0 || input.n > 700 && input.n < 0) return { outcome: 'value', value: [] };
+  return { outcome: 'value', value: input.l };
+}`);
+    const probes = { seed: 1, count: 1000, generators: { l: { type: 'array' as const, items: int(0, 9), minItems: 150, maxItems: 200 }, n: int(0, 500) } };
+    const f = filled({ protocol: 1, rule: RULE, outcomes: ['value'], examples: [], probes, probeInputs: expandProbes(probes) }, p);
+    const start = Date.now();
+    measureStrength(p, f, both);
+    expect(Date.now() - start).toBeLessThan(6000);
   });
   it('gives the same numbers each time, and stops on a reference too slow to try', () => {
     const f = filled(file(GOOD, PROBES));

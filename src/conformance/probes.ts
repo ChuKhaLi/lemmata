@@ -139,10 +139,19 @@ function edgeValues(g: Gen): unknown[] {
   }
 }
 
-export function expandProbes(p: { seed: number; count: number; generators: Record<string, Gen> }): { id: string; input: unknown }[] {
+/** Without end: the edge inputs, then random ones. One at a time, since inputs can be long. */
+export function* probeStream(p: { seed: number; generators: Record<string, Gen> }): Generator<{ input: unknown; edge: boolean }> {
   const root: ObjectGen = { type: 'object', fields: p.generators };
-  const inputs = edgeValues(root).slice(0, p.count);
+  for (const input of edgeValues(root)) yield { input, edge: true };
   const rnd = mulberry32(p.seed);
-  while (inputs.length < p.count) inputs.push(randomObject(root, rnd));
-  return inputs.map((input, i) => ({ id: `p${i + 1}`, input }));
+  for (;;) yield { input: randomObject(root, rnd), edge: false };
+}
+
+export function expandProbes(p: { seed: number; count: number; generators: Record<string, Gen> }): { id: string; input: unknown }[] {
+  const out: { id: string; input: unknown }[] = [];
+  for (const { input } of probeStream(p)) {
+    if (out.length >= p.count) break;
+    out.push({ id: `p${out.length + 1}`, input });
+  }
+  return out;
 }
