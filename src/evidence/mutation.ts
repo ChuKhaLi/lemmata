@@ -1,5 +1,5 @@
 import { scopedCounts, staleScopeEntries, survivorInScope, type FunctionCounts } from './scope.js';
-import type { SurvivorRecord } from './survivors.js';
+import type { SurvivorRecord, UnreachedPlace } from './survivors.js';
 import type { Mutant } from '../adapters/types.js';
 
 /**
@@ -20,6 +20,8 @@ export type MutationScore = {
   scope?: string[];
   staleScope?: string[];
   outOfScope?: number;
+  /** Places in the functions the rule's tests run that they never reached; never part of the score. */
+  unreached?: UnreachedPlace[];
 };
 
 const ratio = (killed: number, covered: number) => (covered ? killed / covered : 0);

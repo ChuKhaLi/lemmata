@@ -143,7 +143,7 @@ export function scopeMutateRanges(root: string, scope: string[], targets: Readon
   return out.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.start - b.start)).map((o) => o.text);
 }
 
-export function survivorInScope(r: SurvivorRecord, scope: string[]): boolean {
+export function survivorInScope(r: Pick<SurvivorRecord, 'file' | 'chain'>, scope: string[]): boolean {
   return scope.some((e) => chainMatches(r.file, r.chain, e));
 }
 

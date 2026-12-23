@@ -3,8 +3,8 @@ import type { Config } from '../config.js';
 import { ruleIdsInSource } from '../evidence/ruleIds.js';
 import type { BrokenFile, RuleStatus } from '../grade/grade.js';
 import { directTargets } from '../evidence/imports.js';
-import { functionCountsFor, scopeMutateRanges } from '../evidence/scope.js';
-import { survivorsFor } from '../evidence/survivors.js';
+import { functionCountsFor, scopeMutateRanges, survivorInScope } from '../evidence/scope.js';
+import { survivorsFor, unreachedFor, type UnreachedPlace } from '../evidence/survivors.js';
 import { ruleCacheKey, scopedCacheKey, type MutationCache } from '../evidence/mutationCache.js';
 
 export { scopedCacheKey };
@@ -158,7 +158,7 @@ export async function mutationPhase(
       // Counts of a scoped run, or of a whole-target run (which hold any scope).
       const targets = targetsOf.get(id)!;
       const base = { covered: hit.covered, killed: hit.killed, counts: hit.counts ?? {}, survivors: hit.survivors };
-      scores.set(id, { ...applyScope(root, base, opts.scopes?.get(id), targets), targets: targets.size, cached: true });
+      scores.set(id, { ...applyScope(root, base, opts.scopes?.get(id), targets), targets: targets.size, cached: true, ...reached(hit.unreached, opts.scopes?.get(id)) });
     } else {
       live.push(id);
     }
@@ -262,20 +262,27 @@ export async function mutationPhase(
     const scoped = applyScope(root, { covered: whole.covered, killed: whole.killed, counts, survivors }, opts.scopes?.get(id), targets);
     // A run narrowed to the scope has no whole-target numbers to show.
     if (mutateOf.get(id)) delete scoped.whole;
-    const score = { ...scoped, targets: targets.size };
+    const unreached = unreachedFor(root, id, mutants, targets);
+    const score = { ...scoped, targets: targets.size, ...reached(unreached, opts.scopes?.get(id)) };
     scores.set(id, score);
     const recheckNote = rechecked ? ` (${rechecked.count} Timeouts re-checked, ${rechecked.held} held)` : '';
     const scopeNote = score.whole ? ` scoped, whole ${score.whole.killed}/${score.whole.covered}` : score.scope ? ' scoped' : '';
     opts.onProgress?.(`${tag}: ${score.killed}/${score.covered} (${score.score.toFixed(2)})${scopeNote} in ${secs()}s${recheckNote}`);
     const key = keyOf(id);
     if (cache && key !== null) {
-      cache.set(id, key, { covered: whole.covered, killed: whole.killed, survivors, counts });
+      cache.set(id, key, { covered: whole.covered, killed: whole.killed, survivors, counts, ...(unreached.length > 0 ? { unreached } : {}) });
       // Saved as each rule finishes, so an interrupted long run keeps what it scored. A failing save is reported once
       // by the caller's final save; it must not stop the remaining rules.
       await cache.save().catch(() => undefined);
     }
   }
   return scores;
+}
+
+/** The unreached places inside the rule's scope, if any; a cache entry from before they were kept has none to show. */
+function reached(places: UnreachedPlace[] | undefined, scope: string[] | undefined): { unreached?: UnreachedPlace[] } {
+  const own = (places ?? []).filter((p) => !scope || survivorInScope(p, scope));
+  return own.length > 0 ? { unreached: own } : {};
 }
 
 /** Share of Stryker's first run spent outside the tests themselves (0 when the run took no time). */

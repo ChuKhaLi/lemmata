@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Site } from '../../src/config.js';
 import { expandProbes } from '../../src/conformance/probes.js';
-import { chooseProbes, disagreements, exampleOutcomes, measureStrength, parseFor, probesLine, strengthLine, withProbeOutcomes } from '../../src/conformance/reference.js';
+import { chooseProbes, disagreements, exampleOutcomes, freshInputs, meantToDiffer, measureStrength, parseFor, probesLine, strengthLine, withProbeOutcomes } from '../../src/conformance/reference.js';
 import { CaseFileSchema, caseSiteProblems, type CaseFile } from '../../src/conformance/schema.js';
 import type { Program } from '../../src/reference/tree.js';
 
@@ -275,5 +275,42 @@ export function reference(input: { ${names.map((n) => n + ': number').join('; ')
     const l = Array.from({ length: 80 }, () => 1);
     const many: CaseFile = { protocol: 1, rule: RULE, outcomes: ['value'], examples: Array.from({ length: 300 }, (_, i) => ex(`e${i}`, { l: [...l, i] }, { value: 0 })) };
     expect(measureStrength(slow, many, both).untried).toBeGreaterThan(0);
+  });
+});
+
+describe('freshInputs', () => {
+  const f = filled(file(GOOD, PROBES));
+  it('draws new inputs with the answers of the reference, the same ones for the same seed', () => {
+    const { inputs, dropped } = freshInputs(program, f, 99, 20);
+    expect(inputs).toHaveLength(20);
+    expect(dropped).toEqual([]);
+    for (const x of inputs) {
+      const { paid, asked } = x.input as { paid: number; asked: number };
+      expect(x.expect).toEqual(asked < 0 ? 'reject:negative' : { value: Math.min(paid, asked) });
+    }
+    const known = new Set([...f.examples, ...f.probeInputs!].map((c) => JSON.stringify(c.input)));
+    expect(inputs.some((x) => known.has(JSON.stringify(x.input)))).toBe(false);
+    expect(freshInputs(program, f, 99, 20).inputs).toEqual(inputs);
+    expect(freshInputs(program, f, 100, 20).inputs).not.toEqual(inputs);
+  });
+  it('never takes an id that is in use', () => {
+    const { inputs } = freshInputs(program, { ...f, examples: [...f.examples, ex('fresh-1', { paid: 0, asked: 0 }, { value: 0 })] }, 1, 3);
+    expect(inputs.map((x) => x.id)).toEqual(['xfresh-1', 'xfresh-2', 'xfresh-3']);
+  });
+  it('gives what there is when the generators know few inputs, and nothing without generators', () => {
+    const few = filled(file(GOOD, { seed: 1, count: 2, generators: { paid: int(1, 1), asked: int(1, 4) } }));
+    expect(freshInputs(program, few, 5, 20).inputs.length).toBeLessThanOrEqual(3);
+    expect(freshInputs(program, file(GOOD), 5, 20)).toEqual({ inputs: [], dropped: [] });
+  });
+  it('drops an input the reference has no answer for, and says which', () => {
+    const picky = parse(`export function reference(input: { a: number; b: number }): { outcome: 'value'; value: number } { return { outcome: 'value', value: Math.floor(input.a / input.b) }; }`);
+    const c: CaseFile = { protocol: 1, rule: RULE, outcomes: ['value'], examples: [], probes: { seed: 1, count: 5, generators: { a: int(0, 99), b: int(0, 3) } } };
+    const { inputs, dropped } = freshInputs(picky, c, 3, 10);
+    expect(inputs).toHaveLength(10);
+    expect(dropped[0]).toMatch(/no outcome for the generated input .*division by zero/);
+  });
+  it('knows the sites that are meant to differ', () => {
+    const c = file([ex('a', {}, 'reject', { sites: ['web'], offReference: 'x' }), ex('b', {}, 'reject', { notApplicable: { ios: 'y' } }), ex('c', {}, 'reject', { sites: ['api'] })]);
+    expect([...meantToDiffer(c)].sort()).toEqual(['ios', 'web']);
   });
 });

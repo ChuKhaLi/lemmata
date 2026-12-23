@@ -388,3 +388,19 @@ describe('probes with an outcome from the reference function', () => {
     expect(grade({ outcome: 'reject' }, { outcome: 'reject' }).status.failures).toEqual([expect.objectContaining({ caseId: 'p1', expected: 'reject:x' })]);
   });
 });
+
+describe('fresh inputs', () => {
+  const cases: CaseFile = { protocol: 1, rule: 'R-money-001', outcomes: ['accept', 'reject'], examples: [{ id: 'e', input: 1, expect: 'accept' }] };
+  const go = (api: string | null) =>
+    gradeConformance({
+      cases, casesHash: HASH, siteIds: ['api', 'web'], sites, now: NOW, maxReportAgeDays: 14,
+      fresh: { inputs: [{ id: 'fresh-1', input: 7, expect: 'reject' }], sites: ['api'] },
+      results: [res('api', [{ case: 'e', outcome: 'accept' }, ...(api === null ? [] : [{ case: 'fresh-1', outcome: api }])]), res('web', [{ case: 'e', outcome: 'accept' }], {}, 'reported')],
+    });
+  it('are graded at the sites that got them only, under their own reason', () => {
+    expect(go('reject').reasons).toEqual([]);
+    expect(go('accept').reasons).toEqual(['conformance-fresh:api:fresh-1']);
+    expect(go(null).reasons).toEqual(['conformance-fresh:api:fresh-1']);
+    expect(go('accept').status.failures).toEqual([expect.objectContaining({ caseId: 'fresh-1', input: 7, expected: 'reject', fresh: true })]);
+  });
+});

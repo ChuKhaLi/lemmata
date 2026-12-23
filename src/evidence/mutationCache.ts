@@ -12,7 +12,7 @@ import { strykerPoolOption, strykerStaticOptions } from '../adapters/stryker.js'
 import type { Config } from '../config.js';
 import { reachableImports } from './imports.js';
 import type { FunctionCounts } from './scope.js';
-import type { SurvivorRecord } from './survivors.js';
+import type { SurvivorRecord, UnreachedPlace } from './survivors.js';
 import { MAX_RECHECK_TIMEOUTS, RECHECK_CONCURRENCY, RECHECK_TIMEOUT_FACTOR } from './mutation.js';
 
 /**
@@ -21,7 +21,7 @@ import { MAX_RECHECK_TIMEOUTS, RECHECK_CONCURRENCY, RECHECK_TIMEOUT_FACTOR } fro
  * machine).
  */
 export type CachedUnavailable = 'timeout' | 'too-many-timeouts';
-export type CachedScore = { covered: number; killed: number; unavailable?: CachedUnavailable; strikes?: number; survivors?: SurvivorRecord[]; counts?: FunctionCounts };
+export type CachedScore = { covered: number; killed: number; unavailable?: CachedUnavailable; strikes?: number; survivors?: SurvivorRecord[]; counts?: FunctionCounts; unreached?: UnreachedPlace[] };
 const CACHED_UNAVAILABLE = new Set<string>(['timeout', 'too-many-timeouts']);
 export type MutationCache = {
   get(ruleId: string, key: string): CachedScore | null;
@@ -33,7 +33,7 @@ export type MutationCache = {
 // unavailable entries (timeout, too-many-timeouts: no counts needed) and drop the scored ones; the next save writes
 // version 4. Version 2 files (one Stryker run per rule, every Timeout credited) and version 1 files (one union run, whose
 // scores credited other rules' tests) are read as empty.
-type CacheEntry = { key: string; covered: number; killed: number; unavailable?: string; strikes?: number; survivors?: SurvivorRecord[]; counts?: FunctionCounts };
+type CacheEntry = { key: string; covered: number; killed: number; unavailable?: string; strikes?: number; survivors?: SurvivorRecord[]; counts?: FunctionCounts; unreached?: UnreachedPlace[] };
 type CacheFile = { version: 4; entries: Record<string, CacheEntry> };
 
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
@@ -179,7 +179,7 @@ export function openMutationCache(root: string, file: string = mutationCacheFile
       if (!e || e.key !== key || !Number.isInteger(e.covered) || !Number.isInteger(e.killed)) return null;
       if (e.unavailable === undefined) {
         if (typeof e.counts !== 'object' || e.counts === null || !Array.isArray(e.survivors)) return null;
-        return { covered: e.covered, killed: e.killed, survivors: e.survivors, counts: e.counts };
+        return { covered: e.covered, killed: e.killed, survivors: e.survivors, counts: e.counts, ...(Array.isArray(e.unreached) ? { unreached: e.unreached } : {}) };
       }
       if (!CACHED_UNAVAILABLE.has(e.unavailable)) return null;
       const strikes = Number.isInteger(e.strikes) && e.strikes! >= 1 ? e.strikes! : 1;
@@ -193,6 +193,7 @@ export function openMutationCache(root: string, file: string = mutationCacheFile
         ...(v.unavailable ? { unavailable: v.unavailable, strikes: v.strikes ?? 1 } : {}),
         ...(v.survivors ? { survivors: v.survivors } : {}),
         ...(v.counts ? { counts: v.counts } : {}),
+        ...(v.unreached ? { unreached: v.unreached } : {}),
       };
       dirty = true;
     },

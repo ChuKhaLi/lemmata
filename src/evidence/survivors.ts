@@ -125,6 +125,35 @@ export function chainOf(src: Source, m: Mutant): string[] | null {
   return enclosingChain(sf, at);
 }
 
+/** A line of a function the rule's tests run, where they never got to. chain: as in SurvivorRecord. */
+export type UnreachedPlace = { file: string; line: number; function: string; chain: string[] };
+
+/**
+ * Lines with mutants that none of the rule's tests cover, in functions where they do cover others: a branch the evidence
+ * never takes, such as one kept for production. Stryker already knows; the score leaves these mutants out.
+ */
+export function unreachedFor(root: string, ruleId: string, mutants: Mutant[], targets: ReadonlySet<string>): UnreachedPlace[] {
+  const tag = `[${ruleId}]`;
+  const inSet = new Set([...targets].map(foldPath));
+  const sources = new Map<string, Source>();
+  const touched = new Set<string>();
+  const missed = new Map<string, { key: string; place: UnreachedPlace }>();
+  for (const m of mutants) {
+    if (!inSet.has(foldPath(m.file))) continue;
+    if (!sources.has(m.file)) sources.set(m.file, loadSource(root, m.file));
+    const chain = chainOf(sources.get(m.file) ?? null, m);
+    // Module-level code runs on import; its mutants say nothing about a branch.
+    if (chain === null || chain.length === 0) continue;
+    const key = JSON.stringify([m.file, chain]);
+    if (m.coveredBy.some((n) => n.includes(tag))) touched.add(key);
+    else if (m.status === 'NoCoverage' || m.coveredBy.length > 0) missed.set(`${m.file}:${m.line}`, { key, place: { file: m.file, line: m.line, function: chain[chain.length - 1]!, chain } });
+  }
+  return [...missed.values()]
+    .filter((x) => touched.has(x.key))
+    .map((x) => x.place)
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line));
+}
+
 function whyOf(m: Mutant): SurvivorWhy {
   if (m.status === 'Survived') return 'survived';
   if (m.status === 'Timeout') return 'shared-timeout';

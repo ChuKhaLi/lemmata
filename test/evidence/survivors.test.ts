@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseStrykerReport } from '../../src/adapters/stryker.js';
 import type { Mutant } from '../../src/adapters/types.js';
 import { mutationScoreFor } from '../../src/evidence/mutation.js';
-import { survivorsFor } from '../../src/evidence/survivors.js';
+import { survivorsFor, unreachedFor } from '../../src/evidence/survivors.js';
 
 const SRC = [
   'export class Cart {',
@@ -154,5 +154,19 @@ describe('survivorsFor', () => {
       ['src/a.ts', 6, 5],
       ['src/b.ts', 1, 12],
     ]);
+  });
+});
+
+describe('unreachedFor', () => {
+  const targets = new Set(['src/a.ts']);
+  const none = { status: 'NoCoverage' as const, coveredBy: [] };
+  const at = (line: number, o: Partial<Mutant>): Mutant => ({ ...mk({}), line, column: line === 3 ? 12 : 35, endLine: line, ...o });
+  it('lists a place no test of the rule reached in a function its tests run', () => {
+    expect(unreachedFor(root, 'R-x-001', [at(3, {}), at(3, { ...none, column: 30 })], targets)).toEqual([{ file: 'src/a.ts', line: 3, function: 'Cart.total', chain: ['Cart', 'Cart.total'] }]);
+    // reached by another rule's test only
+    expect(unreachedFor(root, 'R-x-001', [at(3, {}), at(3, { coveredBy: [OTHER] })], targets)).toHaveLength(1);
+  });
+  it('leaves out functions the rule never runs, module-level code and other files', () => {
+    expect(unreachedFor(root, 'R-x-001', [at(3, {}), at(6, none), at(7, { ...none, column: 15 }), { ...at(3, none), file: 'src/c.ts' }], targets)).toEqual([]);
   });
 });

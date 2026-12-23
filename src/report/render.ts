@@ -2,6 +2,7 @@ import type { CaseFailure, ConformanceStatus, FreshStatus, SiteState } from '../
 import { strengthLine } from '../conformance/reference.js';
 import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
+import type { UnreachedPlace } from '../evidence/survivors.js';
 import type { Cheat } from '../evidence/cheats.js';
 import { normalizeFindingText } from '../evidence/findings.js';
 import { CRITICALITIES, type Level, type Rule, type RuleSet, type SupersededBy } from '../rules/schema.js';
@@ -134,6 +135,11 @@ function conformanceLines(c: ConformanceStatus): string[] {
   return lines;
 }
 
+const MAX_UNREACHED = 10;
+/** `src/refund.ts:3 (clampRefund), src/refund.ts:9 (fee)` */
+const unreachedText = (places: UnreachedPlace[]): string =>
+  places.slice(0, MAX_UNREACHED).map((p) => `${p.file}:${p.line} (${p.function})`).join(', ') + (places.length > MAX_UNREACHED ? ` and ${places.length - MAX_UNREACHED} more` : '');
+
 const DASH = '—';
 /** The first failure message of a failing test, on one line and clipped, so a red rule shows why without a re-run. */
 const FAILURE_NOTE_MAX = 200;
@@ -210,9 +216,12 @@ export function renderMarkdown(
     const cheats = s.cheats ?? [];
     // A green rule's sites are still listed: a self-reported result must say so even when it conforms.
     const evidence = s.color !== 'green' && (s.tests.length > 0 || cheats.length > 0);
-    if (!evidence && !s.conformance) continue;
+    // Shown for a green rule too: that is where a branch no test took matters most.
+    const unreached = s.mutation?.unreached ?? [];
+    if (!evidence && !s.conformance && unreached.length === 0) continue;
     lines.push('', `### ${esc(s.rule.id)} — ${esc(s.rule.statement)}`);
     if (s.conformance) lines.push(...conformanceLines(s.conformance));
+    if (unreached.length > 0) lines.push('', esc(`Not reached by this rule's tests: ${unreachedText(unreached)}`));
     if (!evidence) continue;
     lines.push('');
     for (const t of s.tests) lines.push(`- ${esc(t.file)} — ${esc(t.name)} — ${t.status}${failureNote(t)}`);
