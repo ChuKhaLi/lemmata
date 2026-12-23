@@ -2002,6 +2002,7 @@ describe('verifyRun conformance', () => {
       const { result } = await run(dir);
       expect(result.exitCode).toBe(0);
       expect(report(dir)).toMatch(/^Reference function: cases catch \d+\/\d+ planted mistakes \(examples alone /m);
+      expect(report(dir)).toContain(NL + 'Probes by outcome: value 1' + NL);
       expect(report(dir)).toContain('- reference functions reviewed when locked: 1 rule');
     });
 

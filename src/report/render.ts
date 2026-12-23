@@ -112,6 +112,7 @@ function conformanceLines(c: ConformanceStatus): string[] {
   if (c.reference) {
     const { missed } = c.reference;
     lines.push('', esc(`Reference function: ${strengthLine(c.reference)}`));
+    if (c.reference.probes) lines.push('', esc(c.reference.probes.replace(/^p/, 'P')));
     if (missed.length > 0) lines.push('', 'No case catches:', '', ...missed.slice(0, MAX_UNCAUGHT).map((m) => `- ${esc(`line ${m.line}: ${m.from} → ${m.to}; an input that shows it: ${json(m.input)}`)}`));
     if (missed.length > MAX_UNCAUGHT) lines.push(`… and ${missed.length - MAX_UNCAUGHT} more`);
   }

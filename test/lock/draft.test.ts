@@ -2351,6 +2351,21 @@ describe('acceptDrafts: reference functions', () => {
     expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
   });
 
+  it('shares the probes out by outcome, and leaves them alone when nothing about them changed', async () => {
+    // only six counts are accepted: all of them are used, and the rest goes to the other outcome
+    putCases(cases({ examples: [{ id: 'ok', input: { count: 1 }, expect: 'accept' }, { id: 'over', input: { count: 50 }, expect: 'reject' }], probes: { ...cases().probes, count: 20 } }));
+    putReference(reference(5));
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.summary).toContain('probes by outcome: accept 6, reject 14');
+    expect(probes().filter((p) => p.expect === 'accept')).toHaveLength(6);
+    // as if another version had chosen them: right outcomes are reason enough to keep them
+    const file = JSON.parse(read(CASES)) as { probeInputs: Probe[] };
+    file.probeInputs = file.probeInputs.slice(0, 19);
+    writeFileSync(join(root, CASES), JSON.stringify(file, null, 2) + '\n');
+    expect((await acceptDrafts(root, { allowChanges: true })).exitCode).toBe(0);
+    expect(probes()).toHaveLength(19);
+  });
+
   it('refuses while an example and the reference disagree, whatever the flag; offReference settles it', async () => {
     const examples = [...cases().examples, { id: 'form', input: { count: 20 }, expect: 'reject', sites: ['api'] }];
     putCases(cases({ examples }));

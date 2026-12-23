@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.js';
 import type { Program } from '../reference/tree.js';
-import { disagreements, measureStrength, parseFor, readReference, REFERENCE_SUFFIX, referenceRel, strengthLine, withProbeOutcomes, type Disagreement } from './reference.js';
+import { chooseProbes, disagreements, measureStrength, parseFor, readReference, REFERENCE_SUFFIX, referenceRel, strengthLine, withProbeOutcomes, type Disagreement } from './reference.js';
 import { caseSiteProblems, type CaseFile } from './schema.js';
 import { canonicalJson, casesPath, loadCases } from './store.js';
 
@@ -102,7 +102,11 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
       return;
     }
   }
-  const filled = withProbeOutcomes(program, base);
+  const had = lockedSource !== null || (before?.probeInputs ?? []).some((p) => p.expect !== undefined);
+  // Locked probes whose outcomes still hold are left as they are: a newer lemmata choosing others is no change to approve.
+  const kept = !draft.touched && before !== null ? withProbeOutcomes(program, before) : null;
+  const holds = kept !== null && 'file' in kept && canonicalJson(kept.file) === canonicalJson(before);
+  const filled = holds || (program === null && !had && !draft.touched) ? { file: base } : chooseProbes(program, base);
   if ('problems' in filled) {
     const shown = filled.problems.slice(0, 5);
     plan.problems.push(...shown.map((p) => `${id}: ${p}`), ...(filled.problems.length > shown.length ? [`${id}: ... and ${filled.problems.length - shown.length} more probes`] : []));
@@ -117,15 +121,17 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
   }
   if (draft.reference && source !== null && source !== lockedSource) plan.writes.push({ rel: referenceRel(id, 'locked'), text: source });
 
-  const had = lockedSource !== null || (before?.probeInputs ?? []).some((p) => p.expect !== undefined);
-  const outcomes = (f: CaseFile | null): Map<string, string> => new Map((f?.probeInputs ?? []).map((p) => [canonicalJson(p.input), canonicalJson(p.expect)]));
-  const was = outcomes(before);
-  const changed = (after.probeInputs ?? []).filter((p) => was.has(canonicalJson(p.input)) && was.get(canonicalJson(p.input)) !== canonicalJson(p.expect)).length;
+  // Counted on the probes that were locked: what the change of reference means for answers already given.
+  const locked = before?.probeInputs ?? [];
+  const changed = locked.filter((p) => {
+    const now = withProbeOutcomes(program, { ...base, probeInputs: [p] });
+    return 'problems' in now || canonicalJson(now.file.probeInputs![0]!.expect) !== canonicalJson(p.expect);
+  }).length;
   const how = source === null ? (had ? 'removed' : null) : !had ? 'added' : source !== lockedSource || changed > 0 ? 'changed' : null;
-  if (disk !== null && how !== null) plan.approvals.push(`conformance: ${id} reference ${how}; ${changed} of ${after.probeInputs?.length ?? 0} probe outcomes change`);
+  if (disk !== null && how !== null) plan.approvals.push(`conformance: ${id} reference ${how}; ${changed} of ${locked.length} probe outcomes change`);
   if (program !== null && (draft.touched || !same)) {
     const strength = measureStrength(program, after, { sites: config.conformance?.sites ?? {}, siteIds: config.conformance?.rules[id] ?? [] });
-    plan.notes.push(`${id}: ${strengthLine(strength)}`);
+    plan.notes.push(`${id}: ${strengthLine(strength)}`, ...(strength.probes === null ? [] : [`${id}: ${strength.probes}`]));
   }
 }
 

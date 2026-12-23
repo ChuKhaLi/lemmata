@@ -737,6 +737,16 @@ locked file and run `lock --accept --allow-changes`. A `report` site is then `co
 A probe with an outcome is graded like an example. A site that treats some generated inputs differently on purpose
 fails those probes: narrow the generators to what every site takes, and use examples for the rest.
 
+**Probes are shared out by outcome.** Random inputs mostly stop at a rule's first check. With a reference, lemmata draws
+many inputs from the generators and keeps `count` of them so that each outcome gets an equal share, as far as the
+generators make inputs for it. The review file, `lock --accept` and the report show the result:
+
+```
+probes by outcome: value 21, reject:too-small 15, reject:too-late 22, reject:nothing-left 22
+```
+
+An outcome that `none reaches` needs wider generators or an `edge` value.
+
 Under each such rule the report says how strong the cases are; this never changes a color. A mistake for which no input
 showed a difference is left out of the count, and a site whose own cases catch fewer gets its own numbers:
 

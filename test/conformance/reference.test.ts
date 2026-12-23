@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Site } from '../../src/config.js';
 import { expandProbes } from '../../src/conformance/probes.js';
-import { disagreements, measureStrength, parseFor, strengthLine, withProbeOutcomes } from '../../src/conformance/reference.js';
+import { chooseProbes, disagreements, measureStrength, parseFor, probesLine, strengthLine, withProbeOutcomes } from '../../src/conformance/reference.js';
 import { CaseFileSchema, caseSiteProblems, type CaseFile } from '../../src/conformance/schema.js';
 import type { Program } from '../../src/reference/tree.js';
 
@@ -75,6 +75,58 @@ describe('withProbeOutcomes', () => {
   it('names a probe the reference cannot answer', () => {
     const r = withProbeOutcomes(program, file(GOOD, { ...PROBES, generators: { paid: int(0, 1) } }));
     expect('problems' in r && r.problems[0]).toMatch(/no outcome for probe p1 \{"paid":[01]\}: .*cannot order undefined and number/);
+  });
+});
+
+describe('chooseProbes', () => {
+  /** Most random days are too late, so few plain probes get past the first check. */
+  const late = parse(`export function reference(input: { days: number; cents: number }): { outcome: 'reject:late' } | { outcome: 'reject:none' } | { outcome: 'value'; value: number } {
+  if (input.days > 30) return { outcome: 'reject:late' };
+  if (input.cents < 1) return { outcome: 'reject:none' };
+  return { outcome: 'value', value: input.cents };
+}`);
+  const f = (o: Partial<CaseFile> = {}): CaseFile => {
+    const probes = { seed: 5, count: 60, generators: { days: int(0, 400, [30, 31]), cents: int(0, 100_000) } };
+    return { protocol: 1, rule: RULE, outcomes: ['value', 'reject', 'reject:late', 'reject:none', 'reject:odd'], examples: [], probes, probeInputs: expandProbes(probes), ...o };
+  };
+  const chosen = (c: CaseFile, p: Program | null = late): CaseFile => {
+    const r = chooseProbes(p, c);
+    if ('problems' in r) throw new Error(r.problems.join('\n'));
+    return r.file;
+  };
+  const counts = (c: CaseFile) => {
+    const n: Record<string, number> = {};
+    for (const p of c.probeInputs!) n[typeof p.expect === 'string' ? p.expect : 'value'] = (n[typeof p.expect === 'string' ? p.expect : 'value'] ?? 0) + 1;
+    return n;
+  };
+  it('shares the probes out by outcome, in the same number and the same each time', () => {
+    const c = chosen(f());
+    expect(c.probeInputs).toHaveLength(60);
+    const n = counts(c);
+    // cents 0 is rare: it gives what it has, the others share the rest
+    expect(Math.abs(n['reject:late']! - n.value!)).toBeLessThanOrEqual(1);
+    expect(n.value).toBeGreaterThanOrEqual(20);
+    expect(n['reject:none']).toBeGreaterThan(0);
+    expect(c.probeInputs!.map((p) => p.id)).toEqual(c.probeInputs!.map((_, i) => `p${i + 1}`));
+    expect(chosen(f())).toEqual(c);
+    expect(new Set(c.probeInputs!.map((p) => JSON.stringify(p.input))).size).toBe(60);
+  });
+  it('says how many reach each outcome, and names one none reaches, but not the coarse name of others', () => {
+    expect(probesLine(chosen(f()))).toMatch(/^probes by outcome: value \d+, reject:late \d+, reject:none \d+; none reaches reject:odd$/);
+  });
+  it('keeps the plain probes without a reference, and a case set without probes as it is', () => {
+    expect(chosen(f(), null).probeInputs).toEqual(expandProbes(f().probes!));
+    const { probes: _p, probeInputs: _i, ...none } = f();
+    expect(chosen(none)).toEqual(none);
+    expect(probesLine(none)).toBeNull();
+  });
+  it('makes do when there are fewer different inputs than probes', () => {
+    const probes = { seed: 1, count: 10, generators: { days: int(30, 31), cents: int(1, 1) } };
+    expect(chosen(f({ probes })).probeInputs).toHaveLength(10);
+  });
+  it('names a generated input the reference cannot answer', () => {
+    const r = chooseProbes(late, f({ probes: { seed: 1, count: 5, generators: { days: int(0, 9) } } }));
+    expect('problems' in r && r.problems[0]).toMatch(/no outcome for the generated input \{"days":\d\}: /);
   });
 });
 

@@ -279,6 +279,7 @@ export function reference(input: Input): Outcome {
     expect(md).toContain('## Reference and examples disagree (1): decide each');
     expect(md).toContain('- at-limit: {"count":36} — example: accept — reference: reject:too-many');
     expect(md).toContain('export function reference(input: Input)');
+    expect(md).toMatch(/Probes by outcome: accept \d+, reject:too-many \d+\./);
     expect(md.indexOf('disagree (1)')).toBeLessThan(md.indexOf('## Mistakes the examples would miss'));
     expect(md.indexOf('## Mistakes')).toBeLessThan(md.indexOf('## Examples'));
   });

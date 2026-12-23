@@ -15,7 +15,7 @@ import type { Site } from '../config.js';
 import { inputShape } from './inputShape.js';
 import { answerText, disagreementLine } from './lockReferences.js';
 import { CASES_SYSTEM, casesUser, REFERENCE_SYSTEM, referenceRetry, referenceUser, type SiteLabel } from './prompt.js';
-import { disagreements, measureStrength, parseFor, readReference, referenceRel, withProbeOutcomes, type MissedMistake } from './reference.js';
+import { chooseProbes, disagreements, measureStrength, parseFor, readReference, referenceRel, type MissedMistake } from './reference.js';
 import { CaseFileSchema, caseSiteProblems, type CaseFile } from './schema.js';
 import { caseDraftPath, loadCases } from './store.js';
 
@@ -123,9 +123,9 @@ function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', 
       '',
     );
   }
-  const filled = withProbeOutcomes(parsed.program, { ...file, ...(file.probes ? { probeInputs: expandProbes(file.probes) } : {}) });
+  const filled = chooseProbes(parsed.program, file);
   if ('problems' in filled) {
-    top.push(`## The reference gives no outcome for ${filled.problems.length} probe(s)`, '', ...filled.problems.slice(0, SAMPLE_PROBES).map((p) => `- ${p}`), '');
+    top.push(`## The reference gives no outcome for ${filled.problems.length} generated input(s)`, '', ...filled.problems.slice(0, SAMPLE_PROBES).map((p) => `- ${p}`), '');
     return { top, bottom };
   }
   const s = measureStrength(parsed.program, filled.file, conformance, { suggest: true });
@@ -144,6 +144,7 @@ function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', 
     top.push('## Mistakes the examples would miss', '', `None of the ${s.total} planted mistakes.`, '');
   }
   if (s.same.length > 0) top.push(`No input showed a difference for ${s.same.length} more: ${s.same.map((m) => `line ${m.line} \`${m.from}\` → \`${m.to}\``).join('; ')}.`, '');
+  if (s.probes !== null) top.push(`${s.probes[0]!.toUpperCase()}${s.probes.slice(1)}.`, '');
   if (s.untried > 0) top.push(`${s.untried} mistakes were not tried: the reference takes too many steps.`, '');
   return { top, bottom };
 }
@@ -180,13 +181,13 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
     out.push(
       '## Probes',
       '',
-      reference === undefined ? 'Generators (every site must give the same outcome for each probe):' : 'Generators (every site must give the outcome of the reference for each probe):',
+      reference === undefined ? 'Generators (every site must give the same outcome for each probe):' : 'Generators (`lock --accept` shares the probes out by outcome, and every site must give the outcome of the reference):',
       '',
       '```json',
       JSON.stringify(f.probes.generators, null, 2),
       '```',
       '',
-      `First ${sample.length} of ${f.probes.count} inputs:`,
+      reference === undefined ? `First ${sample.length} of ${f.probes.count} inputs:` : `${sample.length} inputs the generators make:`,
       '',
       ...sample.map((p) => `- ${p.id}: ${JSON.stringify(p.input)}`),
       '',

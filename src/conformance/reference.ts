@@ -65,13 +65,75 @@ export function withProbeOutcomes(program: Program | null, file: CaseFile): { fi
   return problems.length > 0 ? { problems } : { file: { ...file, probeInputs } };
 }
 
+/** Inputs drawn to choose the probes from; enough for an outcome one input in a few hundred has. */
+const MAX_DRAWN = 4000;
+const MAX_DRAW_STEPS = 10_000_000;
+
+/**
+ * The case file with its probes chosen and their outcomes filled in. Plain random inputs mostly stop at a rule's first
+ * check, so with a reference each outcome gets an equal share of the probes, as far as the generators make inputs for it.
+ */
+export function chooseProbes(program: Program | null, file: CaseFile): { file: CaseFile } | { problems: string[] } {
+  if (file.probes === undefined) return withProbeOutcomes(program, file);
+  const { count } = file.probes;
+  if (program === null) return { file: { ...file, probeInputs: expandProbes(file.probes) } };
+  const spent = { steps: 0 };
+  const seen = new Set<string>();
+  const byOutcome = new Map<string, unknown[]>();
+  const repeats: unknown[] = [];
+  const problems: string[] = [];
+  for (const [i, { input }] of expandProbes({ ...file.probes, count: Math.max(count, MAX_DRAWN) }).entries()) {
+    if (i >= count && spent.steps > MAX_DRAW_STEPS) break;
+    const key = canonicalJson(input);
+    if (seen.has(key)) {
+      repeats.push(input);
+      continue;
+    }
+    seen.add(key);
+    const a = answer(program, file, input, spent);
+    if ('error' in a) {
+      problems.push(`the reference gives no outcome for the generated input ${JSON.stringify(input)}: ${a.error}`);
+      continue;
+    }
+    const same = byOutcome.get(a.outcome);
+    if (same) same.push(input);
+    else byOutcome.set(a.outcome, [input]);
+  }
+  if (problems.length > 0) return { problems };
+  const chosen: unknown[] = [];
+  const queues = [...byOutcome.values()];
+  for (let round = 0; chosen.length < count && queues.some((q) => round < q.length); round++) {
+    for (const q of queues) if (round < q.length && chosen.length < count) chosen.push(q[round]);
+  }
+  // Generators with few possible inputs: the number of probes stays what the case set says.
+  chosen.push(...repeats.slice(0, count - chosen.length));
+  return withProbeOutcomes(program, { ...file, probeInputs: chosen.map((input, i) => ({ id: `p${i + 1}`, input })) });
+}
+
+/** `probes by outcome: value 21, reject:late 22; none reaches reject:odd`; null when no probe has an outcome. */
+export function probesLine(file: CaseFile): string | null {
+  const counts = new Map(file.outcomes.map((o) => [o, 0]));
+  let any = false;
+  for (const p of file.probeInputs ?? []) {
+    if (p.expect === undefined) continue;
+    any = true;
+    const o = typeof p.expect === 'string' ? p.expect : 'value';
+    counts.set(o, (counts.get(o) ?? 0) + 1);
+  }
+  if (!any) return null;
+  const reached = [...counts].filter(([, n]) => n > 0).map(([o, n]) => `${o} ${n}`);
+  // `reject` beside `reject:late` is only there for sites that cannot say more.
+  const never = [...counts].filter(([o, n]) => n === 0 && !file.outcomes.some((x) => x.startsWith(`${o}:`))).map(([o]) => o);
+  return `probes by outcome: ${reached.join(', ')}${never.length > 0 ? `; none reaches ${never.join(', ')}` : ''}`;
+}
+
 /** outside: the input is not one the rule's generators can make. */
 export type MissedMistake = { line: number; from: string; to: string; input: unknown; reference: Answer; mistake: Answer; outside: boolean; caughtByProbes: boolean };
 /**
  * total: planted mistakes that change some answer. byExamples / caught: how many of them the examples alone, and all
  * cases, would catch. same: mistakes for which no input showed a difference, left out of total. untried: mistakes left
  * out because the reference is too slow to try them all. sites: of is total without the mistakes a site's outcomeMap
- * cannot tell from the right answer.
+ * cannot tell from the right answer. probes: see `probesLine`.
  */
 export type Strength = {
   total: number;
@@ -81,6 +143,7 @@ export type Strength = {
   untried: number;
   sites: { site: string; caught: number; of: number }[];
   missed: MissedMistake[];
+  probes: string | null;
 };
 
 /** Counted in steps, not time, so the same files give the same numbers on every machine. */
@@ -105,7 +168,7 @@ export function measureStrength(
   const examples: Case[] = file.examples.filter((e) => e.offReference === undefined);
   const probes: Case[] = (file.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect }]));
   const pool = searchPool(program, file, spent);
-  const out: Strength = { total: 0, caught: 0, byExamples: 0, same: [], untried: 0, sites: conformance.siteIds.map((site) => ({ site, caught: 0, of: 0 })), missed: [] };
+  const out: Strength = { total: 0, caught: 0, byExamples: 0, same: [], untried: 0, sites: conformance.siteIds.map((site) => ({ site, caught: 0, of: 0 })), missed: [], probes: probesLine(file) };
   const mistakes = plantMistakes(program, file.outcomes);
 
   for (const [i, m] of mistakes.entries()) {
