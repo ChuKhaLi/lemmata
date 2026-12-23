@@ -45,11 +45,15 @@ const isGlobal = (e: ts.Expression): boolean => ts.isIdentifier(stripWrappers(e)
 
 /** The value is only tested for being there: `import.meta.env ? a : b` (vite defines it, plain Node does not). */
 function isAsked(n: ts.Expression): boolean {
-  const p = n.parent;
-  if (ts.isPrefixUnaryExpression(p) || ts.isTypeOfExpression(p) || ts.isIfStatement(p)) return true;
-  if (ts.isConditionalExpression(p)) return p.condition === n;
-  const logic = [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken];
-  return ts.isBinaryExpression(p) && logic.includes(p.operatorToken.kind);
+  let e: ts.Node = n;
+  while (ts.isParenthesizedExpression(e.parent) || ts.isAsExpression(e.parent) || ts.isNonNullExpression(e.parent) || ts.isSatisfiesExpression(e.parent)) e = e.parent;
+  const p = e.parent;
+  if (ts.isPrefixUnaryExpression(p) || ts.isTypeOfExpression(p) || ts.isIfStatement(p) || ts.isWhileStatement(p)) return true;
+  if (ts.isConditionalExpression(p)) return p.condition === e;
+  if (ts.isCallExpression(p)) return ts.isIdentifier(p.expression) && p.expression.text === 'Boolean';
+  const K = ts.SyntaxKind;
+  const asks = [K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsToken];
+  return ts.isBinaryExpression(p) && asks.includes(p.operatorToken.kind);
 }
 
 /** The text is what something is searched for or compared with. */
@@ -159,10 +163,20 @@ function functionAround(node: ts.Node): ts.Node {
   return f;
 }
 
-/** Holds a `return`, `break` or `continue` of its own (not one of a function inside it). A `throw` ends the matter there. */
-function leavesEarly(n: ts.Node): boolean {
-  if (ts.isReturnStatement(n) || ts.isBreakStatement(n) || ts.isContinueStatement(n)) return true;
-  return ts.isFunctionLike(n) ? false : (ts.forEachChild(n, (c) => leavesEarly(c) || undefined) ?? false);
+/** Takes control past the statement: `return`, a `break` or `continue` out of it, or a `throw` its function catches. */
+function leavesEarly(s: ts.Node): boolean {
+  let caught = false;
+  for (let n = s; n.parent && !ts.isFunctionLike(n); n = n.parent) if (ts.isTryStatement(n.parent) && n.parent.catchClause && n.parent.tryBlock === n) caught = true;
+  // breaks, continues: whether one here would leave `s`; a label may lead anywhere.
+  const leaves = (n: ts.Node, breaks: boolean, continues: boolean): boolean => {
+    if (ts.isReturnStatement(n) || (caught && ts.isThrowStatement(n))) return true;
+    if (ts.isBreakStatement(n)) return breaks || !!n.label;
+    if (ts.isContinueStatement(n)) return continues || !!n.label;
+    if (ts.isFunctionLike(n)) return false;
+    const loop = ts.isIterationStatement(n, false);
+    return ts.forEachChild(n, (c) => leaves(c, breaks && !loop && !ts.isSwitchStatement(n), continues && !loop) || undefined) ?? false;
+  };
+  return leaves(s, true, true);
 }
 
 /** The statement; when an `if` or `switch` leaves early, all that follows depends on it too, so the function around it. */
@@ -171,10 +185,10 @@ function decidedBy(node: ts.Node): ts.Node {
   return (ts.isIfStatement(s) || ts.isSwitchStatement(s)) && leavesEarly(s) ? functionAround(s) : s;
 }
 
-/** Every identifier of the file by its text, for one pass over many findings. */
-type NameIndex = Map<string, ts.Identifier[]>;
+/** Every identifier of the file by its text, and where each is bound once that was looked up: shared by all findings. */
+type NameIndex = { names: Map<string, ts.Identifier[]>; scopes: Map<ts.Identifier, ts.Node | undefined> };
 function indexNames(sf: ts.SourceFile): NameIndex {
-  const index: NameIndex = new Map();
+  const index: NameIndex['names'] = new Map();
   const walk = (n: ts.Node): void => {
     if (ts.isIdentifier(n)) {
       const same = index.get(n.text);
@@ -184,7 +198,7 @@ function indexNames(sf: ts.SourceFile): NameIndex {
     ts.forEachChild(n, walk);
   };
   walk(sf);
-  return index;
+  return { names: index, scopes: new Map() };
 }
 
 /** `x` in `a.x`, `{ x: 1 }`, `{ x: y } = a`: the name of a member, not a use of a variable. */
@@ -197,10 +211,16 @@ const isMemberName = (n: ts.Identifier): boolean =>
 function namesGiven(s: ts.Node): ts.Identifier[] {
   const out: ts.Identifier[] = [];
   const pattern = (b: ts.BindingName): void => (ts.isIdentifier(b) ? void out.push(b) : b.elements.forEach((e) => ts.isBindingElement(e) && pattern(e.name)));
+  // `x = ...`, `[x] = ...`, `({ a: x } = ...)`
+  const target = (e: ts.Expression): void => {
+    if (ts.isIdentifier(e)) out.push(e);
+    else if (ts.isArrayLiteralExpression(e)) e.elements.forEach(target);
+    else if (ts.isObjectLiteralExpression(e)) e.properties.forEach((p) => (ts.isPropertyAssignment(p) ? target(p.initializer) : ts.isShorthandPropertyAssignment(p) ? void out.push(p.name) : undefined));
+  };
   const walk = (n: ts.Node): void => {
     if (ts.isFunctionLike(n)) return;
     if (ts.isVariableStatement(n)) n.declarationList.declarations.forEach((d) => pattern(d.name));
-    if (ts.isBinaryExpression(n) && ts.isIdentifier(n.left) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) out.push(n.left);
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
     ts.forEachChild(n, walk);
   };
   walk(s);
@@ -208,26 +228,33 @@ function namesGiven(s: ts.Node): ts.Identifier[] {
 }
 
 /**
- * The name of the function around a statement, when what it returns is the answer itself: the statement is its `return`,
- * or all it ever returns is true or false. member: a method or getter, used as `x.name`.
+ * The function around a statement, when what it returns is the answer itself: the statement is its `return`, or all it
+ * ever returns are constants (true or false, 'test' or 'prod'). name: null for a function without one, whose result goes
+ * to the statement it stands in. member: a method or getter, used as `x.name`.
  */
-function answeringFunction(s: ts.Node): { name: ts.Identifier; member: boolean } | null {
+function answeringFunction(s: ts.Node): { fn: ts.Node; name: ts.Identifier | null; member: boolean } | null {
   const f = functionAround(s);
   if (!ts.isFunctionLike(f)) return null;
-  const returns: ts.ReturnStatement[] = [];
+  const found: ts.ReturnStatement[] = [];
   const walk = (n: ts.Node): void => {
     if (n !== f && ts.isFunctionLike(n)) return;
-    if (ts.isReturnStatement(n)) returns.push(n);
+    if (ts.isReturnStatement(n)) found.push(n);
     ts.forEachChild(n, walk);
   };
   walk(f);
-  const isAnswer = (e: ts.Expression | undefined): boolean => e?.kind === ts.SyntaxKind.TrueKeyword || e?.kind === ts.SyntaxKind.FalseKeyword;
-  if (!ts.isReturnStatement(s) && !(returns.length > 0 && returns.every((x) => isAnswer(x.expression)))) return null;
-  if (ts.isFunctionDeclaration(f)) return f.name ? { name: f.name, member: false } : null;
-  if ((ts.isMethodDeclaration(f) || ts.isGetAccessor(f)) && ts.isIdentifier(f.name)) return { name: f.name, member: true };
+  const isConstant = (e: ts.Expression | undefined): boolean => {
+    const x = e && stripWrappers(e);
+    if (!x) return true;
+    if (ts.isPrefixUnaryExpression(x) || ts.isVoidExpression(x)) return isConstant(ts.isVoidExpression(x) ? undefined : x.operand);
+    return ts.isLiteralExpression(x) || (ts.isIdentifier(x) && x.text === 'undefined') || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(x.kind);
+  };
+  if (!ts.isReturnStatement(s) && !(found.some((x) => x.expression) && found.every((x) => isConstant(x.expression)))) return null;
+  if (ts.isFunctionDeclaration(f)) return { fn: f, name: f.name ?? null, member: false };
+  if ((ts.isMethodDeclaration(f) || ts.isGetAccessor(f)) && ts.isIdentifier(f.name)) return { fn: f, name: f.name, member: true };
   const p = f.parent as ts.Node | undefined;
-  if (p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) return { name: p.name, member: false };
-  return p && (ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) && ts.isIdentifier(p.name) ? { name: p.name, member: true } : null;
+  if (p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) return { fn: f, name: p.name, member: false };
+  if (p && (ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) && ts.isIdentifier(p.name)) return { fn: f, name: p.name, member: true };
+  return { fn: f, name: null, member: false };
 }
 
 /**
@@ -236,20 +263,24 @@ function answeringFunction(s: ts.Node): { name: ts.Identifier; member: boolean }
  * decision merely calls.
  */
 function coveredBy(node: ts.Node, index: NameIndex): ts.Node[] {
+  const scopeOf = (id: ts.Identifier): ts.Node | undefined => {
+    if (!index.scopes.has(id)) index.scopes.set(id, bindingScopeOf(id));
+    return index.scopes.get(id);
+  };
   const covers = new Set<ts.Node>();
   const done = new Set<ts.Node>();
   const known = new Set<string>();
   const queue: ts.Node[] = [node];
   const follow = (name: ts.Identifier, member: boolean): void => {
     // Used nowhere else: no need to find out where it is bound, which walks the whole file.
-    if ((index.get(name.text)?.length ?? 0) < 2) return;
-    const scope = member ? undefined : bindingScopeOf(name);
+    if ((index.names.get(name.text)?.length ?? 0) < 2) return;
+    const scope = member ? undefined : scopeOf(name);
     const key = `${member ? '.' : (scope?.pos ?? -1) + ':' + (scope?.end ?? -1) + ' '}${name.text}`;
     if (known.has(key)) return;
     known.add(key);
-    for (const use of index.get(name.text) ?? []) {
+    for (const use of index.names.get(name.text) ?? []) {
       if (use === name) continue;
-      if (member ? ts.isPropertyAccessExpression(use.parent) && use.parent.name === use : !isMemberName(use) && bindingScopeOf(use) === scope) queue.push(use);
+      if (member ? ts.isPropertyAccessExpression(use.parent) && use.parent.name === use : !isMemberName(use) && scopeOf(use) === scope) queue.push(use);
     }
   };
   while (queue.length > 0) {
@@ -260,7 +291,9 @@ function coveredBy(node: ts.Node, index: NameIndex): ts.Node[] {
     covers.add(decidedBy(n));
     for (const name of namesGiven(s)) follow(name, false);
     const f = answeringFunction(s);
-    if (f) follow(f.name, f.member);
+    if (f?.name) follow(f.name, f.member);
+    // `(() => { return ... })()`, `once(() => { return ... })`
+    else if (f && (ts.isArrowFunction(f.fn) || ts.isFunctionExpression(f.fn))) queue.push(f.fn.parent);
     if (ts.isImportDeclaration(s)) {
       const c = s.importClause;
       if (c?.name) follow(c.name, false);

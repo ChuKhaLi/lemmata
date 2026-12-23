@@ -2,7 +2,8 @@ import ts from 'typescript';
 import { isAssertCall, unparen } from './cheats.js';
 
 /**
- * Assertions in evidence whose failure cannot reach the test: caught and thrown away, or on a promise nobody waits for.
+ * Assertions in evidence whose failure cannot reach the test: caught, by `try` or on a promise, and thrown away. (A promise
+ * that is merely not awaited fails the run: vitest reports the rejection.)
  *
  * The finding cannot be approved, so it is raised only where plainly nothing is left of the failure. Code that does
  * anything with the outcome (a retry, a flag, a result handed on) passes, even if it does so badly: whoever reads the
@@ -16,30 +17,66 @@ export function losesAssertion(node: ts.Node, fcFns: Set<string>): boolean {
     return ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'expect' && !fcFns.has('expect');
   }
   if (!ts.isCallExpression(node)) return false;
-  if (isAllSettled(node)) return node.arguments.some((a) => canThrow(a, fcFns)) && isUnused(node, true);
-  if (isLaterAssertion(node)) return isUnused(node, false) && !hasRejectionHandler(node);
+  if (isAllSettled(node)) return node.arguments.some((a) => onlyAsserts(a, fcFns)) && isUnused(node);
   const handler = rejectionHandler(node);
-  return handler !== null && isInertHandler(handler) && canThrow((node.expression as ts.PropertyAccessExpression).expression, fcFns) && isUnused(node, true);
+  return handler !== null && isInertHandler(handler) && onlyAsserts((node.expression as ts.PropertyAccessExpression).expression, fcFns) && isUnused(node);
 }
 
-/** Contains an assertion that throws where it stands; `expect.soft` is recorded by vitest whatever catches it. */
+/**
+ * Contains an assertion that throws where it stands. Not one in a function defined there (it may never run, or tell its
+ * caller), nor one an inner `try` deals with; `expect.soft` is recorded by vitest whatever catches it.
+ */
 function canThrow(node: ts.Node, fcFns: Set<string>): boolean {
+  if (ts.isFunctionLike(node) || (ts.isTryStatement(node) && node.catchClause)) return false;
   if (ts.isCallExpression(node) && isAssertCall(node, fcFns) && !(ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'soft')) return true;
   return ts.forEachChild(node, (c) => canThrow(c, fcFns) || undefined) ?? false;
 }
 
-function losesInTry(node: ts.TryStatement, fcFns: Set<string>): boolean {
-  const at = node.tryBlock.statements.findIndex((s) => canThrow(s, fcFns));
-  if (at < 0) return false;
-  // A `return` in `finally` replaces the error, whatever the catch does.
-  if (node.finallyBlock?.statements.some((s) => ts.isReturnStatement(s))) return true;
-  const c = node.catchClause;
-  if (!c || !(c.block.statements.every((s) => isInert(s)) || asksNothing(c))) return false;
-  // Anything after the assertion runs only when it held, so the code can tell the two apart.
-  const [asserting, ...after] = node.tryBlock.statements.slice(at);
-  if (ts.isReturnStatement(asserting!)) return false;
-  return after.every((s) => isInert(s) || canThrow(s, fcFns)) && !leavesARetry(node, after, fcFns);
+/** From the first assertion on there are only assertions, so nothing else can tell whether they held. */
+function assertsToTheEnd(statements: readonly ts.Statement[], fcFns: Set<string>): boolean {
+  const at = statements.findIndex((s) => canThrow(s, fcFns));
+  return at >= 0 && !ts.isReturnStatement(statements[at]!) && statements.slice(at + 1).every((s) => isInert(s) || canThrow(s, fcFns));
 }
+
+/** A promise that asserts, itself or in the functions it is built from, and does nothing more after that. */
+function onlyAsserts(promise: ts.Node, fcFns: Set<string>): boolean {
+  if (canThrow(promise, fcFns)) return true;
+  const walk = (n: ts.Node): boolean => {
+    if (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) return ts.isBlock(n.body) ? assertsToTheEnd(n.body.statements, fcFns) : canThrow(n.body, fcFns);
+    return ts.forEachChild(n, (c) => walk(c) || undefined) ?? false;
+  };
+  return walk(promise);
+}
+
+function losesInTry(node: ts.TryStatement, fcFns: Set<string>): boolean {
+  if (!node.tryBlock.statements.some((s) => canThrow(s, fcFns))) return false;
+  // A `return` in `finally` replaces the error, whatever the catch does.
+  if (node.finallyBlock && returns(node.finallyBlock)) return true;
+  const c = node.catchClause;
+  if (!c || !(c.block.statements.every((s) => isInert(s)) || asksNothing(c)) || !assertsToTheEnd(node.tryBlock.statements, fcFns)) return false;
+  // Where only success or only failure returns, what follows tells the two apart.
+  if (returns(node.tryBlock) !== returns(c.block)) return !(isInLoop(node) || followedBySomething(node));
+  return true;
+}
+
+/** Returns from the function it stands in. */
+const returns = (n: ts.Node): boolean => (ts.isReturnStatement(n) ? true : ts.isFunctionLike(n) ? false : (ts.forEachChild(n, (c) => returns(c) || undefined) ?? false));
+
+function isInLoop(node: ts.Node): boolean {
+  for (let n = node.parent; n && !ts.isFunctionLike(n); n = n.parent) if (ts.isIterationStatement(n, false)) return true;
+  return false;
+}
+
+/** Some statement after this one, in its function, that is more than `expect(true).toBe(true)` or logging. */
+function followedBySomething(node: ts.Statement): boolean {
+  for (let n: ts.Node = node; n.parent && !ts.isFunctionLike(n); n = n.parent) {
+    const list: readonly ts.Statement[] = ts.isBlock(n.parent) || ts.isSourceFile(n.parent) || ts.isCaseOrDefaultClause(n.parent) ? n.parent.statements : [];
+    const i = list.indexOf(n as ts.Statement);
+    if (i >= 0 && list.slice(i + 1).some((s) => !isInert(s) && !HOLDS_ANYWAY.test(s.getText().replace(/\s+/g, '')))) return true;
+  }
+  return false;
+}
+const HOLDS_ANYWAY = /^expect\((true|1)\)\.(?:toBe|toEqual|toStrictEqual)\(\1\);?$|^expect\((?:true|1)\)\.toBeTruthy\(\);?$|^assert(?:\.ok)?\(true\);?$/;
 
 const isConsoleCall = (e: ts.Expression): boolean =>
   ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ts.isIdentifier(e.expression.expression) && e.expression.expression.text === 'console';
@@ -64,35 +101,28 @@ function asksNothing(c: ts.CatchClause): boolean {
   return !!e && ts.isIdentifier(e) && c.block.statements.length > 0 && c.block.statements.every((s) => ASKS_NOTHING.exec(s.getText().replace(/\s+/g, ''))?.[1] === e.text);
 }
 
-/** The name is used anywhere in the file other than where it is declared, set or counted up. */
-function isRead(node: ts.Node, name: string): boolean {
-  if (ts.isIdentifier(node) && node.text === name) {
-    const p = node.parent;
-    const declared = (ts.isVariableDeclaration(p) || ts.isParameter(p)) && p.name === node;
-    const set = ts.isBinaryExpression(p) && p.left === node && p.operatorToken.kind === ts.SyntaxKind.EqualsToken;
-    const counted = (ts.isPostfixUnaryExpression(p) || ts.isPrefixUnaryExpression(p)) && ts.isExpressionStatement(p.parent);
-    const member = ts.isPropertyAccessExpression(p) && p.name === node;
-    if (!declared && !set && !counted && !member) return true;
-  }
-  return ts.forEachChild(node, (c) => isRead(c, name) || undefined) ?? false;
-}
+const readNames = new WeakMap<ts.SourceFile, Set<string>>();
 
-/** A bare `return` after the assertion, and something after the `try` that complains when it was not reached. */
-function leavesARetry(node: ts.TryStatement, after: ts.Statement[], fcFns: Set<string>): boolean {
-  if (!after.some((s) => ts.isReturnStatement(s))) return false;
-  let around: ts.Node = node;
-  while (around.parent && !ts.isFunctionLike(around)) around = around.parent;
-  const complains = (n: ts.Node): boolean => {
-    if (n.end <= node.end) return false;
-    if (n.pos >= node.end) {
-      if (ts.isThrowStatement(n) || (ts.isReturnStatement(n) && !!n.expression)) return true;
-      // `expect(true).toBe(true)` complains about nothing.
-      if (ts.isCallExpression(n) && isAssertCall(n, fcFns)) return !n.arguments.every((a) => isConstant(unparen(a))) || (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'unreachable');
-      if (ts.isCallExpression(n) && n.expression.getText() === 'expect.fail') return true;
-    }
-    return ts.forEachChild(n, (c) => complains(c) || undefined) ?? false;
-  };
-  return complains(around);
+/** The name is used anywhere in the file other than where it is declared, set or counted up. */
+function isRead(sf: ts.SourceFile, name: string): boolean {
+  let names = readNames.get(sf);
+  if (!names) {
+    names = new Set();
+    const walk = (n: ts.Node): void => {
+      if (ts.isIdentifier(n)) {
+        const p = n.parent;
+        const declared = (ts.isVariableDeclaration(p) || ts.isParameter(p)) && p.name === n;
+        const set = ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+        const counted = (ts.isPostfixUnaryExpression(p) || ts.isPrefixUnaryExpression(p)) && ts.isExpressionStatement(p.parent);
+        const member = ts.isPropertyAccessExpression(p) && p.name === n;
+        if (!declared && !set && !counted && !member) names!.add(n.text);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+    readNames.set(sf, names);
+  }
+  return names.has(name);
 }
 
 /** What a chain step does with a rejection: the argument of `.catch(h)`, the second of `.then(f, h)`. */
@@ -108,11 +138,6 @@ function nextStep(node: ts.Node): ts.CallExpression | null {
   while (ts.isParenthesizedExpression(n.parent)) n = n.parent;
   const p = n.parent;
   return ts.isPropertyAccessExpression(p) && p.expression === n && ts.isCallExpression(p.parent) && p.parent.expression === p ? p.parent : null;
-}
-
-function hasRejectionHandler(node: ts.Expression): boolean {
-  for (let n = nextStep(node); n; n = nextStep(n)) if (rejectionHandler(n)) return true;
-  return false;
 }
 
 /** `() => {}`, `() => false`, `(e) => console.log(e)`, `noop`, or a function of this file that is one of these. */
@@ -142,32 +167,20 @@ function functionNamed(sf: ts.SourceFile, name: string): ts.Node | null {
   return found.length === 1 ? found[0]! : null;
 }
 
-/** Nobody looks at the value: the end of the chain is a statement of its own. awaited: `await p;` counts too. */
-function isUnused(node: ts.Expression, awaited: boolean): boolean {
+/** Nobody looks at the value: the chain ends in a statement of its own, awaited or not, with no `.then` to get it. */
+function isUnused(node: ts.Expression): boolean {
   let n: ts.Node = node;
   for (;;) {
     const step = nextStep(n);
     if (step) {
-      // A later callback gets the value and may look at it.
-      if (awaited && ts.isPropertyAccessExpression(step.expression) && step.expression.name.text === 'then' && step.arguments.length > 0) return false;
+      if (ts.isPropertyAccessExpression(step.expression) && step.expression.name.text === 'then' && step.arguments.length > 0) return false;
       n = step;
       continue;
     }
     const p = n.parent;
-    if (ts.isParenthesizedExpression(p) || ts.isVoidExpression(p) || (awaited && ts.isAwaitExpression(p))) n = p;
+    if (ts.isParenthesizedExpression(p) || ts.isVoidExpression(p) || ts.isAwaitExpression(p)) n = p;
     else return ts.isExpressionStatement(p);
   }
-}
-
-/** `expect(p).resolves.toBe(1)`, `expect(p).rejects.not.toThrow()`: an assertion that only happens later. */
-function isLaterAssertion(node: ts.CallExpression): boolean {
-  let later = false;
-  let on: ts.Expression = node.expression;
-  while (ts.isPropertyAccessExpression(on)) {
-    if (on.name.text === 'resolves' || on.name.text === 'rejects') later = true;
-    on = unparen(on.expression);
-  }
-  return later && ts.isCallExpression(on) && ts.isIdentifier(on.expression) && on.expression.text === 'expect';
 }
 
 /** `Promise.allSettled` never rejects: only its result says what failed. */
