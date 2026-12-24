@@ -1,0 +1,23 @@
+/** A value that stands for every value the range allows: a term of the solver, and what kind of value it is. */
+export class Sym {
+  constructor(readonly sort: 'int' | 'bool' | 'text', readonly term: unknown) {}
+}
+
+/** A text lemmata does not follow, such as one with a symbolic number written into it. Deciding on it stops the proof. */
+export const OPAQUE: unique symbol = Symbol('a text that is not followed');
+
+/** int: exact whole numbers. rem, floor, ceil and trunc mean what JavaScript's `%` and Math functions do. */
+export type SolverOp =
+  | 'add' | 'sub' | 'mul' | 'rem' | 'floor' | 'ceil' | 'trunc' | 'lt' | 'le' | 'eq' | 'not' | 'and' | 'or' | 'ite'
+  | 'length' | 'concat' | 'includes' | 'startsWith' | 'endsWith';
+
+export interface Solver {
+  fresh(sort: Sym['sort'], name: string): Sym;
+  lit(v: number | boolean | string): Sym;
+  op(name: SolverOp, ...args: Sym[]): Sym;
+  /** Whether some input on this path satisfies it (without one: whether the path has any input). Throws when unknown. */
+  possible(cond?: Sym): Promise<boolean>;
+}
+
+/** What following one path needs. decide: picks a branch some input takes and keeps to it. */
+export type Path = { solver: Solver; decide(cond: Sym): Promise<boolean>; steps: { left: number } };

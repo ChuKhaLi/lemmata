@@ -132,7 +132,7 @@ function jsSibling(file: string): string | null {
 const MODULE_EXTS = ['.mjs', '.js', '.cjs', '.jsx', '.mts', '.ts', '.cts', '.tsx'];
 
 /** Other existing files that share a TS source's stem and could be loaded in its place. */
-function sameStemSiblings(file: string): string[] {
+export function sameStemSiblings(file: string): string[] {
   const stem = file.replace(TS_SOURCE, '');
   const out: string[] = [];
   for (const ext of MODULE_EXTS) {

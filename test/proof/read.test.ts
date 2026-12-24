@@ -93,6 +93,10 @@ describe('readLink: code it refuses', () => {
     ['import *', `import * as g from './g';\n${fn('return g.g(1);')}`, /import \*/, { 'src/g.ts': 'export const g = (x: number) => x;' }],
     ['a file that is not TypeScript', `import { g } from './g.js';\n${fn('return g(1);')}`, /TypeScript/, { 'src/g.js': 'export const g = (x) => x;' }],
     ['a missing export', `import { h } from './g';\n${fn('return h(1);')}`, /no export h/, { 'src/g.ts': 'export const g = 1;' }],
+    ['a namespace that hides a global', fn('return Math.max(1, 2);', 'namespace Math { export const max = (a: number, b: number) => a; }'), /Math/],
+    ['a hoisted var that hides a global', fn('return Math.max(1, 2);', 'if (true) { var Math: any = { max: () => 9 }; }'), /Math/],
+    ['import x = require', fn('return Math.max(1, 2);', "import Math = require('./g');"), /Math/, { 'src/g.ts': 'export const max = 1;' }],
+    ['a file beside the source the runner may load instead', `import { g } from './g';\n${fn('return g(1);')}`, /src\/g\.js.*beside/, { 'src/g.ts': 'export const g = (x: number) => x;', 'src/g.js': 'export const g = (x) => x + 1;' }],
     ['a syntax error', 'export function f(input: any { return 1; }', /src\/f\.ts:1/],
   ])('%s', (_name, source, why, more) => {
     const problems = problemsOf(f(source, more));
@@ -120,6 +124,10 @@ describe('readLink: constants another place changes', () => {
     ['sort', "import { LIMITS } from './limits';\nexport const s = LIMITS.sort();", 2],
     ['Object.assign', "import { LIMITS } from './limits';\nObject.assign(LIMITS, [9]);", 2],
     ['through import *', "import * as C from './limits';\nC.LIMITS.push(4);", 2],
+    ['a computed method', "import { LIMITS } from './limits';\nLIMITS['push'](4);", 2],
+    ['a method picked at run time', "import { LIMITS } from './limits';\nexport const g = (k: 'push') => LIMITS[k](4);", 2],
+    ['a method in parentheses', "import { LIMITS } from './limits';\n(LIMITS.push)(4);", 2],
+    ['a method borrowed with call', "import { LIMITS } from './limits';\nArray.prototype.push.call(LIMITS, 4);", 2],
     ['through a renamed re-export', "import { Q } from './again';\nQ.push(4);", 2],
   ])('%s', (_name, text, line) => {
     const problems = problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/again.ts': "export { LIMITS as Q } from './limits';", 'src/other.ts': text }));
@@ -128,6 +136,16 @@ describe('readLink: constants another place changes', () => {
 
   it('changed in its own file', () => {
     expect(problemsOf(f(SOURCE, { 'src/limits.ts': `${LIMITS}\nexport const add = (n: number) => { LIMITS.push(n); };` })).join()).toMatch(/src\/limits\.ts:2 changes/);
+  });
+
+  it('changed through a default export, whose importers never say the name', () => {
+    const files = { 'src/limits.ts': 'const LIMITS = [1, 2, 3];\nexport { LIMITS };\nexport default LIMITS;', 'src/other.ts': "import caps from './limits';\ncaps.push(4);" };
+    expect(problemsOf(f(SOURCE, files))).toEqual([expect.stringMatching(/^src\/other\.ts:2 changes/)]);
+  });
+
+  it('changed by a file the search would skip as test code, when the proof itself reads that file', () => {
+    const files = { 'src/limits.ts': LIMITS, 'src/fixtures/g.ts': "import { LIMITS } from '../limits';\nexport const g = (x: number) => x;\nLIMITS.push(4);" };
+    expect(problemsOf(f(`import { g } from './fixtures/g';\nimport { LIMITS } from './limits';\n${fn('return g(1) + LIMITS[0];')}`, files)).join()).toMatch(/src\/fixtures\/g\.ts:3 changes/);
   });
 
   it('is not misled by a local of the same name, a reader or a test', () => {

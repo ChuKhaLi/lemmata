@@ -50,6 +50,8 @@ class Reader {
   private readonly open: string[] = [];
   private readonly done = new Set<string>();
   private readonly checked = new Set<string>();
+  /** Constants that hold objects or lists: whether anything changes them is asked once every file is known. */
+  private readonly fixed: Found[] = [];
   private file = '';
   private depth = 0;
 
@@ -66,6 +68,10 @@ class Reader {
     }
     const maxItems = this.cap(sf);
     this.need(entry);
+    for (const c of this.fixed) {
+      const changed = this.modules.changed(c.file, c.name);
+      if (changed) this.problems.push(changed);
+    }
     if (this.problems.length > 0) return { problems: this.problems };
     return { code: { entry: `${this.link}#link`, functions: this.functions, constants: this.constants, classes: this.classes, files: [...this.modules.read].sort(), maxItems } };
   }
@@ -133,10 +139,7 @@ class Reader {
         else {
           const value = this.expr(init, null);
           this.constants.set(id, value);
-          if (value.k !== 'lit') {
-            const changed = this.modules.changed(found.file, found.name);
-            if (changed) this.problems.push(changed);
-          }
+          if (value.k !== 'lit') this.fixed.push(found);
         }
       }
     });

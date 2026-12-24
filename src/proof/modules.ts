@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { globSync } from 'tinyglobby';
 import ts from 'typescript';
-import { DECL, isTestCode, loadOptions, resolveImport } from '../evidence/imports.js';
+import { DECL, isTestCode, loadOptions, resolveImport, sameStemSiblings } from '../evidence/imports.js';
 
 export type Problem = { file: string; line: number; why: string };
 
@@ -36,6 +36,15 @@ type File = {
 
 const has = (n: ts.Node, kind: ts.SyntaxKind): boolean => ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === kind);
 
+const boundNames = (n: ts.BindingName): string[] => (ts.isIdentifier(n) ? [n.text] : n.elements.flatMap((e) => (ts.isBindingElement(e) ? boundNames(e.name) : [])));
+
+function hoisted(n: ts.Node): string[] {
+  if (ts.isFunctionLike(n) || ts.isClassLike(n) || ts.isModuleDeclaration(n)) return [];
+  const own = ts.isVariableDeclarationList(n) && (n.flags & ts.NodeFlags.BlockScoped) === 0 ? n.declarations.flatMap((d) => boundNames(d.name)) : [];
+  ts.forEachChild(n, (c) => void own.push(...hoisted(c)));
+  return own;
+}
+
 function index(rel: string, sf: ts.SourceFile): File {
   const f: File = { rel, sf, names: new Map(), exports: new Map(), stars: [] };
   const put = (name: string, top: Top, s: ts.Statement): void => {
@@ -51,13 +60,7 @@ function index(rel: string, sf: ts.SourceFile): File {
     else if (ts.isVariableStatement(s)) {
       const constant = (s.declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const;
       for (const d of s.declarationList.declarations) {
-        const names: string[] = [];
-        const walk = (n: ts.BindingName): void => {
-          if (ts.isIdentifier(n)) names.push(n.text);
-          else for (const e of n.elements) if (ts.isBindingElement(e)) walk(e.name);
-        };
-        walk(d.name);
-        for (const n of names) {
+        for (const n of boundNames(d.name)) {
           const plain = constant && ts.isIdentifier(d.name) && d.initializer !== undefined;
           put(n, plain ? { k: 'const', node: d } : { k: 'other', what: constant ? 'a constant taken out of another value' : 'a top-level let or var, which can change' }, s);
         }
@@ -79,6 +82,10 @@ function index(rel: string, sf: ts.SourceFile): File {
         }
       }
     } else if (ts.isExportAssignment(s) && ts.isIdentifier(s.expression)) f.exports.set('default', { local: s.expression.text });
+    else if (ts.isModuleDeclaration(s) && ts.isIdentifier(s.name)) put(s.name.text, { k: 'other', what: 'a namespace' }, s);
+    else if (ts.isImportEqualsDeclaration(s)) put(s.name.text, { k: 'other', what: 'an `import =`' }, s);
+    // A `var` in a nested statement belongs to the whole file, and hides a global of that name.
+    if (!ts.isVariableStatement(s)) for (const n of hoisted(s)) f.names.set(n, { k: 'other', what: 'a top-level let or var, which can change' });
   }
   return f;
 }
@@ -118,6 +125,8 @@ export class Modules {
     if (rel.split('/').includes('node_modules')) return { why: `uses ${spec}, a package; a proof reads only the repo's own source` };
     if (this.generated.has(fold(rel))) return { why: `imports ${rel}, a generated file (verify.buildOutputs)` };
     if (DECL.test(rel) || !/\.[cm]?tsx?$/.test(rel)) return { why: `imports ${rel}, which is not TypeScript source` };
+    const beside = sameStemSiblings(path.join(this.root, rel))[0];
+    if (beside !== undefined) return { why: `imports ${rel}, but ${posix(path.relative(this.root, beside))} stands beside it and may be what runs` };
     return { file: rel };
   }
 
@@ -161,15 +170,22 @@ export class Modules {
     // A module can export the constant again under a new name, which its importers then use.
     const spellings = new Set([name]);
     const all = this.sources();
+    // Importers of a default export need not say the constant's name anywhere.
+    let anyName = false;
+    const says = (text: string): boolean => anyName || [...spellings].some((s) => text.includes(s));
     for (let before = 0; before < spellings.size; ) {
       before = spellings.size;
       for (const { rel, text } of all) {
-        if (![...spellings].some((s) => text.includes(s))) continue;
-        for (const exportedAs of this.file(rel).exports.keys()) if (!spellings.has(exportedAs) && exportedAs !== 'default' && this.means(this.exported(rel, exportedAs, new Set()), id)) spellings.add(exportedAs);
+        if (!says(text)) continue;
+        for (const as of this.file(rel).exports.keys()) {
+          if (spellings.has(as) || !this.means(this.exported(rel, as, new Set()), id)) continue;
+          spellings.add(as);
+          if (as === 'default') anyName = true;
+        }
       }
     }
     for (const { rel, text } of all) {
-      if (![...spellings].some((s) => text.includes(s))) continue;
+      if (!says(text)) continue;
       const f = this.file(rel);
       const locals = new Set<string>();
       const spaces = new Map<string, string>();
@@ -204,19 +220,28 @@ export class Modules {
   }
 
   private cached: { rel: string; text: string }[] | null = null;
-  /** Every source file of the repo that ships: tests change constants only while they run. */
+  /** Every source file that ships (tests change constants only while they run), and every file the proof itself read. */
   private sources(): { rel: string; text: string }[] {
-    this.cached ??= globSync(['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'], { cwd: this.root, ignore: ['**/node_modules/**', '**/*.d.ts', '**/.*/**'], onlyFiles: true })
+    const shipped = (this.cached ??= globSync(['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'], { cwd: this.root, ignore: ['**/node_modules/**', '**/*.d.ts', '**/.*/**'], onlyFiles: true })
       .map(posix)
       .filter((f) => !isTestCode(f))
       .sort()
-      .map((rel) => ({ rel, text: readFileSync(path.join(this.root, rel), 'utf8') }));
-    return this.cached;
+      .map((rel) => ({ rel, text: readFileSync(path.join(this.root, rel), 'utf8') })));
+    const listed = new Set(shipped.map((f) => f.rel));
+    return [...shipped, ...[...this.read].filter((f) => !listed.has(f)).map((rel) => ({ rel, text: this.file(rel).sf.text }))];
   }
 }
 
 const CHANGERS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'set', 'add', 'delete', 'clear']);
 const OBJECT_CHANGERS = new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf']);
+
+/** `on.name` or `on['name']`, through parentheses and type syntax; name null when it is computed. */
+function access(n: ts.Expression): { on: ts.Expression; name: string | null } | null {
+  while (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n)) n = n.expression;
+  if (ts.isPropertyAccessExpression(n)) return { on: n.expression, name: n.name.text };
+  if (ts.isElementAccessExpression(n)) return { on: n.expression, name: ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : null };
+  return null;
+}
 
 /** The value a chain of field accesses starts from: `A` in `A[0].b!.c`. */
 function startOf(n: ts.Expression, is: (n: ts.Node) => boolean): boolean {
@@ -233,12 +258,14 @@ function firstChange(sf: ts.SourceFile, is: (n: ts.Node) => boolean): ts.Node | 
     if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstAssignment && n.operatorToken.kind <= K.LastAssignment) return targets(n.left);
     if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === K.PlusPlusToken || n.operator === K.MinusMinusToken)) return startOf(n.operand as ts.Expression, is);
     if (ts.isDeleteExpression(n)) return startOf(n.expression, is);
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
-      const { expression: on, name } = n.expression;
-      if (CHANGERS.has(name.text) && startOf(on, is)) return true;
-      return ts.isIdentifier(on) && (on.text === 'Object' || on.text === 'Reflect') && OBJECT_CHANGERS.has(name.text) && n.arguments[0] !== undefined && startOf(n.arguments[0], is);
-    }
-    return false;
+    if (!ts.isCallExpression(n)) return false;
+    const callee = access(n.expression);
+    if (!callee) return false;
+    const first = n.arguments[0] !== undefined && startOf(n.arguments[0], is);
+    // `LIMITS[k](4)`: which method runs is not known.
+    if (callee.name === null || CHANGERS.has(callee.name)) return startOf(callee.on, is);
+    if (callee.name === 'call' || callee.name === 'apply') return first && CHANGERS.has(access(callee.on)?.name ?? '');
+    return first && ts.isIdentifier(callee.on) && (callee.on.text === 'Object' || callee.on.text === 'Reflect') && OBJECT_CHANGERS.has(callee.name);
   };
   /** `[A[0], x] = ...` and `({ a: A.b } = ...)` write as well. */
   const targets = (n: ts.Expression): boolean => {
