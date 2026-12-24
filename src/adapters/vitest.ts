@@ -7,7 +7,7 @@ import path from 'node:path';
 import { effectiveAllowedBuiltins } from '../evidence/builtins.js';
 import { fastCheckPins, type FastCheckPin } from './fastCheckPins.js';
 import { extractRuleIds } from '../evidence/ruleIds.js';
-import { guardModuleUrl, guardSettings } from './guardSettings.js';
+import { guardModuleUrl, guardSettings, importLogModuleUrl } from './guardSettings.js';
 import { cleanupOnInterrupt } from './interrupt.js';
 import { CONFIG_FILES } from './vitestConfigFiles.js';
 import { keepNodeOptions, keepRepoExecArgv, permissionExecArgv, runningNodeFlags, scratchEnv, sigusr1Supported, withNodeOptionsKept, type NodeFlags } from './permissions.js';
@@ -184,7 +184,7 @@ export function vitestMajor(root: string): number | null {
   }
 }
 
-function resolveEntry(root: string): string {
+export function resolveEntry(root: string): string {
   try {
     const req = createRequire(path.join(root, 'package.json'));
     const pkgPath = req.resolve('vitest/package.json');
@@ -396,6 +396,8 @@ export function wrapperConfig(
      * dir would point test discovery back at the unmutated original).
      */
     pinDir?: boolean;
+    /** Absolute file that gets a line for every import the run resolves (see src/runtime/importLog.ts). */
+    importLog?: string;
   } = {},
 ): string {
   const user = opts.userConfig ?? CONFIG_FILES.find((f) => existsSync(path.join(root, f)));
@@ -405,9 +407,11 @@ export function wrapperConfig(
     path.relative(root, path.resolve(root, f)).split(path.sep).join('/').replace(/[*?|(){}[\]!+@]/g, '\\$&'),
   );
   // The guard plugin goes first, ahead of the repo's own plugins.
-  const plugins = opts.guard ? `plugins: [lemmataGuard(${JSON.stringify(opts.guard)}), ...(cfg.plugins ?? [])], ` : '';
+  const first = [...(opts.guard ? [`lemmataGuard(${JSON.stringify(opts.guard)})`] : []), ...(opts.importLog ? [`lemmataImportLog(${JSON.stringify(opts.importLog)})`] : [])];
+  const plugins = first.length > 0 ? `plugins: [${first.join(', ')}, ...(cfg.plugins ?? [])], ` : '';
   return [
     ...(opts.guard ? [`import { lemmataGuard } from ${JSON.stringify(guardModuleUrl())};`] : []),
+    ...(opts.importLog ? [`import { lemmataImportLog } from ${JSON.stringify(importLogModuleUrl())};`] : []),
     ...sandboxImports(opts.permission),
     user ? `import base from ${JSON.stringify('./' + user)};` : 'const base = {};',
     'export default async (env) => {',
@@ -1710,6 +1714,8 @@ export const vitestAdapter: LanguageAdapter = {
   typecheck,
   runMutation: runStryker,
   runTests: (root, files, opts) => runTestsWith(runVitest, root, files, opts),
+  // Loaded when needed: links.ts builds on this module.
+  runLinks: async (root, jobs, opts) => (await import('./links.js')).runLinks(root, jobs, opts),
 };
 
 /** An unhandled error in a failed run's stderr, starting at the error block so a long failing-test report before it cannot clip it away. */

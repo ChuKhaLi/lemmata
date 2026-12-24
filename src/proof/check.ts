@@ -1,0 +1,77 @@
+import type { LanguageAdapter, LinkRun } from '../adapters/types.js';
+import type { Config } from '../config.js';
+import { satisfies } from '../conformance/reference.js';
+import type { CaseFile, Expected } from '../conformance/schema.js';
+import { execute, sameEnd, Stopped, type End } from './execute.js';
+import { linkRel } from './link.js';
+import type { ProofResult } from './prove.js';
+import type { Code } from './tree.js';
+
+/** failedCases: locked examples and probes the real code answers wrongly, whatever the proof says. */
+export type Checked = ProofResult & { failedCases: { id: string; input: unknown; got: End; expect: Expected }[] };
+export type CheckItem = { ruleId: string; /** null when lemmata cannot read it: its cases still count. */ code: Code | null; cases: CaseFile; proof: ProofResult };
+
+/**
+ * Runs every link for real, on the locked cases, on one input for each path the proof followed and on the difference it
+ * found. Where lemmata expected another answer than JavaScript gives, or read another file than the runner loads, the
+ * proof counts for nothing.
+ */
+export async function checkProofs(root: string, config: Config, adapter: LanguageAdapter, items: CheckItem[], deps: { execute?: typeof execute } = {}): Promise<Map<string, Checked>> {
+  const out = new Map<string, Checked>();
+  if (items.length === 0) return out;
+  const locked = (c: CaseFile): { id: string; input: unknown; expect: Expected }[] =>
+    // A case for some sites only says nothing about the rule's function; that takes in every `offReference` one.
+    [...c.examples, ...(c.probeInputs ?? [])].flatMap((x) => (x.sites !== undefined || x.expect === undefined ? [] : [{ id: x.id, input: x.input, expect: x.expect }]));
+  const inputs = items.map((i) => [...locked(i.cases).map((c) => c.input), ...(i.proof.result === 'proved' ? i.proof.samples : i.proof.result === 'wrong' ? [i.proof.input] : [])]);
+  let run: LinkRun;
+  try {
+    if (!adapter.runLinks) throw new Error(`${adapter.name} cannot run linked code`);
+    run = await adapter.runLinks(root, items.map((i, k) => ({ ruleId: i.ruleId, link: linkRel(i.ruleId, 'locked'), inputs: inputs[k]! })), {
+      vitestConfig: config.verify.vitestConfig, evidenceDir: config.evidenceDir, buildOutputs: config.verify.buildOutputs, permissions: config.evidence.permissions,
+    });
+  } catch (e) {
+    for (const i of items) out.set(i.ruleId, { result: 'unproved', why: `the code could not be run to check the proof: ${(e as Error).message}`, failedCases: [] });
+    return out;
+  }
+  for (const [k, item] of items.entries()) {
+    const got = run.ends.get(item.ruleId) ?? { failed: 'it gave no result' };
+    if ('failed' in got) {
+      out.set(item.ruleId, { result: 'unproved', why: `the linked code does not load: ${got.failed}`, failedCases: [] });
+      continue;
+    }
+    const failedCases = locked(item.cases).flatMap((c, j) => (satisfies(got.ends[j]!, c.expect) ? [] : [{ ...c, got: got.ends[j]! }]));
+    const why = item.proof.result === 'unproved' || item.code === null ? null : (otherFile(item.code, run.imports) ?? (await disagreement(item.code, inputs[k]!, got.ends, deps.execute ?? execute)));
+    out.set(item.ruleId, { ...(why === null ? item.proof : { result: 'unproved' as const, why }), failedCases });
+  }
+  return out;
+}
+
+/** An import the runner resolves to another file than lemmata read. */
+function otherFile(code: Code, imports: LinkRun['imports']): string | null {
+  const fold = (f: string): string => (process.platform === 'win32' ? f.toLowerCase() : f);
+  for (const read of code.imports) {
+    const loaded = imports.filter((i) => fold(i.from) === fold(read.from) && i.spec === read.spec);
+    const other = loaded.find((i) => fold(i.to) !== fold(read.to));
+    if (other) return `lemmata read ${read.to} for the import '${read.spec}' in ${read.from}, but vitest loads ${other.to}`;
+    if (loaded.length === 0) return `lemmata read ${read.to} for the import '${read.spec}' in ${read.from}, but vitest never loaded it from there`;
+  }
+  return null;
+}
+
+async function disagreement(code: Code, inputs: unknown[], ends: End[], run: typeof execute): Promise<string | null> {
+  for (const [i, input] of inputs.entries()) {
+    let mine: End;
+    try {
+      mine = await run(code, input, 'code', null);
+    } catch (e) {
+      // lemmata says nothing about this input, a fraction in an example, say; the paths of a proof are all answered.
+      if (e instanceof Stopped) continue;
+      throw e;
+    }
+    const real = ends[i]!;
+    if ('error' in mine ? 'error' in real : sameEnd(mine, real)) continue;
+    const said = (e: End): string => ('error' in e ? `an error (${e.error})` : `${e.outcome}${e.outcome === 'value' ? ` ${JSON.stringify(e.value)}` : ''}`);
+    return `lemmata and JavaScript disagree on ${JSON.stringify(input)}: ${said(mine)} and ${said(real)}; please report this`;
+  }
+  return null;
+}

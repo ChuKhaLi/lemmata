@@ -73,7 +73,7 @@ class Reader {
       if (changed) this.problems.push(changed);
     }
     if (this.problems.length > 0) return { problems: this.problems };
-    return { code: { entry: `${this.link}#link`, functions: this.functions, constants: this.constants, classes: this.classes, files: [...this.modules.read].sort(), maxItems } };
+    return { code: { entry: `${this.link}#link`, functions: this.functions, constants: this.constants, classes: this.classes, files: [...this.modules.read].sort(), imports: [...this.modules.followed.values()], maxItems } };
   }
 
   private cap(sf: ts.SourceFile): number | null {
@@ -571,6 +571,7 @@ export function referenceCode(program: Program): Code {
     constants: new Map(program.constants.flatMap((c) => (c.k === 'declare' ? [[id(c.name), expr(c.value, new Set())] as const] : []))),
     classes: new Map(),
     files: [],
+    imports: [],
     maxItems: null,
   };
 }

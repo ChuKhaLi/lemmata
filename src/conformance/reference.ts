@@ -39,7 +39,7 @@ function answer(program: Program, file: CaseFile, input: unknown, spent?: { step
 }
 
 /** Whether an answer satisfies an expected outcome that may be coarser than it: `reject:late` satisfies `reject`. */
-function satisfies(a: Answer, expect: Expected, map?: Site['outcomeMap']): boolean {
+export function satisfies(a: Answer, expect: Expected, map?: Site['outcomeMap']): boolean {
   if ('error' in a) return false;
   if (typeof expect !== 'string') return a.outcome === 'value' && sameValue(a.value, expect.value, expect.tolerance);
   const [got, want] = [normaliseOutcome(a.outcome, map), normaliseOutcome(expect, map)];

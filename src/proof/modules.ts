@@ -93,6 +93,8 @@ function index(rel: string, sf: ts.SourceFile): File {
 /** The repo's modules as a proof reads them. One per reading: files are parsed once and never watched. */
 export class Modules {
   readonly read = new Set<string>();
+  /** Imports on the way to something found, by importer and specifier. */
+  readonly followed = new Map<string, { from: string; spec: string; to: string }>();
   private readonly root: string;
   private readonly options: ts.CompilerOptions;
   private readonly files = new Map<string, File>();
@@ -137,8 +139,15 @@ export class Modules {
     this.read.add(file);
     if (top.k !== 'import') return { file, name, top };
     if (top.name === '*') return { why: `uses \`import * as ${name}\`; import what it needs by name` };
-    const to = this.resolve(file, top.spec);
-    return 'why' in to ? to : this.exported(to.file, top.name, new Set());
+    return this.follow(file, top.spec, (to) => this.exported(to, top.name, new Set()));
+  }
+
+  private follow(from: string, spec: string, then: (file: string) => Found | { why: string }): Found | { why: string } {
+    const to = this.resolve(from, spec);
+    if ('why' in to) return to;
+    const found = then(to.file);
+    if (!('why' in found)) this.followed.set(`${from}\n${spec}`, { from, spec, to: to.file });
+    return found;
   }
 
   private exported(file: string, name: string, seen: Set<string>): Found | { why: string } {
@@ -149,9 +158,7 @@ export class Modules {
     const e = f.exports.get(name);
     if (e && 'local' in e) return this.find(file, e.local) ?? none;
     const next = (spec: string, as: string): Found | { why: string } => {
-      const to = this.resolve(file, spec);
-      if ('why' in to) return to;
-      const found = this.exported(to.file, as, seen);
+      const found = this.follow(file, spec, (to) => this.exported(to, as, seen));
       if (!('why' in found)) this.read.add(file);
       return found;
     };
@@ -166,6 +173,10 @@ export class Modules {
 
   /** The first place that changes the constant through its name, or null. */
   changed(file: string, name: string): Problem | null {
+    return this.unseen(() => this.search(file, name));
+  }
+
+  private search(file: string, name: string): Problem | null {
     const id = `${file}#${name}`;
     // A module can export the constant again under a new name, which its importers then use.
     const spellings = new Set([name]);
@@ -214,13 +225,18 @@ export class Modules {
     return found !== null && !('why' in found) && `${found.file}#${found.name}` === id;
   }
 
-  /** `find` without counting the file as read. */
+  /** Looks something up without counting files as read or imports as followed. */
+  private unseen<T>(look: () => T): T {
+    const [read, followed] = [new Set(this.read), new Set(this.followed.keys())];
+    const out = look();
+    for (const f of [...this.read]) if (!read.has(f)) this.read.delete(f);
+    for (const f of [...this.followed.keys()]) if (!followed.has(f)) this.followed.delete(f);
+    return out;
+  }
+
+  /** `find` for the search below, which reads far more files than the proof does. */
   private quiet(file: string, name: string): Found | { why: string } | null {
-    const before = [...this.read];
-    const found = this.find(file, name);
-    this.read.clear();
-    for (const f of before) this.read.add(f);
-    return found;
+    return this.unseen(() => this.find(file, name));
   }
 
   private cached: { rel: string; text: string }[] | null = null;

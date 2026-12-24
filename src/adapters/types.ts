@@ -1,6 +1,8 @@
 import type { WitnessMode } from '../config.js';
 import type { EvidencePermissions } from './permissions.js';
+import type { End } from '../proof/execute.js';
 import type { GuardRefusal } from '../runtime/guard.js';
+import type { LoggedImport } from '../runtime/importLog.js';
 import type { WitnessWhy } from './witnessSink.js';
 
 /**
@@ -72,9 +74,16 @@ export type RunResult = {
  */
 export type RunOpts = { env?: NodeJS.ProcessEnv; timeoutMs?: number; witness?: WitnessMode; vitestConfig?: string | null; evidenceDir?: string; buildOutputs?: string[]; allowBuiltins?: string[]; permissions?: EvidencePermissions; guardRoot?: string };
 
+/** A link (repo-relative file that exports `link`) and the inputs to run it on. */
+export type LinkJob = { ruleId: string; link: string; inputs: unknown[] };
+/** ends: per rule, how the link ended on each input. imports: what the runner resolved each import to, paths repo-relative. */
+export type LinkRun = { ends: Map<string, { ends: End[] } | { failed: string }>; imports: LoggedImport[] };
+
 export interface LanguageAdapter {
   name: string;
   runTests(root: string, files: string[], opts?: RunOpts): Promise<RunResult>;
+  /** Runs the code rules are linked to, for a proof; absent where that is not possible. */
+  runLinks?(root: string, jobs: LinkJob[], opts?: RunOpts): Promise<LinkRun>;
   /** vitestConfig: the repo-relative vitest config evidence runs load (verify.vitestConfig; null = detect). */
   /**
    * mutate: repo-relative files, or `file:start-end` line ranges. concurrency / timeoutFactor: Stryker's worker count and

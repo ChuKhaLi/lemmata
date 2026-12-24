@@ -44,6 +44,9 @@ export function guardModuleUrl(): string {
   return pathToFileURL(runtimeModulePath('guard')).href;
 }
 
+/** File URL of the plugin that writes down imports, next to the running one. */
+export const importLogModuleUrl = (): string => pathToFileURL(runtimeModulePath('importLog')).href;
+
 /**
  * Absolute path of the running CLI's witness runtime (`.js` from dist, `.ts` from src): evidence always loads this
  * copy for `lemmata/witness`, never the one the checked repo resolves.

@@ -79,6 +79,8 @@ export type Code = {
   classes: Map<string, CodeClass>;
   /** Every source file read, repo-relative posix, sorted. */
   files: string[];
+  /** What each import that was followed means. */
+  imports: { from: string; spec: string; to: string }[];
   /** The link's cap on list lengths. */
   maxItems: number | null;
 };
