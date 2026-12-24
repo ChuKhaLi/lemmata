@@ -94,7 +94,8 @@ lemmata's own tests hold a set of small repos that cheat on purpose (`test/bench
 - Code that is wrong only on inputs nothing tried (below `L4`).
 - A proof takes a top-level constant as it is written. A list or object that other code changes through its own name is
   refused, but a change under another name (`const mine = LIMITS; mine[0] = 60`, `for (const l of LIMITS) l.max = 9`, a
-  callback's parameter), or in a folder whose name starts with a dot, is seen only when loading the function runs it.
+  callback's parameter), in a folder whose name starts with a dot, or by code that loads the module at run time without
+  ever naming the constant, is seen only when loading the function runs it.
 - A site's harness that looks the answers up in the locked files or runs the reference function itself. With a reference
   function the first is caught by fresh inputs.
 - Without a reference function, probes only compare sites with each other, so a mistake every site shares passes them:

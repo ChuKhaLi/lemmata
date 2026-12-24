@@ -100,6 +100,13 @@ describe('reporting a proof', () => {
       '```json', '{ "id": "proof-1", "input": {"paid":0,"asked":0}, "expect": {"value":0} }', '```', '',
     ].join('\n'));
   });
+  it('an error the link does not name points at the link', () => {
+    const thrown: ProofStatus = { ...wrong, proof: { ...wrong.proof!, code: { error: 'RefundRefused: too late' } } as never };
+    const text = report(thrown);
+    expect(text).toContain('- the code threw RefundRefused, which the link hands on: if that is the right answer here, name the error in .lemmata/conformance/R-a-001.link.ts');
+    const crash: ProofStatus = { ...wrong, proof: { ...wrong.proof!, code: { error: 'TypeError: reads a field of null' } } as never };
+    expect(report(crash)).not.toContain('which the link hands on');
+  });
   it('a locked case the code fails', () => {
     expect(report(failedCase)).toContain('- far — {"paid":-5} — expected reject:negative — code: value 1');
   });

@@ -71,6 +71,42 @@ describe('proof draft', () => {
     expect(calls[1]!.user).not.toContain('Neg');
   });
 
+  it('the call for the cases sees the parameters and types of the function, not what it does', async () => {
+    const code = "import type { Paid } from './types';\n/** SECRET-COMMENT */\nexport type Kind = 'basic' | 'gold';\nexport class Neg extends Error {}\nexport function refund(paid: Paid, kind: Kind, asked: number): number { return 4711; }\n";
+    const { run, root } = await app({ code, more: { 'src/types.ts': 'export type Paid = { amount: number };\nexport type Other = string;\n' } });
+    const { calls } = await run(SCRIPT);
+    expect(root).toBeTruthy();
+    const text = calls[0]!.user;
+    for (const s of ['refund(paid: Paid, kind: Kind, asked: number): number', "type Kind = 'basic' | 'gold'", 'type Paid = {', 'amount: number']) expect(text).toContain(s);
+    for (const s of ['4711', 'SECRET-COMMENT', 'Other', 'class Neg']) expect(text).not.toContain(s);
+    expect(calls[1]!.user).not.toContain('refund(paid');
+  });
+
+  it('the call for the link sees error classes from other files', async () => {
+    const code = "import { Neg } from './errors';\nimport { big } from './big';\nexport { Neg } from './errors';\nexport function refund(paid: number, asked: number): number { if (asked < 0) throw new Neg('neg'); return Math.min(paid, asked); }\n";
+    const { run } = await app({ code, more: { 'src/errors.ts': "export class Neg extends Error { constructor(readonly reason: string) { super('refused: ' + reason); } }\n", 'src/big.ts': 'export const big = 123456789;\n' } });
+    const { calls } = await run(SCRIPT);
+    expect(calls.at(-1)!.user).toContain("readonly reason: string");
+    expect(calls.at(-1)!.user).toContain('src/errors.ts');
+    expect(calls.at(-1)!.user).not.toContain('123456789');
+  });
+
+  it('a link that names the wrong error goes back once, without the right answer', async () => {
+    const blind = LINK.replace('if (e instanceof Neg)', "if (e instanceof Neg && e.message === 'negative')");
+    const { run, read } = await app();
+    const r = await run({ ...SCRIPT, [`link:${ID}`]: { source: blind, reason: '' }, [`link:${ID}:error`]: { source: LINK, reason: '' } });
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(r.summary).toContain(`${ID}: proved`);
+    expect(read(drafted('link.ts'))).toBe(LINK);
+    const last = r.calls.at(-1)!;
+    expect(last.user).toMatch(/"asked":-\d+.*Neg: neg/s);
+    expect(last.user).not.toContain('SECRET-REFERENCE-LINE');
+    const stuck = await app();
+    const s = await stuck.run({ ...SCRIPT, [`link:${ID}`]: { source: blind, reason: '' }, [`link:${ID}:error`]: { source: blind, reason: '' } });
+    expect(s.exitCode, s.summary).toBe(0);
+    expect(stuck.read(drafted('cases.review.md'))).toContain('the code threw Neg, which the link hands on');
+  });
+
   it('keeps what is there: a second run asks no model and writes the review again', async () => {
     const { root, run, read } = await app();
     await run(SCRIPT);

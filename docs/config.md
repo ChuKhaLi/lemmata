@@ -857,8 +857,9 @@ export function link(input: Input): { outcome: string; value?: number } {
 
 `lemmata proof draft --rule <id...>` drafts the ones that are missing, tries the proof and puts its result at the top of
 `.lemmata/drafts/<ruleId>.cases.review.md`. It takes the function from the rule's contract or scope, or from
-`--function src/refund.ts#refund`. The model that writes the reference never sees the code, and the one that writes the
-link never sees the reference. Nothing drafted is run. Then `lemmata lock --accept --allow-changes`. A rule needs sites or
+`--function src/refund.ts#refund`. The model that writes the cases sees what the function takes and
+gives, so that the input fits it, but not what it does; the one that writes the reference sees no code at all, and the
+one that writes the link never sees the reference. Nothing drafted is run. Then `lemmata lock --accept --allow-changes`. A rule needs sites or
 a link to have cases; it may have both.
 
 **What a link may do.** A link that decides by itself would prove nothing, so it is refused unless it makes exactly one

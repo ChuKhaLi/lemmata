@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -40,7 +41,11 @@ const childFile = (): string => {
   return here.endsWith('.ts') ? path.resolve(path.dirname(here), '..', '..', 'dist', 'proof', 'child.js') : path.join(path.dirname(here), 'child.js');
 };
 
-export type RunDeps = { find?: typeof findZ3; child?: string; limits?: Limits; onChild?: (c: ChildProcess) => void };
+/** What goes to the child and what comes back, one line each. The id ties an answer to its question. */
+export type Question = { id: string; job: ProofJob };
+export type Answer = { id: string; answer: ProofResult };
+
+export type RunDeps = { find?: typeof findZ3; child?: string; limits?: Limits; children?: number; onChild?: (c: ChildProcess) => void };
 
 /**
  * Proves each job, a few at a time, each in a child process that is killed when it is done, dies or takes too long. The
@@ -68,7 +73,7 @@ export async function runProofs(root: string, jobs: ProofJob[], effort: number, 
       await prover?.end();
     }
   };
-  await Promise.all(Array.from({ length: Math.min(MAX_CHILDREN, jobs.length) }, work));
+  await Promise.all(Array.from({ length: Math.min(deps.children ?? MAX_CHILDREN, jobs.length) }, work));
   return out;
 }
 
@@ -80,6 +85,10 @@ class Prover {
   private out = '';
   private err = '';
   private settle: ((r: ProofResult) => void) | null = null;
+  /** The question being asked; null between two. */
+  private asked: string | null = null;
+  /** Something came that was not asked for: what comes next cannot be trusted to be in step. */
+  private astray = false;
 
   constructor(args: string[], onChild?: (c: ChildProcess) => void) {
     this.child = spawn(process.execPath, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: process.platform !== 'win32' });
@@ -88,11 +97,11 @@ class Prover {
     const { stdin, stdout, stderr } = this.child;
     stdout!.setEncoding('utf8').on('data', (d: string) => {
       this.out += d;
-      const end = this.out.indexOf('\n');
-      if (end < 0) return;
-      const line = this.out.slice(0, end);
-      this.out = this.out.slice(end + 1);
-      this.answer(line);
+      for (let end = this.out.indexOf('\n'); end >= 0; end = this.out.indexOf('\n')) {
+        const line = this.out.slice(0, end);
+        this.out = this.out.slice(end + 1);
+        this.answer(line);
+      }
     });
     stderr!.setEncoding('utf8').on('data', (d: string) => (this.err = (this.err + d).slice(-2000)));
     // A child that died shows up as `close`; writing to it must not throw as well.
@@ -109,13 +118,15 @@ class Prover {
   }
 
   private answer(line: string): void {
-    let r: ProofResult;
+    let got: Answer | null = null;
     try {
-      r = JSON.parse(line) as ProofResult;
+      got = JSON.parse(line) as Answer;
     } catch {
-      r = { result: 'unproved', why: 'the proof process gave an answer that cannot be read' };
+      // not an answer
     }
-    this.settle?.(r);
+    if (this.asked !== null && got?.id === this.asked) return this.settle?.(got.answer);
+    this.astray = true;
+    this.settle?.({ result: 'unproved', why: 'the proof process gave an answer that cannot be read' });
   }
 
   async ask(job: ProofJob, ms: number): Promise<ProofResult> {
@@ -123,12 +134,14 @@ class Prover {
     const r = await new Promise<ProofResult | null>((done) => {
       this.settle = done;
       timer = setTimeout(() => done(null), ms);
-      this.child.stdin!.write(`${JSON.stringify(job)}\n`);
+      this.asked = randomUUID();
+      this.child.stdin!.write(`${JSON.stringify({ id: this.asked, job } satisfies Question)}\n`);
     });
     clearTimeout(timer);
     this.settle = null;
+    this.asked = null;
+    if (r === null || this.astray) await this.end();
     if (r !== null) return r;
-    await this.end();
     return { result: 'unproved', why: `took longer than ${Math.round(ms / 1000)} s; narrow the range, or raise proof.effort` };
   }
 

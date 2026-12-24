@@ -8,9 +8,10 @@ import { parseFor, readReference } from '../conformance/reference.js';
 import type { CaseFile } from '../conformance/schema.js';
 import { loadCases } from '../conformance/store.js';
 import { loadContract, parseScopeEntry } from '../evidence/contract.js';
+import { relatedSources } from '../evidence/imports.js';
 import type { CostMeter } from '../llm/meter.js';
 import { CostCeilingError, LlmError, type LlmClient } from '../llm/types.js';
-import { proofLines } from '../report/render.js';
+import { proofLines, unnamedError } from '../report/render.js';
 import type { Rule, RuleSet } from '../rules/schema.js';
 import { draftsDir, loadRuleSets } from '../rules/store.js';
 import { MAIN_SUITE, suiteOfRule } from '../suites.js';
@@ -19,6 +20,7 @@ import { checkLink, linkRel, loadLink, readLinkText, type Where } from './link.j
 import { LINK_SYSTEM, linkRetry, linkUser, type Candidate } from './prompt.js';
 import type { ProofResult } from './prove.js';
 import { runProofs, type RunDeps } from './run.js';
+import { signatureOf } from './signature.js';
 import { statusOf } from './verify.js';
 
 const NL = '\n';
@@ -28,7 +30,8 @@ const MAX_SOURCE = 60_000;
 
 export const LinkAnswerSchema = z.object({ source: z.string().nullable(), reason: z.string() });
 
-type Target = { rule: Rule; candidates: Candidate[] };
+/** signature: what the candidates take and give; errors: files they import that declare classes. */
+type Target = { rule: Rule; candidates: Candidate[]; errors: Candidate[]; signature: string };
 
 /**
  * Drafts what is missing of a rule's case set, reference and link, then tries the proof and puts its result at the top
@@ -46,7 +49,7 @@ export async function draftProofs(root: string, deps: { llm: LlmClient; meter: C
   } catch (e) {
     return fail(`lemmata: ${(e as Error).message}`);
   }
-  const cases = await draftCases(root, deps, ids, { reference: true, withoutSites: true });
+  const cases = await draftCases(root, deps, ids, { reference: true, withoutSites: true, signatures: new Map(targets.map((t) => [t.rule.id, t.signature])) });
   if (cases.exitCode === 2) return cases;
 
   // What draftCases says next comes at the end here, once the links are there too.
@@ -95,7 +98,17 @@ async function target(root: string, config: Config, sets: RuleSet[], id: string,
     }
     candidates.push({ file, names, text: text.length > MAX_SOURCE ? `${text.slice(0, MAX_SOURCE)}\n// ... (cut)` : text });
   }
-  return { rule, candidates };
+  const signatures: string[] = [];
+  const errors = new Map<string, Candidate>();
+  for (const c of candidates) {
+    const imported: { file: string; text: string }[] = [];
+    for (const f of await relatedSources(root, [c.file], config.evidenceDir, config.verify.tsconfig)) {
+      if (/\.[cm]?tsx?$/.test(f) && f !== c.file) imported.push({ file: f, text: await readFile(path.join(root, f), 'utf8') });
+    }
+    for (const name of c.names) signatures.push(signatureOf(name, [{ file: c.file, text: c.text }, ...imported]) ?? name);
+    for (const { file, text } of imported) if (!byFile.has(file) && /\bclass\s+\w+\s+extends\b/.test(text) && text.length <= MAX_SOURCE) errors.set(file, { file, names: [], text });
+  }
+  return { rule, candidates, errors: [...errors.values()], signature: signatures.join('\n') };
 }
 
 /** One rule: its link, the proof and the review. False when something is still missing. */
@@ -109,6 +122,7 @@ async function one(root: string, config: Config, deps: { llm: LlmClient; run?: R
   }
   let where: Where | null = null;
   for (const w of ['draft', 'locked'] as const) if (where === null && (await readLinkText(root, id, w)) !== null) where = w;
+  const fresh = where === null;
   if (where !== null) lines.push(`link kept: ${linkRel(id, where)}`);
   else {
     const got = await askLink(root, config, deps.llm, t, cases);
@@ -123,14 +137,28 @@ async function one(root: string, config: Config, deps: { llm: LlmClient; run?: R
     lines.push(`${id}: link -> ${linkRel(id, 'draft')}`);
   }
 
-  const text = (await readLinkText(root, id, where))!;
-  const loaded = (await loadLink(root, id, where, config))!;
+  let text = (await readLinkText(root, id, where))!;
+  let loaded = (await loadLink(root, id, where, config))!;
+  const attempt = (link: string) => runProofs(root, [{ ruleId: id, dir: root, link, reference, cases, tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs }], config.proof.effort, undefined, deps.run);
   let proof: ProofResult = { result: 'unproved', why: 'problems' in loaded ? loaded.problems.join('; ') : 'the proof did not run' };
   let unavailable: string | undefined;
   if ('code' in loaded) {
-    const r = await runProofs(root, [{ ruleId: id, dir: root, link: text, reference, cases, tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs }], config.proof.effort, undefined, deps.run);
+    let r = await attempt(text);
+    const first = 'unavailable' in r ? undefined : r.get(id);
+    // A new link that lets an error of the code through: most often it looks for the wrong field or text. Said once more,
+    // with the input and the error, never with what the reference answers.
+    if (fresh && first?.result === 'wrong' && unnamedError(first.code) !== null && 'error' in first.code) {
+      const better = await askLink(root, config, deps.llm, t, cases, { source: text, said: `on the input ${JSON.stringify(first.input)} the function threw ${first.code.error}, and no branch of the catch took it. Read the error class again: which field or text tells its cases apart? If this error is a refusal the outcomes know, name it.` });
+      if ('source' in better && better.source !== text) {
+        await writeFile(path.join(root, linkRel(id, 'draft')), better.source, 'utf8');
+        text = better.source;
+        loaded = (await loadLink(root, id, where, config))!;
+        if ('code' in loaded) r = await attempt(text);
+      }
+    }
     if ('unavailable' in r) unavailable = r.unavailable;
-    else proof = r.get(id)!;
+    else if ('code' in loaded) proof = r.get(id)!;
+    else proof = { result: 'unproved', why: loaded.problems.join('; ') };
   }
   const status = statusOf(cases, 'code' in loaded ? loaded.code : null, { ...proof, failedCases: [] }, unavailable);
   lines.push(`${id}: ${{ proved: 'proved', wrong: 'the code differs from the reference', unproved: `not proved: ${status.why}`, unavailable: `proof not run: ${status.why}` }[status.state]}`);
@@ -144,14 +172,14 @@ async function one(root: string, config: Config, deps: { llm: LlmClient; run?: R
   return !('problems' in loaded && loaded.link.length > 0);
 }
 
-async function askLink(root: string, config: Config, llm: LlmClient, t: Target, cases: CaseFile): Promise<{ source: string } | { none: string[] }> {
+async function askLink(root: string, config: Config, llm: LlmClient, t: Target, cases: CaseFile, again?: { source: string; said: string }): Promise<{ source: string } | { none: string[] }> {
   const { id } = t.rule;
   const shape = inputShape(cases);
   if ('problem' in shape) return { none: [shape.problem] };
-  const user = linkUser(t.rule, cases.outcomes, shape.type, t.candidates);
+  const user = linkUser(t.rule, cases.outcomes, shape.type, t.candidates, t.errors);
   let problems: string[] = [];
-  let extra = '';
-  for (const label of [`link:${id}`, `link:${id}:retry`]) {
+  let extra = again ? linkRetry(again.source, [again.said]) : '';
+  for (const label of again ? [`link:${id}:error`] : [`link:${id}`, `link:${id}:retry`]) {
     const { data } = await llm.call({ label, system: LINK_SYSTEM, user: user + extra, schema: LinkAnswerSchema });
     if (data.source === null) return { none: [`No function fits the rule: ${data.reason.trim() || 'the model gave no reason'}`] };
     const source = data.source.trimEnd() + NL;

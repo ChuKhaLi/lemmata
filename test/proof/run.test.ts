@@ -18,10 +18,11 @@ const gone = (c: ChildProcess): boolean => {
 };
 /** Runs jobs in a child that is this script instead of the real one. */
 const withChild = (script: string, jobs: ProofJob[], more: RunDeps = {}) => {
-  const root = repo({ 'child.mjs': `import { createInterface } from 'node:readline';\nfor await (const line of createInterface({ input: process.stdin })) { const job = JSON.parse(line); ${script} }` });
+  const root = repo({ 'child.mjs': `import { createInterface } from 'node:readline';\nfor await (const line of createInterface({ input: process.stdin })) { const { id, job } = JSON.parse(line); ${script} }` });
   return runProofs(root, jobs, 1, undefined, { find: () => ({ path: 'none' }), child: path.join(root, 'child.mjs'), limits: { ...limitsFor(1), ms: 3000 }, onChild: (c) => void children.push(c), ...more });
 };
-const SAY = "process.stdout.write(JSON.stringify({ result: 'proved', paths: 1, outcomes: [], samples: [] }) + '\\n');";
+const PROVED = "{ result: 'proved', paths: 1, outcomes: [], samples: [] }";
+const SAY = `process.stdout.write(JSON.stringify({ id, answer: ${PROVED} }) + '\\n');`;
 
 afterEach(() => {
   expect(children.length).toBeGreaterThan(0);
@@ -38,9 +39,19 @@ describe('runProofs', () => {
     expect(r).toEqual(new Map([['die', { result: 'unproved', why: 'the proof process ended early: out of memory' }]]));
   });
   it('an answer in pieces, and one that is no answer', async () => {
-    const r = await withChild(`if (job.ruleId === 'bad') console.log('hello'); else { process.stdout.write('{"result":"unproved",'); setTimeout(() => process.stdout.write('"why":"é"}\\n'), 50); }`, [job('bad'), job('slow')]);
+    const r = await withChild(`if (job.ruleId === 'bad') console.log('hello'); else { process.stdout.write('{"id":' + JSON.stringify(id) + ',"answer":{"result":"unproved",'); setTimeout(() => process.stdout.write('"why":"é"}}\\n'), 50); }`, [job('bad'), job('slow')]);
     expect(r).toEqual(new Map([['bad', { result: 'unproved', why: expect.stringMatching(/cannot be read/) }], ['slow', { result: 'unproved', why: 'é' }]]));
   });
+});
+
+it('an extra line never gives one rule the answer of another', async () => {
+  // One child for three rules: the first prints something of its own before it answers.
+  const jobs = ['a', 'b', 'c'].map(job);
+  const script = `const out = (x) => process.stdout.write(JSON.stringify(x) + '\\n'); if (job.ruleId === 'a') { console.log('note from a library'); out({ id, answer: ${PROVED} }); } else if (job.ruleId === 'b') { out({ id: 'of another job', answer: ${PROVED} }); out({ id, answer: { result: 'unproved', why: 'b' } }); } else out({ id, answer: { result: 'unproved', why: 'c' } });`;
+  const r = (await withChild(script, jobs, { children: 1 })) as Map<string, { result: string; why?: string }>;
+  expect(r.get('a')).toMatchObject({ result: 'unproved', why: expect.stringMatching(/cannot be read/) });
+  expect(r.get('b')).toMatchObject({ result: 'unproved' });
+  expect(r.get('c')).toEqual({ result: 'unproved', why: 'c' });
 });
 
 describe('findZ3', () => {

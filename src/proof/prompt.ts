@@ -19,7 +19,7 @@ Pick the function that makes the rule's decision, not one that only calls it amo
 
 export type Candidate = { file: string; names: string[]; text: string };
 
-export function linkUser(rule: Rule, outcomes: string[], input: string, candidates: Candidate[]): string {
+export function linkUser(rule: Rule, outcomes: string[], input: string, candidates: Candidate[], errors: Candidate[]): string {
   const pins = Object.entries(rule.pinned).map(([k, v]) => `${k}=${v}`);
   return [
     `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
@@ -29,6 +29,7 @@ export function linkUser(rule: Rule, outcomes: string[], input: string, candidat
     `type Input = ${input};`,
     '',
     ...candidates.flatMap((c) => [`Candidate ${c.names.join(', ')} in ${c.file}:`, '```ts', c.text, '```', '']),
+    ...errors.flatMap((c) => [`${c.file}, which it imports (error classes; look here for the field that tells refusals apart):`, '```ts', c.text, '```', '']),
   ].join('\n');
 }
 

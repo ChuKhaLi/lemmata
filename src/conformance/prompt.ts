@@ -55,12 +55,20 @@ export const referenceRetry = (source: string, problems: string[]): string =>
 
 export type SiteLabel = { id: string; label: string };
 
-export function casesUser(rule: Rule, spec: { path: string; text: string }, sites: SiteLabel[]): string {
+export function casesUser(rule: Rule, spec: { path: string; text: string }, sites: SiteLabel[], signature?: string): string {
   const pins = Object.entries(rule.pinned).map(([k, v]) => `${k}=${v}`);
   return [
     `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
     ...(pins.length > 0 ? [`Pinned values: ${pins.join(', ')}`] : []),
     '',
+    ...(signature === undefined
+      ? []
+      : [
+          'The function that decides this rule takes:',
+          signature,
+          'Give the input the same fields: one per parameter, or, where it takes a single object, the fields of that object. Use the same names, nesting and values ("cancelled" stays "cancelled", never true), and null for a value that may be missing. This is about the shape only: what the outcome must be comes from the rule and the spec, whatever the names suggest.',
+          '',
+        ]),
     ...(sites.length > 0
       ? ['Sites implementing it:', ...sites.map((s) => `- ${s.id}: ${s.label}`)]
       : [

@@ -4,6 +4,7 @@ import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
 import type { UnreachedPlace } from '../evidence/survivors.js';
 import type { Cheat } from '../evidence/cheats.js';
+import type { End } from '../proof/execute.js';
 import { linkRel } from '../proof/link.js';
 import type { ProofStatus } from '../proof/verify.js';
 import { normalizeFindingText } from '../evidence/findings.js';
@@ -137,6 +138,12 @@ function conformanceLines(c: ConformanceStatus): string[] {
   return lines;
 }
 
+/** The error a link did not turn into an outcome; null for an outcome, and for a crash, which never is one. */
+export function unnamedError(end: End): string | null {
+  if (!('error' in end) || /^(TypeError|ReferenceError)\b/.test(end.error)) return null;
+  return end.error.split(':')[0]!;
+}
+
 const MAX_FAILED_CASES = 10;
 /** What came of the proof. The range is always there: "proved" says nothing without it. */
 export function proofLines(id: string, p: ProofStatus, opts: { checked: boolean } = { checked: true }): string[] {
@@ -148,6 +155,8 @@ export function proofLines(id: string, p: ProofStatus, opts: { checked: boolean 
     lines.push('', esc(`Proof: ${fn} = the reference, for every input with:`), '', ...[...p.range, ...missing].map((l) => `- ${esc(l)}`), '', esc(`Outcomes reached: ${found.outcomes.join(', ')} · ${found.paths} path${found.paths === 1 ? '' : 's'}`));
   } else if (found?.result === 'wrong') {
     lines.push('', esc(`Proof: ${fn} differs from the reference`), '', `- ${esc(`input ${json(found.input)} · code: ${gotText(found.code)} · reference: ${gotText(found.reference)}${opts.checked ? ' (confirmed by running the code)' : ''}`)}`);
+    const thrown = unnamedError(found.code);
+    if (thrown !== null) lines.push(esc(`- the code threw ${thrown}, which the link hands on: if that is the right answer here, name the error in ${linkRel(id, 'locked')}`));
     if (p.example) {
       lines.push(`- check the expected outcome against the spec, then add to ${linkRel(id, 'locked').replace(/link\.ts$/, 'cases.json')}:`, '', '```json', `{ "id": ${JSON.stringify(p.example.id)}, "input": ${JSON.stringify(p.example.input)}, "expect": ${JSON.stringify(p.example.expect)} }`, '```');
     }

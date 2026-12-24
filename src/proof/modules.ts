@@ -99,6 +99,7 @@ export class Modules {
   private readonly options: ts.CompilerOptions;
   private readonly files = new Map<string, File>();
   private readonly generated: Set<string>;
+  private readonly resolved = new Map<string, { file: string } | { why: string }>();
 
   /** given: texts that stand in for files, by repo-relative path (the link itself, which may only be a draft). */
   constructor(root: string, tsconfig: string | null, buildOutputs: string[], private readonly given: ReadonlyMap<string, string>) {
@@ -121,6 +122,13 @@ export class Modules {
 
   /** The repo file an import means. */
   resolve(from: string, spec: string): { file: string } | { why: string } {
+    const key = `${from}\n${spec}`;
+    let to = this.resolved.get(key);
+    if (!to) this.resolved.set(key, (to = this.lookUp(from, spec)));
+    return to;
+  }
+
+  private lookUp(from: string, spec: string): { file: string } | { why: string } {
     const found = resolveImport(spec, path.join(this.root, from), this.options, this.root);
     if (found === null) return { why: spec.startsWith('.') ? `imports ${spec}, which is not found` : `uses ${spec}, a package; a proof reads only the repo's own source` };
     const rel = posix(path.relative(this.root, real(found)));
@@ -221,19 +229,24 @@ export class Modules {
     // Importers of a default export need not say the constant's name anywhere.
     let anyName = false;
     const says = (text: string): boolean => anyName || [...spellings].some((s) => text.includes(s));
+    // Nor does code that takes a whole module and picks from it by a computed key, or writes the name with an escape.
+    const mayReach = (text: string): boolean => says(text) || UNNAMED.test(text);
+    const holdsIt = (module: string): boolean => [...this.file(module).exports.keys(), ...spellings].some((k) => this.means(this.exported(module, k, new Set()), id));
     for (let before = 0; before < spellings.size; ) {
       before = spellings.size;
       for (const { rel, text } of all) {
-        if (!says(text)) continue;
+        if (!mayReach(text)) continue;
         for (const as of this.file(rel).exports.keys()) {
-          if (spellings.has(as) || !this.means(this.exported(rel, as, new Set()), id)) continue;
+          if (spellings.has(as)) continue;
+          const whole = this.spaceIn(rel, as);
+          if (whole === null ? !this.means(this.exported(rel, as, new Set()), id) : !holdsIt(whole)) continue;
           spellings.add(as);
           if (as === 'default') anyName = true;
         }
       }
     }
     for (const { rel, text } of all) {
-      if (!says(text)) continue;
+      if (!mayReach(text)) continue;
       const f = this.file(rel);
       const locals = new Set<string>();
       const spaces = new Map<string, string>();
@@ -242,9 +255,9 @@ export class Modules {
         if (whole !== null) spaces.set(local, whole);
         else if ((rel === file && local === name) || (top.k === 'import' && this.means(this.quiet(rel, local), id))) locals.add(local);
       }
-      const late = loadedLate(f.sf).find(({ spec }) => {
+      // Most run-time loading only starts another part of the app: it counts where the constant is named as well.
+      const late = (says(text) ? loadedLate(f.sf) : []).find(({ spec }) => {
         const to = this.resolve(rel, spec);
-        const holdsIt = (module: string): boolean => [...this.file(module).exports.keys(), ...spellings].some((k) => this.means(this.exported(module, k, new Set()), id));
         if ('why' in to) return false;
         return holdsIt(to.file) || [...this.file(to.file).exports.keys()].some((k) => {
           const whole = this.spaceIn(to.file, k);
@@ -326,45 +339,60 @@ function scriptsOf(text: string): string {
   }
   return out + blank(text.slice(from));
 }
+type Piece = { attribute: string; code: string; at: number };
 /**
  * The pieces of a component's markup that are code: what stands in braces, and the values of Vue's directives (`:x`,
- * `@x`, `v-x`); any other quoted value is text. attribute: the name before `=`. Comments and styles are left out.
+ * `@x`, `v-x`); any other quoted value is text. attribute: the name before `=`; at: where the piece starts. Comments and
+ * styles are left out.
  */
-function codeInMarkup(text: string): { attribute: string; code: string; line: number }[] {
-  const markup = text.replace(SCRIPTS, blank).replace(/<!--[^]*?-->|<style\b[^>]*>[^]*?<\/style>/g, blank);
-  const out: { attribute: string; code: string; line: number }[] = [];
-  let line = 1;
-  for (let i = 0; i < markup.length; i++) {
-    const c = markup[i]!;
-    if (c === '\n') line++;
-    if (c !== '"' && c !== "'" && c !== '{') continue;
-    const attribute = /([\w:@.#$-]{1,80})=$/.exec(markup.slice(Math.max(0, i - 81), i))?.[1] ?? '';
-    let end = -1;
-    if (c !== '{') end = /^(v-|[:@#])/.test(attribute) ? markup.indexOf(c, i + 1) : -1;
-    else {
-      for (let depth = 0, j = i; j < markup.length && end < 0; j++) {
-        if (markup[j] === '{') depth++;
-        else if (markup[j] === '}' && --depth === 0) end = j;
-      }
-      // Braces that never close: the rest is no code that could run.
-      if (end < 0) break;
-    }
-    if (end < 0) continue;
-    const code = markup.slice(i + 1, end);
-    out.push({ attribute, code, line });
-    line += code.split('\n').length - 1;
-    i = end;
-  }
+function codeInMarkup(text: string): Piece[] {
+  let markup = text.replace(SCRIPTS, blank).replace(/<!--[^]*?-->|<style\b[^>]*>[^]*?<\/style>/g, blank);
+  const out: Piece[] = [];
+  const add = (from: number, to: number): void => {
+    const attribute = /([\w:@.#$-]{1,80})=["']?$/.exec(markup.slice(Math.max(0, from - 83), from - 1))?.[1] ?? '';
+    out.push({ attribute, code: markup.slice(from, to), at: from });
+  };
+  markup = markup.replace(/([\s"'](?:v-|[:@#])[\w:@.#$[\]-]*\s*=\s*)("[^"]*"|'[^']*')/g, (whole, name: string, value: string, at: number) => {
+    out.push({ attribute: name.trim().replace(/\s*=$/, ''), code: value.slice(1, -1), at: at + name.length + 1 });
+    return name + blank(value);
+  });
+  // A brace inside a text pairs with the wrong one, and an apostrophe in prose opens no text: neither reading is right
+  // everywhere, so both are taken.
+  for (const texts of [false, true]) braces(markup, texts, add);
   return out;
+}
+
+/** Calls add for each outermost pair of braces, and for what is left where they do not pair up. */
+function braces(markup: string, texts: boolean, add: (from: number, to: number) => void): void {
+  const open: number[] = [];
+  let last = 0;
+  for (let i = 0; i < markup.length; i++) {
+    const c = markup[i];
+    if (c === '{') open.push(i);
+    else if (c === '}') {
+      const from = open.pop();
+      // One too many: what stands before it may belong to a pair that a brace in a text closed too early.
+      if (from === undefined) add(last, i);
+      else if (open.length === 0) add(from + 1, i);
+      if (open.length === 0) last = i + 1;
+    } else if (texts && open.length > 0 && (c === '"' || c === "'" || c === '`')) {
+      const rest = /^(["'`])(?:\\[^]|(?!\1)[^\\\r\n])*\1/.exec(markup.slice(i, i + 400));
+      if (rest) i += rest[0].length - 1;
+    }
+  }
+  if (open.length === 0) return;
+  // Never closed: each pair inside, and the rest as a whole.
+  add(open[0]! + 1, markup.length);
+  if (!texts) for (const m of markup.slice(open[0]!).matchAll(/\{([^{}]*)\}/g)) add(open[0]! + m.index + 1, open[0]! + m.index + m[0].length - 1);
 }
 /** `v-model="x"` and `bind:value={x}` write what a person enters into x. */
 const TWO_WAY = /^(v-model\b|bind:)/;
 /** The line where markup writes to the wanted value. */
 function changedInMarkup(text: string, is: (n: ts.Node) => boolean): number | null {
-  for (const { attribute, code, line } of codeInMarkup(text)) {
+  for (const { attribute, code, at } of codeInMarkup(text)) {
     const sf = ts.createSourceFile('markup.ts', TWO_WAY.test(attribute) ? `${code} = 0` : code, ts.ScriptTarget.ES2022, true);
     const hit = firstChange(sf, is);
-    if (hit) return line + sf.getLineAndCharacterOfPosition(hit.getStart(sf)).line;
+    if (hit) return text.slice(0, at).split('\n').length + sf.getLineAndCharacterOfPosition(hit.getStart(sf)).line;
   }
   return null;
 }
@@ -379,6 +407,9 @@ function loadedLate(sf: ts.SourceFile): { spec: string; at: ts.Node }[] {
   if (/\b(import|require)\s*\(/.test(sf.text)) walk(sf);
   return out;
 }
+
+/** Text through which a file can reach a constant without its name. */
+const UNNAMED = /\b(import|export)\s*\*|\\u/;
 
 const CHANGERS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'set', 'add', 'delete', 'clear']);
 /** What Object and Reflect only read with; anything else they are given a constant for may change it. */

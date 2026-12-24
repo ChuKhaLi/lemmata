@@ -162,6 +162,10 @@ describe('readLink: constants another place changes', () => {
     expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/App.vue': text }))).toEqual([expect.stringMatching(new RegExp(`^src/App\\.vue:${line} changes .*LIMITS`))]);
   });
   it.each([
+    ['after a brace that never closes', '<p>a { b</p> <input bind:value={LIMITS[0]} />'],
+    ['after a brace in a text', '<b on:click={() => { log("}"); LIMITS[0] = 9; }}>x</b>'],
+    ['after an open brace in a text', '<b title={say("{")}>x</b><input bind:value={LIMITS[0]} />'],
+    ['after one brace too many', '<p>a } b</p> <input bind:value={LIMITS[0]} />'],
     ['bind:', '<input type="number" bind:value={LIMITS[0]} />'],
     ['a handler', '<button on:click={() => { LIMITS[0] = 9; }}>x</button>'],
   ])('changed in Svelte markup: %s', (_name, markup) => {
@@ -190,6 +194,17 @@ describe('readLink: constants another place changes', () => {
   });
   it('a field set on a function changes nothing it does', () => {
     expect(problemsOf(f(fn('return g(input.a);', "function g(n: number) { return n; }\n(g as any).displayName = 'g';")))).toEqual([]);
+  });
+
+  it.each([
+    ['a computed key of a module', "import * as C from './limits';\nexport const g = (k: keyof typeof C) => (C[k] as any).push(4);"],
+    ['a computed key of a module from a barrel', "import { all } from './space2';\nexport const g = (k: keyof typeof all) => (all[k] as any).push(4);"],
+    ['a name written with an escape', "import { LIM\\u0049TS } from './limits';\nLIM\\u0049TS.push(4);"],
+  ])('changed by a file that never says its name: %s', (_name, text) => {
+    expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/space2.ts': "export * as all from './limits';", 'src/other.ts': text }))).toEqual([expect.stringMatching(/^src\/other\.ts:2 changes .*LIMITS/)]);
+  });
+  it('an entry file that only loads the code at run time changes nothing', () => {
+    expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/main.ts': "export const start = async () => (await import('./limits')).toString();\nimport * as path from './paths';\npath.a.push(1);", 'src/paths.ts': 'export const a = [1];' }))).toEqual([]);
   });
 
   it('changed in its own file', () => {

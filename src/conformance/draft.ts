@@ -204,8 +204,9 @@ type Target = { rule: Rule; set: RuleSet; sites: SiteLabel[] };
  * reference: also draft the rule's reference function, in a call that sees none of the examples. Files already there
  * (drafted, else locked) are used as they are, and the review is always written again from what is on disk.
  * withoutSites: a rule need have no sites (`proof draft`: its cases are for one function of the repo).
+ * signatures: by rule id, what that function takes and gives, so that the input fits it; never what it does.
  */
-export async function draftCases(root: string, deps: { llm: LlmClient; meter: CostMeter }, ruleIds: string[], opts: { reference?: boolean; withoutSites?: boolean } = {}): Promise<CliResult> {
+export async function draftCases(root: string, deps: { llm: LlmClient; meter: CostMeter }, ruleIds: string[], opts: { reference?: boolean; withoutSites?: boolean; signatures?: ReadonlyMap<string, string> } = {}): Promise<CliResult> {
   const refused = await tamperRefusal(root);
   if (refused) return refused;
   let targets: Target[];
@@ -316,7 +317,7 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
       ({ data: answer } = await deps.llm.call({
         label: `conformance:${id}`,
         system: CASES_SYSTEM,
-        user: casesUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, t.sites),
+        user: casesUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, t.sites, opts.signatures?.get(id)),
         schema: CasesAnswerSchema,
       }));
     } catch (e) {
