@@ -31,21 +31,28 @@ export async function linkedRules(root: string, where: Where): Promise<string[]>
   return found.filter((f) => f.endsWith(LINK_SUFFIX)).map((f) => f.slice(0, -LINK_SUFFIX.length)).sort();
 }
 
+/** problems: everything that keeps the code from being followed; link: those of them that are the link's own. */
+export type LoadedLink = { code: Code } | { problems: string[]; link: string[] };
+
 /**
  * The link and the code it calls, or everything wrong with it; null when the rule has none. A draft is read as if it
  * already stood where it will be locked. types: also run TypeScript's strict check (default); a locked link passed it
  * when it was accepted.
  */
-export async function loadLink(root: string, ruleId: string, where: Where, config: Config, opts: { types?: boolean } = {}): Promise<{ code: Code } | { problems: string[] } | null> {
+export async function loadLink(root: string, ruleId: string, where: Where, config: Config, opts: { types?: boolean } = {}): Promise<LoadedLink | null> {
   const source = await readLinkText(root, ruleId, where);
   if (source === null) return null;
   const rel = linkRel(ruleId, 'locked');
   const pragma = /@ts-(nocheck|ignore|expect-error)/.exec(source);
-  if (pragma) return { problems: [`${rel} has ${pragma[0]}: a link must pass TypeScript's strict check`] };
+  const own = (problems: string[]): LoadedLink => ({ problems, link: problems });
+  if (pragma) return own([`${rel} has ${pragma[0]}: a link must pass TypeScript's strict check`]);
   const read = readLink(root, rel, source, { tsconfig: null, buildOutputs: config.verify.buildOutputs });
-  if ('problems' in read) return { problems: read.problems.map(problemText) };
-  const problems = [...linkProblems(read.code).map(problemText), ...(opts.types === false ? [] : typeProblems(root, rel, source))];
-  return problems.length > 0 ? { problems } : read;
+  const inLink = 'problems' in read ? read.problems.filter((p) => p.file === rel).map(problemText) : [];
+  const code = 'code' in read ? read.code : read.link;
+  // Half a link cannot be judged by its rules; what kept it from being read comes first.
+  const link = [...inLink, ...(code && inLink.length === 0 ? linkProblems(code).map(problemText) : []), ...(opts.types === false ? [] : typeProblems(root, rel, source))];
+  if ('code' in read) return link.length > 0 ? own(link) : read;
+  return { problems: [...link, ...read.problems.filter((p) => p.file !== rel).map(problemText)], link };
 }
 
 /** TypeScript's strict check of the link alone; errors elsewhere in the repo are not the link's. */

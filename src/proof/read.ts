@@ -29,9 +29,10 @@ type Scope = { names: Map<string, 'pending' | 'ready'>; up: Scope | null };
 
 /**
  * Reads a link and everything it reaches. rel: where the link stands or will stand; source: its text, which need not be
- * on disk. Every refusal in the code reached is listed, in reading order.
+ * on disk. Every refusal in the code reached is listed, in reading order; `link` is then the code as far as it was read,
+ * when the link itself was.
  */
-export function readLink(root: string, rel: string, source: string, opts: { tsconfig: string | null; buildOutputs: string[] }): { code: Code } | { problems: Problem[] } {
+export function readLink(root: string, rel: string, source: string, opts: { tsconfig: string | null; buildOutputs: string[] }): { code: Code } | { problems: Problem[]; link?: Code } {
   try {
     return new Reader(new Modules(root, opts.tsconfig, opts.buildOutputs, new Map([[rel, source]])), rel).run();
   } catch (e) {
@@ -57,7 +58,7 @@ class Reader {
 
   constructor(private readonly modules: Modules, private readonly link: string) {}
 
-  run(): { code: Code } | { problems: Problem[] } {
+  run(): { code: Code } | { problems: Problem[]; link?: Code } {
     const { sf } = this.modules.file(this.link);
     this.file = this.link;
     if (this.brokenSyntax(this.link)) return { problems: this.problems };
@@ -72,8 +73,9 @@ class Reader {
       const changed = this.modules.changed(c.file, c.name);
       if (changed) this.problems.push(changed);
     }
-    if (this.problems.length > 0) return { problems: this.problems };
-    return { code: { entry: `${this.link}#link`, functions: this.functions, constants: this.constants, classes: this.classes, files: [...this.modules.read].sort(), imports: [...this.modules.followed.values()], maxItems } };
+    const code: Code = { entry: `${this.link}#link`, functions: this.functions, constants: this.constants, classes: this.classes, files: [...this.modules.read].sort(), imports: [...this.modules.followed.values()], maxItems };
+    if (this.problems.length === 0) return { code };
+    return { problems: this.problems, ...(code.functions.has(code.entry) ? { link: code } : {}) };
   }
 
   private cap(sf: ts.SourceFile): number | null {

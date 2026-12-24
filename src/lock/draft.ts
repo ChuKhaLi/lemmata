@@ -7,8 +7,10 @@ import { expandProbes } from '../conformance/probes.js';
 import { caseSiteProblems, type CaseFile } from '../conformance/schema.js';
 import { planReferences, referenceDraftIds, type ReferencePlan } from '../conformance/lockReferences.js';
 import { REFERENCE_SUFFIX, referenceRel } from '../conformance/reference.js';
+import { LINK_SUFFIX, linkedRules, linkRel } from '../proof/link.js';
+import { planLinks, type LinkPlan } from '../proof/lockLinks.js';
 import { loadCases } from '../conformance/store.js';
-import { MAIN_SUITE, evidenceDraftsName, evidenceReviewName, listSuites, type Suite } from '../suites.js';
+import { MAIN_SUITE, evidenceDraftsName, evidenceReviewName, listSuites, suiteOfRule, type Suite } from '../suites.js';
 import { isRepoRelativePosixPath, loadContract, moduleUnderDir, saveContract, type Contract } from '../evidence/contract.js';
 import { evidenceRuleId, isEvidenceFilePath } from '../evidence/writer.js';
 import { extractRules, type Extraction } from '../extract/extract.js';
@@ -508,23 +510,28 @@ async function draftRuleFiles(root: string, specId: string): Promise<string[]> {
  */
 async function relockOnly(root: string, allowChanges: boolean): Promise<CliResult> {
   let plan: ReferencePlan;
+  let links: LinkPlan;
   let tampered: LockViolation[] = [];
   try {
     const sets = await loadRuleSets(root);
     const state = supersedeState(sets);
     const config = await loadConfig(root);
     const owner = new Map(sets.flatMap((s) => s.rules.map((r) => [r.id, s.specId] as const)));
-    plan = await planReferences(root, config, { cases: [], references: [] }, (id) => {
+    const linked = new Set(await linkedRules(root, 'locked'));
+    const inactive = (id: string): string | null => {
       const specId = owner.get(id);
       if (specId === undefined) return `${id} is not a locked rule`;
-      if (isSuperseded(state, specId, id)) return `${id} is superseded`;
-      return config.conformance?.rules[id]?.length ? null : `${id} has no sites in conformance.rules`;
-    });
+      return isSuperseded(state, specId, id) ? `${id} is superseded` : null;
+    };
+    plan = await planReferences(root, config, { cases: [], references: [] }, (id) => inactive(id) ?? (config.conformance?.rules[id]?.length || linked.has(id) ? null : noOracle(id)));
+    const ruleOf = new Map(sets.flatMap((s) => s.rules.map((r) => [r.id, r] as const)));
+    links = await planLinks(root, config, [], () => false, (await readLock(root))?.files ?? {}, (id) => inactive(id) ?? otherSuite(config, ruleOf.get(id)!));
     if (plan.writes.length > 0) tampered = await tamperedSinceLock(root, { creating: new Set() });
   } catch (e) {
     return fail(`lemmata: ${(e as Error).message}`);
   }
   if (plan.problems.length > 0) return fail(referenceRefusal(plan));
+  if (links.problems.length > 0) return fail(linkRefusal(links));
   if (plan.writes.length === 0) return lockAccept(root, { allowChanges, strict: true });
   // A reference or case file was edited or removed by hand: its probe outcomes are written again before it is hashed.
   const lines = [...tampered.map((t) => `  edited since lock: ${shownViolation(t)}`), ...plan.approvals.map((a) => `  ${a}`)];
@@ -551,6 +558,13 @@ async function relockOnly(root: string, allowChanges: boolean): Promise<CliResul
   return { ...result, summary: [`Changes approved:`, ...lines, ...plan.notes, ''].join(NL) + result.summary };
 }
 
+const noOracle = (id: string): string => `${id} has no sites in conformance.rules and no link`;
+/** Mutation testing, which L4 builds on, runs in the main suite only. */
+const otherSuite = (config: Config, rule: Rule): string | null => {
+  const { name } = suiteOfRule(config, rule);
+  return name === MAIN_SUITE ? null : `${rule.id} is in suite ${name}; only rules of the main suite can be proved`;
+};
+const linkRefusal = (plan: LinkPlan): string => ['lemmata: refusing links (--allow-changes cannot approve this):', ...plan.problems.map((p) => `  ${p}`)].join(NL);
 const referenceRefusal = (plan: ReferencePlan): string =>
   ['lemmata: refusing conformance cases that do not fit their reference function (--allow-changes cannot approve this):', ...plan.problems.map((p) => `  ${p}`)].join(NL);
 
@@ -578,11 +592,13 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   let supersedes: Awaited<ReturnType<typeof loadSupersedesDrafts>>;
   let cases: CaseDraft[];
   let references: string[];
+  let links: string[];
   try {
     drafts = await loadDraftSets(root);
     supersedes = await loadSupersedesDrafts(root);
     cases = await loadCaseDrafts(root);
     references = await referenceDraftIds(root);
+    links = await linkedRules(root, 'draft');
     locked = await loadRuleSets(root);
     config = await loadConfig(root);
     suites = listSuites(config);
@@ -603,13 +619,14 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     const ofSpec = new Set([...locked, ...drafts].filter((s) => s.specId === only).flatMap((s) => s.rules.map((r) => r.id)));
     cases = cases.filter((c) => ofSpec.has(c.ruleId));
     references = references.filter((id) => ofSpec.has(id));
+    links = links.filter((id) => ofSpec.has(id));
     lockedContracts = await Promise.all(contracts.map((c) => loadContract(root, c.specId, 'locked')));
     ruleFiles = await draftRuleFiles(root, only);
-    if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0 && cases.length === 0 && references.length === 0) {
+    if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0 && cases.length === 0 && references.length === 0 && links.length === 0) {
       return fail(`lemmata: no drafts for spec "${only}" in .lemmata/drafts/ (give the specId written inside the draft, not a file name or path)`);
     }
   }
-  if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0 && cases.length === 0 && references.length === 0) {
+  if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0 && cases.length === 0 && references.length === 0 && links.length === 0) {
     return relockOnly(root, opts.allowChanges);
   }
 
@@ -648,6 +665,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     ...evidence.map((f) => rel(f.target)),
     ...cases.map((c) => caseLockedRel(c.ruleId)),
     ...references.map((id) => referenceRel(id, 'locked')),
+    ...links.map((id) => linkRel(id, 'locked')),
   ]);
   let tampered: LockViolation[];
   let lockFiles: Record<string, string>;
@@ -780,17 +798,19 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     return fail(['lemmata: refusing superseded-rule entries (--allow-changes cannot approve this):', ...badEntries.map((c) => `  ${c}`)].join(NL));
   }
   // A case set must be for a rule still graded after this accept (a re-drafted set may drop it, an entry may supersede
-  // it) and gradable at the sites registered for it: never approvable otherwise.
-  const caseRefusal = (id: string): string | null => {
+  // it) and gradable at the sites registered for it, or through its link: never approvable otherwise.
+  const linked = new Set([...links, ...(await linkedRules(root, 'locked'))]);
+  const inactive = (id: string): string | null => {
     const own = ruleAt.get(id);
     if (!own) return `${id} is not a locked rule or a rule being accepted`;
     if (isSuperseded(mergedState, own.set.specId, id) || superseding.some((x) => x.rule === id)) return `${id} is superseded`;
-    return config.conformance?.rules[id]?.length ? null : `${id} has no sites in conformance.rules`;
+    return null;
   };
+  const caseRefusal = (id: string): string | null => inactive(id) ?? (config.conformance?.rules[id]?.length || linked.has(id) ? null : noOracle(id));
   const badCases = cases.flatMap((c) => {
     const at = caseDraftRel(c.ruleId);
     const why = caseRefusal(c.ruleId);
-    return why !== null ? [`${at}: ${why}`] : caseSiteProblems(c.file, config.conformance!.rules[c.ruleId]!).map((p) => `${at}: ${p}`);
+    return why !== null ? [`${at}: ${why}`] : caseSiteProblems(c.file, config.conformance?.rules[c.ruleId] ?? []).map((p) => `${at}: ${p}`);
   });
   if (badCases.length > 0) {
     return fail(['lemmata: refusing conformance case drafts (--allow-changes cannot approve this):', ...badCases.map((c) => `  ${c}`)].join(NL));
@@ -801,11 +821,14 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     file: { ...c.file, ...(c.file.probes ? { probeInputs: expandProbes(c.file.probes) } : {}) } as CaseFile,
   }));
   let conformance: ReferencePlan;
+  let linkPlan: LinkPlan;
   try {
     conformance = await planReferences(root, config, { cases: expanded, references }, caseRefusal);
+    linkPlan = await planLinks(root, config, links, (id, what) => (what === 'cases' ? cases.some((c) => c.ruleId === id) : references.includes(id)), lockFiles, (id) => inactive(id) ?? otherSuite(config, ruleAt.get(id)!.rule));
   } catch (e) {
     return fail(`lemmata: ${(e as Error).message}`);
   }
+  if (linkPlan.problems.length > 0) return fail(linkRefusal(linkPlan));
   if (conformance.problems.length > 0) return fail(referenceRefusal(conformance));
   const supersededLine = (x: (typeof superseding)[number]): string => `${x.rule} superseded by ${x.by.join(', ')}`;
   // superseding a locked rule changes a locked rule set, like any other change to it
@@ -835,7 +858,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   }
   const contractDiffs = contracts.map((c, i) => contractChanges(lockedContracts[i]!, c));
   const contractNotes = contractDiffs.flatMap((d) => d.notes);
-  const approvals = [...changes.flatMap(changeLines), ...evidenceChanged, ...contractDiffs.flatMap((d) => d.approvals), ...conformance.approvals];
+  const approvals = [...changes.flatMap(changeLines), ...evidenceChanged, ...contractDiffs.flatMap((d) => d.approvals), ...conformance.approvals, ...linkPlan.approvals];
   const needsApproval = [...approvals, ...supersedeApprovals];
   // Hand edits to a non-main suite's evidence, setup files or test target run with no runtime import guard:
   // name the suite with the edits.
@@ -894,7 +917,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     ...[...drafts, ...relocked].map((d) => join(root, '.lemmata', 'rules', `${d.specId}.rules.yaml`)),
     ...contracts.map((c) => join(root, '.lemmata', 'contracts', `${c.specId}.contract.yaml`)),
     ...toWrite.map((f) => f.target),
-    ...conformance.writes.map((x) => join(root, x.rel)),
+    ...[...conformance.writes, ...linkPlan.writes].map((x) => join(root, x.rel)),
   ];
   const snapshot = new Map<string, Buffer | null>();
   const missingDirs = new Set<string>();
@@ -929,7 +952,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
       await writeFile(f.target, f.content);
     }
     for (const c of contracts) await saveContract(root, c, 'locked');
-    for (const x of conformance.writes) {
+    for (const x of [...conformance.writes, ...linkPlan.writes]) {
       await mkdir(dirname(join(root, x.rel)), { recursive: true });
       await writeFile(join(root, x.rel), x.text, 'utf8');
     }
@@ -947,7 +970,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     const dd = draftsDir(root);
     // exact names only: ids may contain dots, so "foo" must never match the drafts of "foo.bar"
     const reviews = suites.map((s) => evidenceReviewName(only, s.name));
-    const caseFiles = [...cases.map((c) => c.ruleId), ...references].flatMap((id) => [`${id}${CASES_SUFFIX}`, `${id}${REFERENCE_SUFFIX}`, `${id}.cases.review.md`]);
+    const caseFiles = [...cases.map((c) => c.ruleId), ...references, ...links].flatMap((id) => [`${id}${CASES_SUFFIX}`, `${id}${REFERENCE_SUFFIX}`, `${id}${LINK_SUFFIX}`, `${id}.cases.review.md`]);
     for (const n of [...ruleFiles, `${only}.review.md`, ...reviews, `${only}.contract.yaml`, `${only}.supersedes.yaml`, `${only}.supersedes.review.md`, ...caseFiles]) {
       await rm(join(dd, n), { force: true });
     }
@@ -970,6 +993,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     superseding.length > 0 ? [`Superseded ${superseding.length} rule(s):`, ...superseding.map((x) => `  ${supersededLine(x)}`)].join(NL) : '',
     cases.length > 0 ? [`Accepted ${cases.length} conformance case set(s):`, ...cases.map((c) => `  ${caseLockedRel(c.ruleId)}`)].join(NL) : '',
     references.length > 0 ? [`Accepted ${references.length} reference function(s):`, ...references.map((id) => `  ${referenceRel(id, 'locked')}`)].join(NL) : '',
+    links.length > 0 ? [`Accepted ${links.length} link(s):`, ...links.map((id) => `  ${linkRel(id, 'locked')}`)].join(NL) : '',
     conformance.notes.join(NL),
   ].filter(Boolean);
   // Angular suites run without the runtime import guard: say so whenever their files are accepted.
