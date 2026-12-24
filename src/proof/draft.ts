@@ -8,7 +8,6 @@ import { parseFor, readReference } from '../conformance/reference.js';
 import type { CaseFile } from '../conformance/schema.js';
 import { loadCases } from '../conformance/store.js';
 import { loadContract, parseScopeEntry } from '../evidence/contract.js';
-import { relatedSources } from '../evidence/imports.js';
 import type { CostMeter } from '../llm/meter.js';
 import { CostCeilingError, LlmError, type LlmClient } from '../llm/types.js';
 import { proofLines, unnamedError } from '../report/render.js';
@@ -20,7 +19,7 @@ import { checkLink, linkRel, loadLink, readLinkText, type Where } from './link.j
 import { LINK_SYSTEM, linkRetry, linkUser, type Candidate } from './prompt.js';
 import type { ProofResult } from './prove.js';
 import { runProofs, type RunDeps } from './run.js';
-import { signatureOf } from './signature.js';
+import { errorClasses, signatureOf } from './signature.js';
 import { statusOf } from './verify.js';
 
 const NL = '\n';
@@ -30,7 +29,7 @@ const MAX_SOURCE = 60_000;
 
 export const LinkAnswerSchema = z.object({ source: z.string().nullable(), reason: z.string() });
 
-/** signature: what the candidates take and give; errors: files they import that declare classes. */
+/** signature: what the candidates take and give; errors: the error classes of files they import. */
 type Target = { rule: Rule; candidates: Candidate[]; errors: Candidate[]; signature: string };
 
 /**
@@ -101,12 +100,8 @@ async function target(root: string, config: Config, sets: RuleSet[], id: string,
   const signatures: string[] = [];
   const errors = new Map<string, Candidate>();
   for (const c of candidates) {
-    const imported: { file: string; text: string }[] = [];
-    for (const f of await relatedSources(root, [c.file], config.evidenceDir, config.verify.tsconfig)) {
-      if (/\.[cm]?tsx?$/.test(f) && f !== c.file) imported.push({ file: f, text: await readFile(path.join(root, f), 'utf8') });
-    }
-    for (const name of c.names) signatures.push(signatureOf(name, [{ file: c.file, text: c.text }, ...imported]) ?? name);
-    for (const { file, text } of imported) if (!byFile.has(file) && /\bclass\s+\w+\s+extends\b/.test(text) && text.length <= MAX_SOURCE) errors.set(file, { file, names: [], text });
+    for (const name of c.names) signatures.push(signatureOf(root, config.verify.tsconfig, c.file, name) ?? name);
+    for (const { file, text } of await errorClasses(root, c.file, config.evidenceDir, config.verify.tsconfig)) if (!byFile.has(file)) errors.set(file, { file, names: [], text });
   }
   return { rule, candidates, errors: [...errors.values()], signature: signatures.join('\n') };
 }
@@ -148,7 +143,12 @@ async function one(root: string, config: Config, deps: { llm: LlmClient; run?: R
     // A new link that lets an error of the code through: most often it looks for the wrong field or text. Said once more,
     // with the input and the error, never with what the reference answers.
     if (fresh && first?.result === 'wrong' && unnamedError(first.code) !== null && 'error' in first.code) {
-      const better = await askLink(root, config, deps.llm, t, cases, { source: text, said: `on the input ${JSON.stringify(first.input)} the function threw ${first.code.error}, and no branch of the catch took it. Read the error class again: which field or text tells its cases apart? If this error is a refusal the outcomes know, name it.` });
+      const better = await askLink(root, config, deps.llm, t, cases, { source: text, said: `on the input ${JSON.stringify(first.input)} the function threw ${first.code.error}, and no branch of the catch took it. Read the error class again: which field or text tells its cases apart? If this error is a refusal the outcomes know, name it.` }).catch((e: unknown) => {
+        // The first link stands, and the review says what is wrong with it.
+        if (!(e instanceof LlmError || e instanceof CostCeilingError)) throw e;
+        lines.push(`${id}: the link was not improved: ${e.message}`);
+        return { none: [] };
+      });
       if ('source' in better && better.source !== text) {
         await writeFile(path.join(root, linkRel(id, 'draft')), better.source, 'utf8');
         text = better.source;

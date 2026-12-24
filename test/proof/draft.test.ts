@@ -78,7 +78,7 @@ describe('proof draft', () => {
     expect(root).toBeTruthy();
     const text = calls[0]!.user;
     for (const s of ['refund(paid: Paid, kind: Kind, asked: number): number', "type Kind = 'basic' | 'gold'", 'type Paid = {', 'amount: number']) expect(text).toContain(s);
-    for (const s of ['4711', 'SECRET-COMMENT', 'Other', 'class Neg']) expect(text).not.toContain(s);
+    for (const s of ['4711', 'SECRET-COMMENT', 'type Other', 'class Neg']) expect(text).not.toContain(s);
     expect(calls[1]!.user).not.toContain('refund(paid');
   });
 
@@ -105,6 +105,17 @@ describe('proof draft', () => {
     const s = await stuck.run({ ...SCRIPT, [`link:${ID}`]: { source: blind, reason: '' }, [`link:${ID}:error`]: { source: blind, reason: '' } });
     expect(s.exitCode, s.summary).toBe(0);
     expect(stuck.read(drafted('cases.review.md'))).toContain('the code threw Neg, which the link hands on');
+  });
+
+  it('goes on with the first link when the second question fails', async () => {
+    const blind = LINK.replace('if (e instanceof Neg)', "if (e instanceof Neg && e.message === 'negative')");
+    const { run, read } = await app();
+    const r = await run({ ...SCRIPT, [`link:${ID}`]: { source: blind, reason: '' }, [`link:${ID}:error`]: new LlmError('overloaded') });
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(r.summary).toMatch(/overloaded/);
+    expect(r.summary).not.toContain('no link drafted');
+    expect(read(drafted('link.ts'))).toBe(blind);
+    expect(read(drafted('cases.review.md'))).toContain('the code threw Neg, which the link hands on');
   });
 
   it('keeps what is there: a second run asks no model and writes the review again', async () => {

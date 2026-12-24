@@ -71,8 +71,8 @@ function linkedIntoRepo(file: string, root: string): string | null {
 }
 
 /** TypeScript resolution, then (for relative specifiers it cannot resolve, e.g. .js without allowJs) a file lookup. */
-export function resolveImport(spec: string, from: string, options: ts.CompilerOptions, root: string): string | null {
-  const resolved = ts.resolveModuleName(spec, from, options, ts.sys).resolvedModule;
+export function resolveImport(spec: string, from: string, options: ts.CompilerOptions, root: string, cache?: ts.ModuleResolutionCache): string | null {
+  const resolved = ts.resolveModuleName(spec, from, options, ts.sys, cache).resolvedModule;
   // A package is out of scope, unless it is a link (workspace package, `link:`) back into the repo:
   // that is repo code and is scanned like any other. lemmata itself is linked from outside the repo.
   if (resolved?.isExternalLibraryImport) return linkedIntoRepo(resolved.resolvedFileName, root);

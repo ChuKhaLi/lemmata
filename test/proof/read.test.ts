@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Modules } from '../../src/proof/modules.js';
 import { codeOf, f, LINK, linkOf, PASS, problemsOf, readFrom, repo } from './helpers.js';
 
 const REFUND = `export class NegativeAmount extends Error {}
@@ -156,6 +157,7 @@ describe('readLink: constants another place changes', () => {
   it.each([
     ['a script', '<template><p /></template>\n<script setup lang="ts">\nimport { LIMITS } from "./limits";\nLIMITS.push(9);\n</script>\n', 4],
     ['v-model', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><input v-model.number="LIMITS[0]" /></template>\n', 4],
+    ['.sync', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><Box :value.sync="LIMITS[0]" /></template>\n', 4],
     ['nested parentheses in markup', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b @click="LIMITS.find((l) => f(l)).max = 9" /></template>\n', 4],
     ['the template', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b @click="LIMITS[0] = 9" /></template>\n', 4],
   ])('changed in a component file: %s', (_name, text, line) => {
@@ -199,12 +201,26 @@ describe('readLink: constants another place changes', () => {
   it.each([
     ['a computed key of a module', "import * as C from './limits';\nexport const g = (k: keyof typeof C) => (C[k] as any).push(4);"],
     ['a computed key of a module from a barrel', "import { all } from './space2';\nexport const g = (k: keyof typeof all) => (all[k] as any).push(4);"],
+    ['a computed key beside a default import', "import d, /* all */ * as C from './limits';\nexport const g = (k: keyof typeof C) => (C[k] as any).push(d);"],
     ['a name written with an escape', "import { LIM\\u0049TS } from './limits';\nLIM\\u0049TS.push(4);"],
   ])('changed by a file that never says its name: %s', (_name, text) => {
     expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/space2.ts': "export * as all from './limits';", 'src/other.ts': text }))).toEqual([expect.stringMatching(/^src\/other\.ts:2 changes .*LIMITS/)]);
   });
   it('an entry file that only loads the code at run time changes nothing', () => {
     expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/main.ts': "export const start = async () => (await import('./limits')).toString();\nimport * as path from './paths';\npath.a.push(1);", 'src/paths.ts': 'export const a = [1];' }))).toEqual([]);
+  });
+
+  it('does not read files whose whole-module imports lead elsewhere', () => {
+    const files: Record<string, string> = { 'src/limits.ts': LIMITS, 'src/ui.ts': 'export const Box = 1;' };
+    for (let i = 0; i < 400; i++) files[`src/pages/p${i}.tsx`] = `import * as React from 'react';\nimport { Box } from '../ui';\nexport const p${i} = [React, Box];`;
+    const root = repo({ ...files, 'src/f.ts': SOURCE });
+    const opened = vi.spyOn(Modules.prototype, 'file');
+    try {
+      expect(problemsOf(readFrom(root, PASS))).toEqual([]);
+      expect([...new Set(opened.mock.calls.map(([f]) => f))].filter((f) => f.startsWith('src/pages/'))).toEqual([]);
+    } finally {
+      opened.mockRestore();
+    }
   });
 
   it('changed in its own file', () => {

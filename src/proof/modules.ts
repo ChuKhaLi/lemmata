@@ -99,12 +99,14 @@ export class Modules {
   private readonly options: ts.CompilerOptions;
   private readonly files = new Map<string, File>();
   private readonly generated: Set<string>;
+  private readonly lookups: ts.ModuleResolutionCache;
   private readonly resolved = new Map<string, { file: string } | { why: string }>();
 
   /** given: texts that stand in for files, by repo-relative path (the link itself, which may only be a draft). */
   constructor(root: string, tsconfig: string | null, buildOutputs: string[], private readonly given: ReadonlyMap<string, string>) {
     this.root = real(root);
     this.options = loadOptions(this.root, tsconfig);
+    this.lookups = ts.createModuleResolutionCache(this.root, (f) => (ts.sys.useCaseSensitiveFileNames ? f : f.toLowerCase()), this.options);
     this.generated = new Set(buildOutputs.length > 0 ? globSync(buildOutputs, { cwd: this.root, dot: true, onlyFiles: true }).map((f) => fold(posix(f))) : []);
   }
 
@@ -129,7 +131,7 @@ export class Modules {
   }
 
   private lookUp(from: string, spec: string): { file: string } | { why: string } {
-    const found = resolveImport(spec, path.join(this.root, from), this.options, this.root);
+    const found = resolveImport(spec, path.join(this.root, from), this.options, this.root, this.lookups);
     if (found === null) return { why: spec.startsWith('.') ? `imports ${spec}, which is not found` : `uses ${spec}, a package; a proof reads only the repo's own source` };
     const rel = posix(path.relative(this.root, real(found)));
     if (rel.startsWith('../') || path.isAbsolute(rel)) return { why: `imports ${spec}, which is outside the repo` };
@@ -229,13 +231,31 @@ export class Modules {
     // Importers of a default export need not say the constant's name anywhere.
     let anyName = false;
     const says = (text: string): boolean => anyName || [...spellings].some((s) => text.includes(s));
-    // Nor does code that takes a whole module and picks from it by a computed key, or writes the name with an escape.
-    const mayReach = (text: string): boolean => says(text) || UNNAMED.test(text);
     const holdsIt = (module: string): boolean => [...this.file(module).exports.keys(), ...spellings].some((k) => this.means(this.exported(module, k, new Set()), id));
+    // Nor does code that takes a whole module and picks from it by a computed key, or writes the name with an escape. Of a
+    // file that only takes whole modules, those that lead nowhere near the constant are not even parsed.
+    const near = new Map<string, boolean>();
+    const leadsHere = (module: string): boolean => {
+      let yes = near.get(module);
+      if (yes === undefined) {
+        near.set(module, false);
+        yes = holdsIt(module) || [...this.file(module).exports.keys()].some((k) => {
+          const whole = this.spaceIn(module, k);
+          return whole !== null && holdsIt(whole);
+        });
+        near.set(module, yes);
+      }
+      return yes;
+    };
+    const mayReach = (rel: string, text: string): boolean =>
+      says(text) || text.includes('\\u') || wholeImports(text).some((spec) => {
+        const to = this.resolve(rel, spec);
+        return 'file' in to && leadsHere(to.file);
+      });
     for (let before = 0; before < spellings.size; ) {
       before = spellings.size;
       for (const { rel, text } of all) {
-        if (!mayReach(text)) continue;
+        if (!mayReach(rel, text)) continue;
         for (const as of this.file(rel).exports.keys()) {
           if (spellings.has(as)) continue;
           const whole = this.spaceIn(rel, as);
@@ -246,7 +266,7 @@ export class Modules {
       }
     }
     for (const { rel, text } of all) {
-      if (!mayReach(text)) continue;
+      if (!mayReach(rel, text)) continue;
       const f = this.file(rel);
       const locals = new Set<string>();
       const spaces = new Map<string, string>();
@@ -324,7 +344,7 @@ export class Modules {
 
 /** Files whose code stands in script blocks; the rest of them is markup, which can hold short statements too. */
 const COMPONENT = /\.(vue|svelte|astro)$/;
-const SCRIPTS = /(<script\b[^>]*>)([^]*?)<\/script>|^\uFEFF?(---\r?\n)([^]*?)\r?\n---/g;
+const SCRIPTS = /(<script\b[^>]{0,2000}>)([^]*?)<\/script>|^\uFEFF?(---\r?\n)([^]*?)\r?\n---/g;
 const blank = (s: string): string => s.replace(/[^\r\n]/g, ' ');
 /** The script blocks alone, every line where it was. */
 function scriptsOf(text: string): string {
@@ -385,8 +405,8 @@ function braces(markup: string, texts: boolean, add: (from: number, to: number) 
   add(open[0]! + 1, markup.length);
   if (!texts) for (const m of markup.slice(open[0]!).matchAll(/\{([^{}]*)\}/g)) add(open[0]! + m.index + 1, open[0]! + m.index + m[0].length - 1);
 }
-/** `v-model="x"` and `bind:value={x}` write what a person enters into x. */
-const TWO_WAY = /^(v-model\b|bind:)/;
+/** `v-model="x"`, `:value.sync="x"` and `bind:value={x}` write what a person enters into x. */
+const TWO_WAY = /^(v-model\b|bind:)|\.sync$/;
 /** The line where markup writes to the wanted value. */
 function changedInMarkup(text: string, is: (n: ts.Node) => boolean): number | null {
   for (const { attribute, code, at } of codeInMarkup(text)) {
@@ -408,8 +428,18 @@ function loadedLate(sf: ts.SourceFile): { spec: string; at: ts.Node }[] {
   return out;
 }
 
-/** Text through which a file can reach a constant without its name. */
-const UNNAMED = /\b(import|export)\s*\*|\\u/;
+/** Modules a text may take as a whole (`import * as x`, `import d, * as x`, `export *`): every `from` after a star. */
+function wholeImports(text: string): string[] {
+  const out: string[] = [];
+  let last = 0;
+  if (!text.includes('*')) return out;
+  for (const m of text.matchAll(/\bfrom\b(?:\s|\/\*[^*]*\*\/)*(['"])([^'"\r\n]+)\1/g)) {
+    const star = text.indexOf('*', last);
+    if (star >= 0 && star < m.index) out.push(m[2]!);
+    last = m.index + m[0].length;
+  }
+  return out;
+}
 
 const CHANGERS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'set', 'add', 'delete', 'clear']);
 /** What Object and Reflect only read with; anything else they are given a constant for may change it. */
