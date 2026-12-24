@@ -347,20 +347,33 @@ export class Modules {
 /** Files whose code stands in script blocks; the rest of them is markup, which can hold short statements too. */
 const COMPONENT = /\.(vue|svelte|astro)$/;
 const blank = (s: string): string => s.replace(/[^\r\n]/g, ' ');
-/** Where the code of each script block starts and ends, and where its block does; one that never ends goes to the end. */
-function scripts(text: string): { start: number; from: number; to: number; end: number }[] {
-  const out: { start: number; from: number; to: number; end: number }[] = [];
+/** Where a script block starts and ends, and the code in it; ended: false for one whose closing tag is missing. */
+type Script = { start: number; from: number; to: number; end: number; ended: boolean };
+function scripts(text: string): Script[] {
+  const out: Script[] = [];
   const front = /^\uFEFF?---\r?\n/.exec(text);
   if (front) {
     const close = text.indexOf('\n---', front[0].length - 1);
-    if (close >= 0) out.push({ start: 0, from: front[0].length, to: Math.max(front[0].length, close), end: close + 4 });
+    if (close >= 0) out.push({ start: 0, from: front[0].length, to: Math.max(front[0].length, close), end: close + 4, ended: true });
   }
-  const lower = text.toLowerCase();
-  const closed = (at: number): number => (at < 0 ? text.length : at);
-  for (let at = lower.indexOf('<script', out[0]?.end ?? 0); at >= 0; at = lower.indexOf('<script', out.at(-1)!.end)) {
-    const from = Math.min(text.length, closed(text.indexOf('>', at)) + 1);
-    const to = closed(lower.indexOf('</script', from));
-    out.push({ start: at, from, to, end: Math.max(at + 7, Math.min(text.length, closed(text.indexOf('>', to)) + 1)) });
+  // The tag itself, not `<ScriptLoader>` or `<script-note>`; one inside a comment is none.
+  const opens = /<!--|<script(?=[\s/>])/gi;
+  const closes = /<\/script(?=[\s/>])/gi;
+  opens.lastIndex = out[0]?.end ?? 0;
+  for (let m = opens.exec(text); m; m = opens.exec(text)) {
+    if (m[0] === '<!--') {
+      const end = text.indexOf('-->', m.index);
+      if (end >= 0) opens.lastIndex = end + 3;
+      continue;
+    }
+    const gt = text.indexOf('>', m.index);
+    const from = gt < 0 ? text.length : gt + 1;
+    closes.lastIndex = from;
+    const close = closes.exec(text);
+    const after = close ? text.indexOf('>', close.index) : -1;
+    const end = after < 0 ? text.length : after + 1;
+    out.push({ start: m.index, from, to: close ? close.index : text.length, end, ended: close !== null });
+    opens.lastIndex = end;
   }
   return out;
 }
@@ -379,7 +392,8 @@ function markupOf(text: string): string {
   let out = '';
   let last = 0;
   for (const s of scripts(text)) {
-    out += text.slice(last, s.start) + blank(text.slice(s.start, s.end));
+    // Without its closing tag nobody knows where the markup goes on: it is then read as both.
+    out += text.slice(last, s.start) + (s.ended ? blank(text.slice(s.start, s.end)) : text.slice(s.start, s.end));
     last = s.end;
   }
   return out + text.slice(last);
@@ -456,11 +470,11 @@ function loadedLate(sf: ts.SourceFile): { spec: string; at: ts.Node }[] {
 
 /**
  * Modules a text may take as a whole (`import * as x`, `import d, * as x`, `export *`): all it imports, if it has a star.
- * TypeScript's quick scan does not know `export * as x from`, which the pattern does; it is thrown by odd comments, which
- * the scan is not.
+ * TypeScript's quick scan does not know `export * as x from`, which the pattern does; neither alone finds
+ * every form.
  */
 const wholeImports = (text: string): string[] =>
-  text.includes('*') ? [...new Set([...ts.preProcessFile(text, true, true).importedFiles.map((f) => f.fileName), ...[...text.matchAll(/\bfrom\s*(['"])([^'"\r\n]+)\1/g)].map((m) => m[2]!)])] : [];
+  text.includes('*') ? [...new Set([...ts.preProcessFile(text, true, true).importedFiles.map((f) => f.fileName), ...[...text.matchAll(/\bfrom\b(?:\s|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|\/\/[^\r\n]*)*(['"])([^'"\r\n]+)\1/g)].map((m) => m[2]!)])] : [];
 
 const CHANGERS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'set', 'add', 'delete', 'clear']);
 /** What Object and Reflect only read with; anything else they are given a constant for may change it. */
