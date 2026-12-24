@@ -8,6 +8,7 @@ import type { LlmClient } from './llm/types.js';
 import { runEvidence } from './evidence/command.js';
 import { runDraftTrial } from './evidence/trialDrafts.js';
 import { draftCases } from './conformance/draft.js';
+import { draftProofs } from './proof/draft.js';
 import { runInit } from './init/command.js';
 import { runInvert } from './invert/command.js';
 import { runSeed } from './seed/command.js';
@@ -182,6 +183,27 @@ program
   .option('--reference', 'also draft a reference function per rule, which gives every probe its expected outcome; run again after an edit to refresh the review (no model call when the files are there)')
   .option('--root <dir>', 'repository root', '.')
   .action(async (o: { rule: string[]; reference?: boolean; root: string }) => finish(await conformanceDraftCmd(o)));
+
+async function proofDraftCmd(o: { rule: string[]; function?: string; root: string }): Promise<CliResult> {
+  const root = resolve(o.root);
+  try {
+    const config = await loadConfig(root);
+    const meter = new CostMeter(root, config.costCeilingUsd);
+    return await draftProofs(root, { llm: createClaudeClient(config, meter), meter }, o.rule, o.function === undefined ? {} : { function: o.function });
+  } catch (e) {
+    return { exitCode: 2, summary: `lemmata: ${(e as Error).message}${String.fromCharCode(10)}` };
+  }
+}
+
+program
+  .command('proof')
+  .description('prove a function of the repo equal to the reference of a rule (L4; needs the z3-solver package)')
+  .command('draft')
+  .description('draft what is missing of the case set, reference and link of each rule with the LLM and try the proof (review, then lock --accept); no model call for files that are there')
+  .requiredOption('--rule <id...>', 'rules to draft for')
+  .option('--function <file#name>', "the function that decides the rule (default: the ones the rule's contract names); with one --rule only")
+  .option('--root <dir>', 'repository root', '.')
+  .action(async (o: { rule: string[]; function?: string; root: string }) => finish(await proofDraftCmd(o)));
 
 program
   .command('trial')

@@ -41,7 +41,11 @@ export type LoadedLink = { code: Code } | { problems: string[]; link: string[] }
  */
 export async function loadLink(root: string, ruleId: string, where: Where, config: Config, opts: { types?: boolean } = {}): Promise<LoadedLink | null> {
   const source = await readLinkText(root, ruleId, where);
-  if (source === null) return null;
+  return source === null ? null : checkLink(root, ruleId, source, config, opts);
+}
+
+/** `loadLink` for a text that need not be on disk. */
+export function checkLink(root: string, ruleId: string, source: string, config: Config, opts: { types?: boolean } = {}): LoadedLink {
   const rel = linkRel(ruleId, 'locked');
   const pragma = /@ts-(nocheck|ignore|expect-error)/.exec(source);
   const own = (problems: string[]): LoadedLink => ({ problems, link: problems });

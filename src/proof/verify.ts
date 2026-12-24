@@ -12,6 +12,7 @@ import { callOf } from './linkRules.js';
 import type { ProofResult } from './prove.js';
 import { rangeLines } from './range.js';
 import { runProofs, type ProofJob, type RunDeps } from './run.js';
+import type { Code } from './tree.js';
 
 /** What `verify` found out about a rule's linked function. */
 export type ProofStatus = {
@@ -28,7 +29,7 @@ export type ProofStatus = {
   proof: Checked | null;
 };
 
-type Item = CheckItem & { status: Omit<ProofStatus, 'state' | 'example' | 'proof'>; unavailable?: string };
+type Item = CheckItem & { unavailable?: string };
 const bare = { fn: null, range: [], missingFields: [], example: null, proof: null };
 
 /** Proves every active rule that has a locked link. A broken case file or reference stops the run, as it does for sites. */
@@ -63,9 +64,8 @@ export async function proveRules(
       continue;
     }
     const code = 'code' in link ? link.code : null;
-    const status = { fn: code && callOf(code), range: rangeLines(cases.probes?.generators ?? {}, code?.maxItems ?? null), missingFields: missingFields(cases) };
     const first: ProofResult = { result: 'unproved', why: 'problems' in link ? link.problems.join('; ') : 'the proof did not run' };
-    items.push({ ruleId: id, code, cases, proof: first, status });
+    items.push({ ruleId: id, code, cases, proof: first });
     if (code) jobs.push({ ruleId: id, dir: root, link: (await readLinkText(root, id, 'locked'))!, reference: (await readReference(root, id, 'locked'))!, cases, tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs });
   }
   const proofs = await runProofs(root, jobs, config.proof.effort, (id, r, ms) => opts.onProgress?.(`proof ${id}: ${r.result === 'unproved' ? 'not proved' : r.result} in ${Math.round(ms / 1000)}s`), opts.deps);
@@ -76,12 +76,23 @@ export async function proveRules(
   }
   const checked = await checkProofs(root, config, opts.adapter, items);
   for (const i of items) {
-    const proof = checked.get(i.ruleId)!;
-    const why = i.unavailable ?? (proof.result === 'unproved' ? proof.why : undefined);
-    const state = proof.failedCases.length > 0 || proof.result === 'wrong' ? 'wrong' : i.unavailable !== undefined ? 'unavailable' : proof.result;
-    out.set(i.ruleId, { ...i.status, state, ...(why === undefined ? {} : { why }), example: exampleOf(proof, i.cases), proof });
+    out.set(i.ruleId, statusOf(i.cases, i.code, checked.get(i.ruleId)!, i.unavailable));
   }
   return out;
+}
+
+/** unavailable: why no proof could be tried, whatever the code is like. */
+export function statusOf(cases: CaseFile, code: Code | null, proof: Checked, unavailable?: string): ProofStatus {
+  const why = unavailable ?? (proof.result === 'unproved' ? proof.why : undefined);
+  return {
+    state: proof.failedCases.length > 0 || proof.result === 'wrong' ? 'wrong' : unavailable !== undefined ? 'unavailable' : proof.result,
+    ...(why === undefined ? {} : { why }),
+    fn: code && callOf(code),
+    range: rangeLines(cases.probes?.generators ?? {}, code?.maxItems ?? null),
+    missingFields: missingFields(cases),
+    example: exampleOf(proof, cases),
+    proof,
+  };
 }
 
 function exampleOf(proof: Checked, cases: CaseFile): ProofStatus['example'] {

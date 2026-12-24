@@ -151,7 +151,7 @@ function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', 
 
 function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile } | { problems: string[] }, costUsd: number, reference?: ReferenceReview): string {
   const out = [`# Case set review: ${rule.id}`, '', rule.statement, ''];
-  const sitesSection = ['## Sites', '', ...sites.map((s) => `- ${s.id}: ${s.label}`), ''];
+  const sitesSection = sites.length === 0 ? [] : ['## Sites', '', ...sites.map((s) => `- ${s.id}: ${s.label}`), ''];
   if ('problems' in result) {
     out.push(
       `Not drafted: the model's case set cannot be used (cost $${costUsd.toFixed(2)}). Run \`lemmata conformance draft --rule ${rule.id}\` again.`,
@@ -203,8 +203,9 @@ type Target = { rule: Rule; set: RuleSet; sites: SiteLabel[] };
  * Draft a case set per rule with the model into .lemmata/drafts/, each with a review file; `lock --accept` locks it.
  * reference: also draft the rule's reference function, in a call that sees none of the examples. Files already there
  * (drafted, else locked) are used as they are, and the review is always written again from what is on disk.
+ * withoutSites: a rule need have no sites (`proof draft`: its cases are for one function of the repo).
  */
-export async function draftCases(root: string, deps: { llm: LlmClient; meter: CostMeter }, ruleIds: string[], opts: { reference?: boolean } = {}): Promise<CliResult> {
+export async function draftCases(root: string, deps: { llm: LlmClient; meter: CostMeter }, ruleIds: string[], opts: { reference?: boolean; withoutSites?: boolean } = {}): Promise<CliResult> {
   const refused = await tamperRefusal(root);
   if (refused) return refused;
   let targets: Target[];
@@ -220,8 +221,8 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
       const set = sets.find((s) => s.rules.some((r) => r.id === id));
       if (!set) return fail(`lemmata: ${id} is not a locked rule`);
       if (isSuperseded(state, set.specId, id)) return fail(`lemmata: ${id} is superseded; draft cases for the rule that replaces it`);
-      const siteIds = config.conformance?.rules[id];
-      if (siteIds === undefined || siteIds.length === 0) return fail(`lemmata: ${id} has no sites in conformance.rules`);
+      const siteIds = config.conformance?.rules[id] ?? [];
+      if (siteIds.length === 0 && opts.withoutSites !== true) return fail(`lemmata: ${id} has no sites in conformance.rules`);
       const sites = siteIds.map((s) => ({ id: s, label: config.conformance!.sites[s]!.label }));
       targets.push({ rule: set.rules.find((r) => r.id === id)!, set, sites });
       if (!specText.has(set.spec)) {

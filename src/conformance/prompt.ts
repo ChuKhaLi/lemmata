@@ -61,8 +61,12 @@ export function casesUser(rule: Rule, spec: { path: string; text: string }, site
     `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
     ...(pins.length > 0 ? [`Pinned values: ${pins.join(', ')}`] : []),
     '',
-    'Sites implementing it:',
-    ...sites.map((s) => `- ${s.id}: ${s.label}`),
+    ...(sites.length > 0
+      ? ['Sites implementing it:', ...sites.map((s) => `- ${s.id}: ${s.label}`)]
+      : [
+          'It has no sites: the cases are for one function of the repo, so leave "sites" and "notApplicable" empty in every example.',
+          'The probe generators matter more than usual here: the function will be proved right for every input they can make. Always give them, make them as wide as the rule is meant to hold, and use no "number" generator: only whole numbers can be proved.',
+        ]),
     '',
     `Its spec, ${spec.path}:`,
     spec.text,

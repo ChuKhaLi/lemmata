@@ -139,7 +139,7 @@ function conformanceLines(c: ConformanceStatus): string[] {
 
 const MAX_FAILED_CASES = 10;
 /** What came of the proof. The range is always there: "proved" says nothing without it. */
-function proofLines(id: string, p: ProofStatus): string[] {
+export function proofLines(id: string, p: ProofStatus, opts: { checked: boolean } = { checked: true }): string[] {
   const fn = p.fn ? `${p.fn.name} (${p.fn.file})` : 'the linked function';
   const lines: string[] = [];
   const found = p.proof;
@@ -147,7 +147,7 @@ function proofLines(id: string, p: ProofStatus): string[] {
     const missing = p.missingFields.length > 0 ? [`a missing field is not covered: ${p.missingFields.join(', ')}`] : [];
     lines.push('', esc(`Proof: ${fn} = the reference, for every input with:`), '', ...[...p.range, ...missing].map((l) => `- ${esc(l)}`), '', esc(`Outcomes reached: ${found.outcomes.join(', ')} · ${found.paths} path${found.paths === 1 ? '' : 's'}`));
   } else if (found?.result === 'wrong') {
-    lines.push('', esc(`Proof: ${fn} differs from the reference`), '', `- ${esc(`input ${json(found.input)} · code: ${gotText(found.code)} · reference: ${gotText(found.reference)} (confirmed by running the code)`)}`);
+    lines.push('', esc(`Proof: ${fn} differs from the reference`), '', `- ${esc(`input ${json(found.input)} · code: ${gotText(found.code)} · reference: ${gotText(found.reference)}${opts.checked ? ' (confirmed by running the code)' : ''}`)}`);
     if (p.example) {
       lines.push(`- check the expected outcome against the spec, then add to ${linkRel(id, 'locked').replace(/link\.ts$/, 'cases.json')}:`, '', '```json', `{ "id": ${JSON.stringify(p.example.id)}, "input": ${JSON.stringify(p.example.input)}, "expect": ${JSON.stringify(p.example.expect)} }`, '```');
     }
