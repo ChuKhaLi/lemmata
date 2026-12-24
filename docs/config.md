@@ -811,8 +811,8 @@ Any conformance reason makes the rule red when its criticality is in `blockOn`, 
 color. A rule that also has TypeScript evidence keeps its level, with the sites beside it (`L3 / L3 · sites 3/3`). A
 rule with sites and no tagged tests is conformance-only: `no-evidence` does not apply, its sites alone decide (also for kinds
 `external-contract` and `global`, which without sites or tests are only [assumed](trust.md#assumed-rules)), and its
-level shows `conformance / <target>` (lemmata has no witness or mutation there). Like any rule, a conformance-only
-rule with target `L4` never shows green; its reasons say `target-unreachable:L4`. A passing site that was
+level shows `conformance / <target>` (lemmata has no witness or mutation there). Such a rule with target `L4` never
+shows green, since L4 builds on L3; its reasons say `target-unreachable:L4`. A passing site that was
 self-reported is counted beside the sites: `sites 3/3 (1 self-reported)`.
 
 **Report.** Under each rule with sites, `Conformance:` lists every site with its state and how the result arrived:
@@ -820,3 +820,82 @@ self-reported is counted beside the sites: `sites 3/3 (1 self-reported)`.
 self-reported result is the site's own word: lemmata did not run that code. Up to 10 failing cases follow, each with its
 input, the expected outcome (or `(probe)`) and what each site returned. The summary adds `conformance: <n> rules, <m>
 failing`, then `, <k> passing sites self-reported` when any passing site was.
+
+## Proofs
+
+At `L4` lemmata proves that one function of the repo gives the answer of the rule's
+[reference function](#reference-functions) for every input in a range, or finds an input where it does not. It works for
+small functions that decide something: an amount, a limit, who may do what. Set `target_level: L4` on such a rule to
+require it. A rule with a link and a lower target is proved as well, and wrong code turns it red all the same.
+
+Install the solver in the repo; without it everything else works, and the report says the proof did not run:
+
+```
+pnpm add -D z3-solver@5.5
+```
+
+**Three locked files** in `.lemmata/conformance/` belong to a proof:
+
+- `<ruleId>.cases.json`: its probe generators are the range of the proof; its examples are run as well.
+- `<ruleId>.reference.ts`: what the rule means.
+- `<ruleId>.link.ts`: which function the rule is about, and how its result reads as an outcome.
+
+```ts
+import { refund, NegativeAmount } from '../../src/refund.js';
+
+type Input = { paid: number; asked: number };
+
+export function link(input: Input): { outcome: string; value?: number } {
+  try {
+    return { outcome: 'value', value: refund(input.paid, input.asked) };
+  } catch (e) {
+    if (e instanceof NegativeAmount) return { outcome: 'reject:negative' };
+    throw e;
+  }
+}
+```
+
+`lemmata proof draft --rule <id...>` drafts the ones that are missing, tries the proof and puts its result at the top of
+`.lemmata/drafts/<ruleId>.cases.review.md`. It takes the function from the rule's contract or scope, or from
+`--function src/refund.ts#refund`. The model that writes the reference never sees the code, and the one that writes the
+link never sees the reference. Nothing drafted is run. Then `lemmata lock --accept --allow-changes`. A rule needs sites or
+a link to have cases; it may have both.
+
+**What a link may do.** A link that decides by itself would prove nothing, so it is refused unless it makes exactly one
+call, of a function imported from the repo's source, on every path; hands over only fields of the input, constants, and
+objects or lists of these (`input.m === null ? undefined : input.m` is the one condition allowed); decides afterwards only
+by the result or the caught error, never by the input; and names every error with `instanceof`, rethrowing the rest. An
+error JavaScript raises itself, such as a `TypeError`, is never an outcome.
+
+**Code that can be followed.** What a reference function may use, and imports from the repo's own TypeScript, arrow
+functions at the top level, `throw new <Error class>(...)`, `?.`, destructuring of objects, default parameters, `switch`,
+`break`, `continue`, `== null`, template strings, `Number.isInteger`, `Number.isSafeInteger` and `Date.UTC` on constants.
+Not: callbacks (`map`, `filter`), spread, `Set` and `Map`, regular expressions, dates, `async`, recursion, changing an object
+or list, packages, `process`. The reason names the first place, for example
+`src/rewards.ts:87 uses .filter(...); move the decision into a function without callbacks`: pull the decision out into a
+small function and link that.
+
+**Range.** Whole numbers, texts, yes/no, fixed values, objects and lists, as the generators make them; a `number` generator
+cannot be proved. Every number on the way must stay exact (within `Number.MAX_SAFE_INTEGER`), so give amounts a real
+maximum. Each list item multiplies the paths, so long lists end as "not proved". `export const maxItems = 3;` in the link
+caps lists for the proof alone; the report then says `lists up to 3 (the probes go to 30)`.
+
+**Limits.** A proof stops after 500 paths, 200,000 steps, or a question Z3 does not answer within a fixed amount of work,
+so the result does not depend on the machine. After 180 seconds it stops in any case.
+
+| key | default | meaning |
+|---|---|---|
+| `proof.effort` | `1` | Whole number, 1 to 20. Multiplies all of these limits. |
+
+**Result.** Only rules of the main suite can reach `L4`, since it builds on `L3` and mutation testing runs only there.
+`--no-mutation` runs the proofs but leaves the level below `L3`. The last three reasons matter only for target `L4`; for
+a lower target the report tells them without a change of color.
+
+| reason | meaning |
+|---|---|
+| `proof-wrong:<input or case id>` | The code differs from the reference on this input, or fails this locked example. Red or yellow at any target. The report gives an example to add; check its outcome against the spec first. |
+| `proof-unproved:<why>` | Nothing wrong was found, and nothing proved. |
+| `proof-unavailable:<why>` | No `z3-solver`, or a rule of another suite. |
+| `proof-missing` | Target `L4` and no link. |
+
+[What a proof covers](trust.md#what-a-proof-covers) says what the result does not mean.

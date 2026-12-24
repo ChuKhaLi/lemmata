@@ -1,5 +1,6 @@
 import type { LanguageAdapter, LinkRun } from '../adapters/types.js';
 import type { Config } from '../config.js';
+import { probeStream } from '../conformance/probes.js';
 import { satisfies } from '../conformance/reference.js';
 import type { CaseFile, Expected } from '../conformance/schema.js';
 import { execute, sameEnd, Stopped, type End } from './execute.js';
@@ -11,9 +12,17 @@ import type { Code } from './tree.js';
 export type Checked = ProofResult & { failedCases: { id: string; input: unknown; got: End; expect: Expected }[] };
 export type CheckItem = { ruleId: string; /** null when lemmata cannot read it: its cases still count. */ code: Code | null; cases: CaseFile; proof: ProofResult };
 
+/** Inputs drawn from the range besides, always the same ones: a path's one sample can hide a misreading by chance. */
+const DRAWN = 200;
+function drawn(c: CaseFile): unknown[] {
+  const out: unknown[] = [];
+  if (c.probes) for (const { input } of probeStream(c.probes)) if (out.push(input) === DRAWN) break;
+  return out;
+}
+
 /**
- * Runs every link for real, on the locked cases, on one input for each path the proof followed and on the difference it
- * found. Where lemmata expected another answer than JavaScript gives, or read another file than the runner loads, the
+ * Runs every link for real, on the locked cases, on inputs drawn from the range, on one input for each path the proof
+ * followed and on the difference it found. Where lemmata expected another answer than JavaScript gives, or read another file than the runner loads, the
  * proof counts for nothing.
  */
 export async function checkProofs(root: string, config: Config, adapter: LanguageAdapter, items: CheckItem[], deps: { execute?: typeof execute } = {}): Promise<Map<string, Checked>> {
@@ -22,7 +31,7 @@ export async function checkProofs(root: string, config: Config, adapter: Languag
   const locked = (c: CaseFile): { id: string; input: unknown; expect: Expected }[] =>
     // A case for some sites only says nothing about the rule's function; that takes in every `offReference` one.
     [...c.examples, ...(c.probeInputs ?? [])].flatMap((x) => (x.sites !== undefined || x.expect === undefined ? [] : [{ id: x.id, input: x.input, expect: x.expect }]));
-  const inputs = items.map((i) => [...locked(i.cases).map((c) => c.input), ...(i.proof.result === 'proved' ? i.proof.samples : i.proof.result === 'wrong' ? [i.proof.input] : [])]);
+  const inputs = items.map((i) => [...locked(i.cases).map((c) => c.input), ...drawn(i.cases), ...(i.proof.result === 'proved' ? i.proof.samples : i.proof.result === 'wrong' ? [i.proof.input] : [])]);
   let run: LinkRun;
   try {
     if (!adapter.runLinks) throw new Error(`${adapter.name} cannot run linked code`);

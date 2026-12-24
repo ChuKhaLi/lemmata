@@ -95,6 +95,18 @@ describe('checkProofs', () => {
     expect(got.get('R-a-002')).toMatchObject({ result: 'proved' });
   }, 120_000);
 
+  it('tries many inputs of the range, not only one for each path', async () => {
+    const { got } = await check(
+      {
+        'src/limits.ts': 'export const LIMITS = [30];\n', 'src/patch.ts': "import { LIMITS } from './limits';\nconst mine = LIMITS;\nmine[0] = 60;\n",
+        'src/refund.ts': `import './patch';\nimport { LIMITS } from './limits';\n${REFUND.replace('return Math', 'if (asked > LIMITS[0]!) return 0; return Math')}`,
+        [linkRel('R-a-001', 'locked')]: link('../../src/refund.js'),
+      },
+      { 'R-a-001': { proof: proved({ paid: 0, asked: 31 }), cases: cases('R-a-001', [], { probes: { seed: 1, count: 1, generators: { paid: { type: 'integer', min: 0, max: 100 }, asked: { type: 'integer', min: 0, max: 60 } } } }) } },
+    );
+    expect(got.get('R-a-001')).toMatchObject({ result: 'unproved', why: expect.stringMatching(/disagree on/) });
+  }, 120_000);
+
   it('believes JavaScript when lemmata reads the code differently', async () => {
     const files = { 'src/refund.ts': REFUND, [linkRel('R-a-001', 'locked')]: link('../../src/refund.js'), [linkRel('R-a-002', 'locked')]: link('../../src/refund.js') };
     const wrong: ProofResult = { result: 'wrong', input: { paid: 7, asked: 7 }, code: { outcome: 'accept' }, reference: { outcome: 'value', value: 7 } };

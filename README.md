@@ -13,9 +13,10 @@ lemmata reads your spec documents, drafts rules from them with an LLM, and lets 
 | L0 | no proof: no evidence tagged with the rule, a failing or skipped test, no witness reached from the rule's own tests, or a forced-red problem (a cheat found in the evidence, a lock violation, a run error, a broken contract) |
 | L2 | every test tagged with the rule passes and one of them recorded a witness (`lemmata/witness`) from the rule's own test file, showing it reached the code it claims to check |
 | L3 | L2, plus a property test that ran (not mostly skipped) and a Stryker mutation score at or above `mutationThreshold` (default 0.8) over enough covered mutants (`verify.mutationMinMutants`, default 10) |
+| L4 | L3, plus a proof that the function the rule is linked to equals the rule's locked reference function for every input in a range the report names ([Proofs](docs/config.md#proofs)); for small functions that decide something |
 | `conformance` | a rule implemented only outside this repo's TypeScript tests (other repos, other languages), registered with sites in `conformance.rules` and no tagged tests: green when every site passes the rule's locked case set; shown as `conformance / <target>` |
 
-Rules also carry a `target_level` (L1 to L4). `verify` never awards L1 or L4: a target of L1 or L2 asks for L2, a target of L3 asks for L3, and a target of L4 cannot be reached yet, so such a rule never shows green (its evidence is still drafted and mutation-tested like an L3 rule). A rule below its target reports why (for example `mutation-unavailable:timeout` keeps it at L2) and shows red or yellow depending on its criticality and `blockOn`.
+Rules also carry a `target_level` (L1 to L4). `verify` never awards L1: a target of L1 or L2 asks for L2, a target of L3 for L3, a target of L4 for L4. No rule gets target L4 by itself. A rule below its target reports why (for example `mutation-unavailable:timeout` keeps it at L2) and shows red or yellow depending on its criticality and `blockOn`.
 
 A rule with implementation sites (`conformance` in config: the same rule in an API, a web form, a mobile app) is green only when every site also passes its locked case set; the level then shows the sites beside it (`L2 / L2 · sites 3/3`). See [Conformance across implementation sites](docs/config.md#conformance-across-implementation-sites).
 
@@ -28,6 +29,7 @@ gets no drafted evidence. With no test and no sites it is ⚪ `assumed`: listed 
 - Node >= 20.16
 - vitest in the repository you check (the evidence tests are vitest tests)
 - Stryker, for L3 mutation scores
+- `z3-solver` 5.5, for L4 proofs (optional)
 - An LLM backend for the commands that draft (`lock`, `evidence`, `init`, `seed`, `check-plan`); see [LLM backend](docs/config.md#llm-backend) in docs/config.md
 
 ## Install
@@ -76,6 +78,7 @@ Specs are read from `docs/superpowers/specs/*-design.md` (the rule set id is the
 | `lemmata trial [--spec <specId>] [--suite <name>]` | run the evidence drafts waiting for review (`.lemmata/drafts/`) against the current code and list each test that does not pass, with its first error; no model call, the drafts are not changed (edit them, run it again, then `lock --accept`). Like `--trial`, it runs unreviewed tests with only basic environment variables: not isolation |
 | `lemmata verify [--cache [--accept-timeouts]] [--no-mutation]` | run the evidence and grade each rule; `--cache` keeps per-rule mutation scores outside the repo (ignored when `CI` is set); `--accept-timeouts` serves a rule whose last mutation run timed out from the cache instead of running it again (a timeout is otherwise retried once); `--no-mutation` skips mutation testing for a quick check (rules grade at most L2; an L3 rule held only by mutation shows `mutation-not-run`) |
 | `lemmata conformance draft --rule <id...> [--reference]` | draft each rule's shared case set with the LLM (`.lemmata/drafts/<ruleId>.cases.json` and a review file); review the expected outcomes, then `lock --accept` locks it in `.lemmata/conformance/`. Every implementation site runs it with a harness ([protocol and examples](docs/conformance-harness.md)) and `verify` grades the sites. `--reference` also drafts a short [reference function](docs/config.md#reference-functions) that gives every generated input an expected outcome and shows which mistakes the cases would miss |
+| `lemmata proof draft --rule <id...> [--function <file#name>]` | draft what is missing of a rule's cases, reference function and link to the code, and try to prove the code right (`.lemmata/drafts/`, review, then `lock --accept --allow-changes`); nothing drafted is run. See [Proofs](docs/config.md#proofs) |
 | `lemmata check-plan [--plan <path>] [--spec <specId>]` | compare locked rules with an implementation plan and report the rules it does not cover |
 | `lemmata init [--spec <path\|specId>] [--expect <file>]` | audit existing code against spec rules (sends code to the model) |
 | `lemmata seed <commits...> [--force]` | turn old fix commits into draft patches that bring each bug back at HEAD |

@@ -13,10 +13,27 @@ spec, or the spec is wrong, code that follows the rule passes. Reading the rules
 |---|---|
 | `L2` | Every test tagged with the rule passed, and one of them reached the situation the rule is about. |
 | `L3` | `L2`, plus a property test ran on generated inputs, and the tests caught enough of the faults Stryker planted in the code. |
+| `L4` | `L3`, plus a proof: for every input in the range the report names, the function the rule is linked to answers like the rule's reference function. |
 | `conformance`, `sites n/m` | Each site gave the expected outcome on every example that applies to it, and on every probe if the rule has a reference function; otherwise the sites agree on every probe. |
 | ⚪ `assumed` | Nothing. The rule is about something outside the repository (`external-contract`) or is a project-wide principle (`global`), and nothing checks it. |
 
-No level is a proof. Tests, generated inputs and planted faults are samples: an input nobody tried can still fail.
+Only `L4` is a proof, and only for the range its report names. Everything below it rests on samples: tests, generated
+inputs and planted faults, so an input nobody tried can still fail.
+
+## What a proof covers
+
+`Proof: refund (src/refund.ts) = the reference, for every input with: ...` means exactly that, no more:
+
+- **Only the listed range.** Whole numbers only: nothing is said about fractions, a field that is missing, or a list
+  longer than the range says. Locked examples outside the range are still run.
+- **Only that function.** Nothing shows that the app calls it, or calls it with the right values.
+- **As right as the reference**, which a person read and locked, and as the link, which says how a result reads as an
+  outcome.
+- **As right as Z3 and lemmata's reading of TypeScript.** lemmata follows a small part of the language and refuses the
+  rest. Every run also compares its reading with the real code in vitest: on the locked cases, 200 inputs drawn from
+  the range and one input for each path. A difference means "not proved".
+
+"Not proved" is not "wrong": the reason says what stopped it. [Proofs](config.md#proofs) has the details.
 
 ## Assumed rules
 
@@ -39,7 +56,7 @@ Before this state existed, such a rule was red when its criticality was in `bloc
 
 - **The person who accepted the lock.** Rules, contracts, evidence, case sets, the config and approved findings are
   taken as right once locked. The lock shows that they changed, not that they are correct.
-- **The tools:** lemmata itself, Node, TypeScript, vitest, fast-check, Stryker, and the packages your code uses.
+- **The tools:** lemmata itself, Node, TypeScript, vitest, fast-check, Stryker, Z3, and the packages your code uses.
 - **The machine:** someone who can write to the checkout, `node_modules` or the mutation cache can forge a result.
 - **Commands from the config:** `prepare` commands and the `run` commands of sites run as you, unrestricted.
 - **Reference functions:** a probe's expected outcome is as right as the function that gave it. One model may have
@@ -47,7 +64,7 @@ Before this state existed, such a rule was red when its criticality was in `bloc
 - **Self-reported sites:** for a `report` site, lemmata reads a file another CI wrote. It did not run that code.
 
 `## This result also relies on` in a report names the ones that vary from run to run: self-reported sites, reference
-functions, approved findings, generated files that are not scanned, extra Node builtins, a Node without the permission model, weaker witness
+functions, proofs, approved findings, generated files that are not scanned, extra Node builtins, a Node without the permission model, weaker witness
 or guard modes, and mutation scores that were cached or skipped.
 
 ## What is not claimed
@@ -74,7 +91,10 @@ lemmata's own tests hold a set of small repos that cheat on purpose (`test/bench
 - At `L2`, evidence that asserts something true but beside the rule: a constant, too little (`toBeDefined`), its own copy
   of the rule, a mock of the code it tests, only easy inputs, an assertion under a condition that does not hold, or a failure that is caught by code which looks as
   if it dealt with it (only a failure that plainly vanishes is refused). At `L3` mutation testing catches most of these.
-- Code that is wrong only on inputs nothing tried.
+- Code that is wrong only on inputs nothing tried (below `L4`).
+- A proof takes a top-level constant as it is written. A list or object that other code changes through its own name is
+  refused, but a change under another name (`const mine = LIMITS; mine[0] = 60`), or in a folder whose name starts with
+  a dot, is seen only when loading the function runs it.
 - A site's harness that looks the answers up in the locked files or runs the reference function itself. With a reference
   function the first is caught by fresh inputs.
 - Without a reference function, probes only compare sites with each other, so a mistake every site shares passes them:
