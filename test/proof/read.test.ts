@@ -128,6 +128,13 @@ describe('readLink: constants another place changes', () => {
     ['a method picked at run time', "import { LIMITS } from './limits';\nexport const g = (k: 'push') => LIMITS[k](4);", 2],
     ['a method in parentheses', "import { LIMITS } from './limits';\n(LIMITS.push)(4);", 2],
     ['a method borrowed with call', "import { LIMITS } from './limits';\nArray.prototype.push.call(LIMITS, 4);", 2],
+    ['through an old-style cast', "import { LIMITS } from './limits';\n(<number[]>LIMITS).push(4);", 2],
+    ['through import * by a text key', "import * as C from './limits';\nC['LIMITS'].push(4);", 2],
+    ['through import * by a computed key', "import * as C from './limits';\nexport const g = (k: 'LIMITS') => C[k].push(4);", 2],
+    ['Reflect.set', "import { LIMITS } from './limits';\nReflect.set(LIMITS, 0, 9);", 2],
+    ['Reflect.deleteProperty', "import { LIMITS } from './limits';\nReflect.deleteProperty(LIMITS, 0);", 2],
+    ['Reflect.apply', "import { LIMITS } from './limits';\nReflect.apply(Array.prototype.push, LIMITS, [4]);", 2],
+    ['Object.defineProperty', "import { LIMITS } from './limits';\nObject.defineProperty(LIMITS, 0, { value: 9 });", 2],
     ['through a renamed re-export', "import { Q } from './again';\nQ.push(4);", 2],
   ])('%s', (_name, text, line) => {
     const problems = problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/again.ts': "export { LIMITS as Q } from './limits';", 'src/other.ts': text }));
@@ -148,9 +155,14 @@ describe('readLink: constants another place changes', () => {
     expect(problemsOf(f(`import { g } from './fixtures/g';\nimport { LIMITS } from './limits';\n${fn('return g(1) + LIMITS[0];')}`, files)).join()).toMatch(/src\/fixtures\/g\.ts:3 changes/);
   });
 
+  it('changed by a helper in a test folder, which shipped code may load', () => {
+    expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/test-support/seed.ts': "import { LIMITS } from '../limits';\nLIMITS.push(4);", 'src/main.ts': "import './test-support/seed';" })).join()).toMatch(/src\/test-support\/seed\.ts:2 changes/);
+  });
+
   it('is not misled by a local of the same name, a reader or a test', () => {
     expect(problemsOf(f(SOURCE, {
       'src/limits.ts': LIMITS,
+      'src/fourth.ts': "import { LIMITS } from './limits';\nexport const a = Object.assign([], LIMITS);\nexport const k = Object.keys(LIMITS);\nexport const o = Object.freeze(LIMITS);",
       'src/other.ts': "import { LIMITS } from './limits';\nexport function g(LIMITS: number[]) { LIMITS.push(1); }\nexport const n = LIMITS.length;",
       'src/third.ts': 'const LIMITS = [1];\nLIMITS.push(2);',
       'src/limits.test.ts': "import { LIMITS } from './limits';\nLIMITS.push(4);",

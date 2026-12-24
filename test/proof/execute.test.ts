@@ -136,6 +136,10 @@ describe('ends', () => {
     expect(await refund({ paid: { name: 'x' }, asked: -1 })).toEqual({ outcome: 'reject:negative' });
     expect(await refund({ paid: null, asked: -1 })).toEqual({ error: expect.stringMatching(/TypeError/) });
   });
+  it.each(['hasOwnProperty', 'valueOf', 'stack', 'cause', 'toString'])('does not guess .%s of an error', async (name) => {
+    const link = LINK.replace('if (e instanceof NegativeAmount)', `if (e instanceof NegativeAmount && (e as any).${name} === undefined)`);
+    await expect(execute(codeOf(readFrom(repo({ 'src/refund.ts': REFUND }), link)), { paid: { name: 'x' }, asked: -1 }, 'code', null)).rejects.toThrow(name);
+  });
   it('compares as JSON does, and never two errors', () => {
     expect(sameEnd({ outcome: 'value', value: { a: 1, b: undefined } }, { outcome: 'value', value: { a: 1 } })).toBe(true);
     expect(sameEnd({ outcome: 'value', value: -0 }, { outcome: 'value', value: 0 })).toBe(true);

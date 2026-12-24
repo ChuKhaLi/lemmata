@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { globSync } from 'tinyglobby';
 import ts from 'typescript';
-import { DECL, isTestCode, loadOptions, resolveImport, sameStemSiblings } from '../evidence/imports.js';
+import { DECL, loadOptions, resolveImport, sameStemSiblings, TEST_FILE } from '../evidence/imports.js';
 
 export type Problem = { file: string; line: number; why: string };
 
@@ -198,8 +198,12 @@ export class Modules {
       if (locals.size === 0 && spaces.size === 0) continue;
       const hit = firstChange(f.sf, (n) => {
         if (ts.isIdentifier(n)) return locals.has(n.text) && !hidden(n);
-        return ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && spaces.has(n.expression.text) && !hidden(n.expression)
-          && this.means(this.exported(spaces.get(n.expression.text)!, n.name.text, new Set()), id);
+        const part = ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? access(n) : null;
+        if (!part || !ts.isIdentifier(part.on) || !spaces.has(part.on.text) || hidden(part.on)) return false;
+        const from = spaces.get(part.on.text)!;
+        // A key picked at run time may be this constant's, if the module has it.
+        const keys = part.name === null ? [...this.file(from).exports.keys(), ...spellings] : [part.name];
+        return keys.some((k) => this.means(this.exported(from, k, new Set()), id));
       });
       if (hit) return { file: rel, line: f.sf.getLineAndCharacterOfPosition(hit.getStart(f.sf)).line + 1, why: `changes ${name} of ${file}, so its value is not fixed` };
     }
@@ -220,11 +224,11 @@ export class Modules {
   }
 
   private cached: { rel: string; text: string }[] | null = null;
-  /** Every source file that ships (tests change constants only while they run), and every file the proof itself read. */
+  /** Every source file but tests, which change constants only while they run, and every file the proof itself read. */
   private sources(): { rel: string; text: string }[] {
     const shipped = (this.cached ??= globSync(['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'], { cwd: this.root, ignore: ['**/node_modules/**', '**/*.d.ts', '**/.*/**'], onlyFiles: true })
       .map(posix)
-      .filter((f) => !isTestCode(f))
+      .filter((f) => !TEST_FILE.test(f))
       .sort()
       .map((rel) => ({ rel, text: readFileSync(path.join(this.root, rel), 'utf8') })));
     const listed = new Set(shipped.map((f) => f.rel));
@@ -233,11 +237,14 @@ export class Modules {
 }
 
 const CHANGERS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'set', 'add', 'delete', 'clear']);
-const OBJECT_CHANGERS = new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf']);
+/** What Object and Reflect only read with; anything else they are given a constant for may change it. */
+const OBJECT_READERS = new Set(['keys', 'values', 'entries', 'fromEntries', 'freeze', 'seal', 'preventExtensions', 'is', 'hasOwn', 'has', 'get', 'ownKeys', 'isFrozen', 'isSealed', 'isExtensible', 'getOwnPropertyNames', 'getOwnPropertySymbols', 'getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'getPrototypeOf', 'groupBy']);
+const typeOnly = (n: ts.Expression): n is ts.ParenthesizedExpression | ts.NonNullExpression | ts.AsExpression | ts.SatisfiesExpression | ts.TypeAssertion =>
+  ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n);
 
 /** `on.name` or `on['name']`, through parentheses and type syntax; name null when it is computed. */
 function access(n: ts.Expression): { on: ts.Expression; name: string | null } | null {
-  while (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n)) n = n.expression;
+  while (typeOnly(n)) n = n.expression;
   if (ts.isPropertyAccessExpression(n)) return { on: n.expression, name: n.name.text };
   if (ts.isElementAccessExpression(n)) return { on: n.expression, name: ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : null };
   return null;
@@ -247,7 +254,7 @@ function access(n: ts.Expression): { on: ts.Expression; name: string | null } | 
 function startOf(n: ts.Expression, is: (n: ts.Node) => boolean): boolean {
   for (;;) {
     if (is(n)) return true;
-    if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || ts.isNonNullExpression(n) || ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n)) n = n.expression;
+    if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || typeOnly(n)) n = n.expression;
     else return false;
   }
 }
@@ -262,10 +269,15 @@ function firstChange(sf: ts.SourceFile, is: (n: ts.Node) => boolean): ts.Node | 
     const callee = access(n.expression);
     if (!callee) return false;
     const first = n.arguments[0] !== undefined && startOf(n.arguments[0], is);
+    if (ts.isIdentifier(callee.on) && (callee.on.text === 'Object' || callee.on.text === 'Reflect')) {
+      // Object.assign reads everything but its first argument.
+      if (callee.name === 'assign') return first;
+      return !OBJECT_READERS.has(callee.name ?? '') && n.arguments.some((a) => startOf(ts.isSpreadElement(a) ? a.expression : a, is));
+    }
     // `LIMITS[k](4)`: which method runs is not known.
     if (callee.name === null || CHANGERS.has(callee.name)) return startOf(callee.on, is);
     if (callee.name === 'call' || callee.name === 'apply') return first && CHANGERS.has(access(callee.on)?.name ?? '');
-    return first && ts.isIdentifier(callee.on) && (callee.on.text === 'Object' || callee.on.text === 'Reflect') && OBJECT_CHANGERS.has(callee.name);
+    return false;
   };
   /** `[A[0], x] = ...` and `({ a: A.b } = ...)` write as well. */
   const targets = (n: ts.Expression): boolean => {

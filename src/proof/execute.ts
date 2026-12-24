@@ -28,7 +28,8 @@ type Flow = { returned: unknown } | 'break' | 'continue' | null;
 const PLAIN_STEPS = 200_000;
 const MAX_DEPTH = 500;
 const MAX = Number.MAX_SAFE_INTEGER;
-const HARD_FIELDS = new Set(['stack', 'cause', 'constructor', 'toString']);
+/** Fields an error has without the code setting them. */
+const HARD_FIELDS = new Set(['stack', 'cause']);
 
 const nothing = (v: unknown): v is null | undefined => v === null || v === undefined;
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Sym) && !(v instanceof ErrorValue);
@@ -309,7 +310,10 @@ class Executor {
       if (typeof of === 'string' || Array.isArray(of)) return of.length;
       if (of instanceof Sym && of.sort === 'text') return this.op('length', of);
     }
-    if (of instanceof ErrorValue) return HARD_FIELDS.has(name) ? this.stop(at, `reads .${name} of an error`) : of.fields.get(name);
+    if (of instanceof ErrorValue) {
+      if (of.fields.has(name)) return of.fields.get(name);
+      return HARD_FIELDS.has(name) || name in Error.prototype ? this.stop(at, `reads .${name} of an error`) : undefined;
+    }
     if (!isObject(of)) return this.stop(at, `reads .${name} of ${kind(of)}`);
     if (Object.hasOwn(of, name)) return of[name];
     // JavaScript finds the one every object inherits; no case file means that.

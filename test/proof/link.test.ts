@@ -1,0 +1,113 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { loadConfig } from '../../src/config.js';
+import { linkedRules, linkRel, loadLink, readLinkText } from '../../src/proof/link.js';
+import { linkProblems } from '../../src/proof/linkRules.js';
+import { problemText } from '../../src/proof/read.js';
+import { codeOf, LINK, LINK_REL, readFrom, repo } from './helpers.js';
+
+const REFUND = `export class AppError extends Error { constructor(readonly code: string) { super(code); } }
+export class NegativeAmount extends Error {}
+export function refund(paid: number, asked: number): number { if (asked < 0) throw new NegativeAmount('neg'); return Math.min(paid, asked); }
+export function check(o: { paid: number; m?: number }): void { if (o.paid < 0) throw new AppError('NEG'); }
+export const rate = (paid: number): { amount: number } | null => (paid < 0 ? null : { amount: paid });
+`;
+const root = repo({ 'src/refund.ts': REFUND });
+const link = (body: string, top = ''): string => `import { refund, check, rate, AppError, NegativeAmount } from '../../src/refund.js';\n${top}\nexport function link(input: any): any { ${body} }`;
+const problems = (source: string): string => linkProblems(codeOf(readFrom(root, source))).map(problemText).join('\n');
+const caught = (handler: string): string => link(`try { return { outcome: 'value', value: refund(input.paid, input.asked) }; } catch (e: any) { ${handler} }`);
+
+describe('linkProblems', () => {
+  it.each<[string, string]>([
+    ["the design's link", LINK],
+    ['null to undefined', link('check({ paid: input.paid, m: input.m === null ? undefined : input.m }); return { outcome: "accept" };')],
+    ['locals before and after', link("const p = input.paid; const r = refund(p, input.asked); if (r > 10) return { outcome: 'reject:big' }; return { outcome: 'value', value: r };")],
+    ['a destructured input', "import { refund } from '../../src/refund.js';\nexport function link({ paid, asked }: any): any { return { outcome: 'value', value: refund(paid, asked) }; }"],
+    ['a field of the result', link('return { outcome: "value", value: rate(input.paid)?.amount ?? -1 };')],
+    ['the result decides', link('return rate(input.paid) === null ? { outcome: "reject:none" } : { outcome: "accept" };')],
+    ['a result kept in a let', link("let r; try { r = refund(input.paid, input.asked); } catch (e) { if (e instanceof NegativeAmount) return { outcome: 'reject:negative' }; throw e; } return { outcome: 'value', value: r };")],
+    ['code and message', caught("if (e instanceof AppError && e.code === 'NEG') return { outcome: 'reject:negative' }; if (e instanceof NegativeAmount || e instanceof RangeError) return { outcome: 'reject:negative' }; throw e;")],
+    ['Error with its message', caught("if (e instanceof Error && e.message === 'neg') { return { outcome: 'reject:negative' }; } else { throw e; }")],
+    ['a cap', `export const maxItems = 3;\n${LINK}`],
+  ])('accepts %s', (_name, source) => {
+    expect(problems(source)).toBe('');
+  });
+
+  it.each<[string, string, RegExp]>([
+    ['the input deciding after the call', link("const r = refund(input.paid, input.asked); if (input.asked < 0) return { outcome: 'reject:negative' }; return { outcome: 'value', value: r };"), /after the call.*input/],
+    ['the input as the answer', link("refund(input.paid, input.asked); return { outcome: 'value', value: input.paid };"), /after the call.*input/],
+    ['the input through a local', link("const p = input.paid; refund(p, input.asked); return { outcome: 'value', value: p };"), /after the call.*input/],
+    ['the input through a let', link("let q = 0; q = input.paid; refund(q, 1); return { outcome: 'value', value: q };"), /before the call|after the call/],
+    ['the input beside the result', link("return { outcome: 'value', value: refund(input.paid, 1) + input.asked };"), /after the call.*input/],
+    ['the input in a handler', caught("if (e instanceof NegativeAmount && input.asked < 0) return { outcome: 'reject:negative' }; throw e;"), /after the call.*input/],
+    ['a condition on the input in an argument', link("const a = input.asked < 0 ? 0 : input.asked; return { outcome: 'value', value: refund(input.paid, a) };"), /before the call/],
+    ['arithmetic in an argument', link("return { outcome: 'value', value: refund(input.paid - 1, input.asked) };"), /before the call/],
+    ['a branch around the call', link("if (input.asked < 0) return { outcome: 'reject:negative' }; return { outcome: 'value', value: refund(input.paid, input.asked) };"), /before the call/],
+    ['a call on one side only', link("return input.paid === null ? { outcome: 'accept' } : { outcome: 'value', value: refund(input.paid, 1) };"), /condition/],
+    ['a call after &&', link("return { outcome: 'value', value: input.p && refund(input.paid, 1) };"), /condition/],
+    ['a call in a loop', link('for (const x of input.xs) check(x); return { outcome: "accept" };'), /condition|loop/],
+    ['two calls', link("return { outcome: 'value', value: refund(refund(1, 2), input.asked) };"), /one call/],
+    ['no call', link("return { outcome: 'value', value: 1 };"), /one call/],
+    ['a call of its own function', link("return { outcome: 'value', value: own(input.paid) };", 'function own(x: number) { return x; }'), /own source|imported/],
+    ['a catch without instanceof', caught("return { outcome: 'reject:negative' };"), /instanceof/],
+    ['a catch that does not rethrow', caught("if (e instanceof NegativeAmount) return { outcome: 'reject:negative' }; return { outcome: 'accept' };"), /instanceof/],
+    ['a catch that ends silently', link("try { refund(input.paid, 1); } catch (e) { if (e instanceof NegativeAmount) return { outcome: 'reject:negative' }; } return { outcome: 'accept' };"), /throw e/],
+    ['a negated instanceof', caught("if (!(e instanceof NegativeAmount)) return { outcome: 'accept' }; throw e;"), /instanceof/],
+    ['instanceof or anything', caught("if (e instanceof NegativeAmount || e.message === 'x') return { outcome: 'accept' }; throw e;"), /instanceof/],
+    ['a crash read as an answer', caught("if (e instanceof TypeError) return { outcome: 'reject:negative' }; throw e;"), /TypeError/],
+    ['a catch without a name', link("try { refund(input.paid, 1); } catch { throw new Error('x'); } return { outcome: 'accept' };"), /instanceof|throw e/],
+  ])('refuses %s', (_name, source, why) => {
+    expect(problems(source)).toMatch(why);
+  });
+});
+
+describe('maxItems', () => {
+  it.each(['0', '-1', '1.5', '2 + 1', '"3"'])('refuses %s', (value) => {
+    const r = readFrom(root, `export const maxItems = ${value};\n${LINK}`);
+    expect('problems' in r && r.problems.map(problemText).join()).toMatch(/maxItems must be a whole number/);
+  });
+});
+
+describe('loadLink', () => {
+  const setup = async (text: string, where: 'locked' | 'draft' = 'locked') => {
+    const dir = repo({ 'src/refund.ts': REFUND, '.lemmata/config.yaml': '{}\n' });
+    mkdirSync(path.dirname(path.join(dir, linkRel('R-x-001', where))), { recursive: true });
+    writeFileSync(path.join(dir, linkRel('R-x-001', where)), text);
+    return { dir, config: await loadConfig(dir) };
+  };
+
+  it('loads a locked or drafted link, as if both stood in the same place', async () => {
+    expect(linkRel('R-x-001', 'locked')).toBe(LINK_REL);
+    for (const where of ['locked', 'draft'] as const) {
+      const { dir, config } = await setup(LINK, where);
+      const r = await loadLink(dir, 'R-x-001', where, config);
+      expect(r && 'code' in r && r.code.entry).toBe(`${LINK_REL}#link`);
+      expect(await linkedRules(dir, where)).toEqual(['R-x-001']);
+    }
+  });
+
+  it('gives null when there is none, and the text without a BOM', async () => {
+    const { dir, config } = await setup(`\uFEFF${LINK}`);
+    expect(await loadLink(dir, 'R-x-002', 'locked', config)).toBeNull();
+    expect(await linkedRules(dir, 'draft')).toEqual([]);
+    expect(await readLinkText(dir, 'R-x-001', 'locked')).toBe(LINK);
+  });
+
+  it('names the file in every problem: reading, rules and types', async () => {
+    const at = async (text: string): Promise<string> => {
+      const { dir, config } = await setup(text);
+      const r = await loadLink(dir, 'R-x-001', 'locked', config);
+      return r && 'problems' in r ? r.problems.join('\n') : '';
+    };
+    expect(await at(LINK.replace('input.paid,', '/x/,'))).toMatch(/R-x-001\.link\.ts:8 .*regular expression/);
+    expect(await at(LINK.replace('input.paid,', 'input.paid + 1,'))).toMatch(/R-x-001\.link\.ts:8 .*before the call/);
+    expect(await at(LINK.replace('input.paid,', "'1',"))).toMatch(/R-x-001\.link\.ts:8 .*not assignable/);
+    expect(await at(`// @ts-nocheck\n${LINK}`)).toMatch(/@ts-nocheck/);
+  });
+
+  it('leaves the type check out when told to', async () => {
+    const { dir, config } = await setup(LINK.replace('input.paid,', "'1',"));
+    expect(await loadLink(dir, 'R-x-001', 'locked', config, { types: false })).toHaveProperty('code');
+  });
+});

@@ -161,7 +161,7 @@ export function isReExportOnly(text: string): boolean {
 }
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', '__mocks__', 'fixtures', 'test-support']);
-const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+export const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 /** Repo-relative posix path of test code (a test/spec file, or anything under a test, mock or fixture dir). */
 export function isTestCode(rel: string): boolean {
