@@ -30,6 +30,13 @@ describe('signatureOf', () => {
   it('a type of a module taken as a whole, and a function from another file', () => {
     expect(of({ 'src/f.ts': "import * as T from './t';\nexport { g as f } from './g';", 'src/t.ts': '', 'src/g.ts': "import * as T from './t2';\nexport const g = (i: T.Input): number => 1;", 'src/t2.ts': 'export type Input = { paid: number };' })).toMatch(/type Input = [^]*paid: number[^]*g\(i: T\.Input\): number$/);
   });
+  it('keeps values that may be secret, or belong to another file, to itself', () => {
+    const text = of({
+      'src/f.ts': "import { REMOTE } from './env';\nconst API_KEYS = ['sk-1'] as const;\nconst CONFIG = { mode: 'x', dbPassword: 'hunter2' } as const;\nconst BUILT = [REMOTE.url] as const;\nexport function f(a: (typeof API_KEYS)[number], b: typeof CONFIG, c: typeof REMOTE, d: typeof BUILT): number { return 1; }",
+      'src/env.ts': "export const REMOTE = { url: 'https://user:pw@host' } as const;",
+    });
+    expect(text).toBe('f(a: (typeof API_KEYS)[number], b: typeof CONFIG, c: typeof REMOTE, d: typeof BUILT): number');
+  });
   it('gives nothing for a name that is no function', () => {
     expect(of({ 'src/f.ts': 'export const f = 3;' })).toBe('(none)');
   });

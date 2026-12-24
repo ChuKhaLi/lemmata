@@ -248,7 +248,7 @@ export class Modules {
       return yes;
     };
     const mayReach = (rel: string, text: string): boolean =>
-      says(text) || text.includes('\\u') || wholeImports(text).some((spec) => {
+      says(text) || text.includes('\\u') || wholeImports(COMPONENT.test(rel) ? scriptsOf(text) : text).some((spec) => {
         const to = this.resolve(rel, spec);
         return 'file' in to && leadsHere(to.file);
       });
@@ -261,6 +261,8 @@ export class Modules {
           const whole = this.spaceIn(rel, as);
           if (whole === null ? !this.means(this.exported(rel, as, new Set()), id) : !holdsIt(whole)) continue;
           spellings.add(as);
+          // What led nowhere near may do so under the new name.
+          near.clear();
           if (as === 'default') anyName = true;
         }
       }
@@ -344,21 +346,45 @@ export class Modules {
 
 /** Files whose code stands in script blocks; the rest of them is markup, which can hold short statements too. */
 const COMPONENT = /\.(vue|svelte|astro)$/;
-const SCRIPTS = /(<script\b[^>]{0,2000}>)([^]*?)<\/script>|^\uFEFF?(---\r?\n)([^]*?)\r?\n---/g;
 const blank = (s: string): string => s.replace(/[^\r\n]/g, ' ');
+/** Where the code of each script block starts and ends, and where its block does; one that never ends goes to the end. */
+function scripts(text: string): { start: number; from: number; to: number; end: number }[] {
+  const out: { start: number; from: number; to: number; end: number }[] = [];
+  const front = /^\uFEFF?---\r?\n/.exec(text);
+  if (front) {
+    const close = text.indexOf('\n---', front[0].length - 1);
+    if (close >= 0) out.push({ start: 0, from: front[0].length, to: Math.max(front[0].length, close), end: close + 4 });
+  }
+  const lower = text.toLowerCase();
+  const closed = (at: number): number => (at < 0 ? text.length : at);
+  for (let at = lower.indexOf('<script', out[0]?.end ?? 0); at >= 0; at = lower.indexOf('<script', out.at(-1)!.end)) {
+    const from = Math.min(text.length, closed(text.indexOf('>', at)) + 1);
+    const to = closed(lower.indexOf('</script', from));
+    out.push({ start: at, from, to, end: Math.max(at + 7, Math.min(text.length, closed(text.indexOf('>', to)) + 1)) });
+  }
+  return out;
+}
 /** The script blocks alone, every line where it was. */
 function scriptsOf(text: string): string {
   let out = '';
-  let from = 0;
-  for (const m of text.matchAll(SCRIPTS)) {
-    const code = m[2] ?? m[4] ?? '';
-    const at = m.index + (m[1] ?? m[3] ?? '').length + (text.startsWith('\uFEFF') && m[3] !== undefined ? 1 : 0);
-    out += blank(text.slice(from, at)) + code;
-    from = at + code.length;
-    // Two blocks are two programs; a semicolon would need room, a line break is there anyway.
+  let last = 0;
+  for (const s of scripts(text)) {
+    out += blank(text.slice(last, s.from)) + text.slice(s.from, s.to);
+    last = s.to;
   }
-  return out + blank(text.slice(from));
+  return out + blank(text.slice(last));
 }
+/** Everything but the script blocks, every line where it was. */
+function markupOf(text: string): string {
+  let out = '';
+  let last = 0;
+  for (const s of scripts(text)) {
+    out += text.slice(last, s.start) + blank(text.slice(s.start, s.end));
+    last = s.end;
+  }
+  return out + text.slice(last);
+}
+
 type Piece = { attribute: string; code: string; at: number };
 /**
  * The pieces of a component's markup that are code: what stands in braces, and the values of Vue's directives (`:x`,
@@ -366,7 +392,7 @@ type Piece = { attribute: string; code: string; at: number };
  * styles are left out.
  */
 function codeInMarkup(text: string): Piece[] {
-  let markup = text.replace(SCRIPTS, blank).replace(/<!--[^]*?-->|<style\b[^>]*>[^]*?<\/style>/g, blank);
+  let markup = markupOf(text).replace(/<!--[^]*?-->|<style\b[^>]*>[^]*?<\/style>/g, blank);
   const out: Piece[] = [];
   const add = (from: number, to: number): void => {
     const attribute = /([\w:@.#$-]{1,80})=["']?$/.exec(markup.slice(Math.max(0, from - 83), from - 1))?.[1] ?? '';
@@ -428,18 +454,13 @@ function loadedLate(sf: ts.SourceFile): { spec: string; at: ts.Node }[] {
   return out;
 }
 
-/** Modules a text may take as a whole (`import * as x`, `import d, * as x`, `export *`): every `from` after a star. */
-function wholeImports(text: string): string[] {
-  const out: string[] = [];
-  let last = 0;
-  if (!text.includes('*')) return out;
-  for (const m of text.matchAll(/\bfrom\b(?:\s|\/\*[^*]*\*\/)*(['"])([^'"\r\n]+)\1/g)) {
-    const star = text.indexOf('*', last);
-    if (star >= 0 && star < m.index) out.push(m[2]!);
-    last = m.index + m[0].length;
-  }
-  return out;
-}
+/**
+ * Modules a text may take as a whole (`import * as x`, `import d, * as x`, `export *`): all it imports, if it has a star.
+ * TypeScript's quick scan does not know `export * as x from`, which the pattern does; it is thrown by odd comments, which
+ * the scan is not.
+ */
+const wholeImports = (text: string): string[] =>
+  text.includes('*') ? [...new Set([...ts.preProcessFile(text, true, true).importedFiles.map((f) => f.fileName), ...[...text.matchAll(/\bfrom\s*(['"])([^'"\r\n]+)\1/g)].map((m) => m[2]!)])] : [];
 
 const CHANGERS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'set', 'add', 'delete', 'clear']);
 /** What Object and Reflect only read with; anything else they are given a constant for may change it. */

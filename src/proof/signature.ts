@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import ts from 'typescript';
+import { secretName, writtenOut } from '../evidence/declarations.js';
 import { loadOptions, relatedSources, resolveImport } from '../evidence/imports.js';
 
 const printer = ts.createPrinter({ removeComments: true });
@@ -129,7 +130,8 @@ export function signatureOf(root: string, tsconfig: string | null, file: string,
     } else if (ts.isTypeQueryNode(n) && ts.isIdentifier(n.exprName)) {
       const c = sources.find(at, n.exprName.text, constName);
       const key = `value ${n.exprName.text}`;
-      if (c && !lines.has(key) && ts.isVariableDeclaration(c.node)) lines.set(key, `const ${n.exprName.text} = ${print(c.node.initializer!, sources.file(c.file)!)};`);
+      // The same rule as for the declarations evidence is drafted from: no value that may be a secret, none of another file.
+      if (c && c.file === found.file && !lines.has(key) && ts.isVariableDeclaration(c.node) && !secretName(c.node.name) && writtenOut(c.node.initializer!)) lines.set(key, `const ${n.exprName.text} = ${print(c.node.initializer!, sources.file(c.file)!)};`);
     }
     ts.forEachChild(n, (x) => collect(x, at));
   };

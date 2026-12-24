@@ -45,11 +45,11 @@ function compilerOptions(root: string, tsconfig: string): ts.CompilerOptions {
 
 /** A name that may hold a credential: its string value is never sent, even from a target file. */
 const SECRET_NAME = /key|token|secret|passw|pwd|credential|auth|cookie|private|signature|salt|dsn/i;
-const secretName = (n: ts.PropertyName | ts.BindingName): boolean =>
+export const secretName = (n: ts.PropertyName | ts.BindingName): boolean =>
   (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isPrivateIdentifier(n) || ts.isNumericLiteral(n)) && SECRET_NAME.test(n.text);
 
 /** Literals only (strings, numbers, booleans, arrays, objects, `as const`): no value comes from a name. */
-function writtenOut(e: ts.Expression): boolean {
+export function writtenOut(e: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e)) return writtenOut(e.expression);
   // `as const` only: `"x" as typeof API_KEY` would be declared with another file's value.
   if (ts.isAsExpression(e)) return ts.isConstTypeReference(e.type) && writtenOut(e.expression);

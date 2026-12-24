@@ -157,6 +157,8 @@ describe('readLink: constants another place changes', () => {
   it.each([
     ['a script', '<template><p /></template>\n<script setup lang="ts">\nimport { LIMITS } from "./limits";\nLIMITS.push(9);\n</script>\n', 4],
     ['v-model', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><input v-model.number="LIMITS[0]" /></template>\n', 4],
+    ['a script tag with much in it', `<script setup lang="ts" data-x="${'x'.repeat(3000)}">\nimport { LIMITS } from "./limits";\n\nLIMITS.push(9);\n</script>\n`, 4],
+    ['a script that never ends', '<p />\n<script>\nimport { LIMITS } from "./limits";\nLIMITS.push(9);\n', 4],
     ['.sync', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><Box :value.sync="LIMITS[0]" /></template>\n', 4],
     ['nested parentheses in markup', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b @click="LIMITS.find((l) => f(l)).max = 9" /></template>\n', 4],
     ['the template', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b @click="LIMITS[0] = 9" /></template>\n', 4],
@@ -202,9 +204,11 @@ describe('readLink: constants another place changes', () => {
     ['a computed key of a module', "import * as C from './limits';\nexport const g = (k: keyof typeof C) => (C[k] as any).push(4);"],
     ['a computed key of a module from a barrel', "import { all } from './space2';\nexport const g = (k: keyof typeof all) => (all[k] as any).push(4);"],
     ['a computed key beside a default import', "import d, /* all */ * as C from './limits';\nexport const g = (k: keyof typeof C) => (C[k] as any).push(d);"],
+    ['a comment with a star before the module', "import * as C from /* a * b */ './limits';\nexport const g = (k: keyof typeof C) => (C[k] as any).push(4);"],
+    ['a renamed export behind a barrel', "import * as A from './a-barrel';\nexport const g = (k: keyof typeof A) => (A[k] as any).push(4);"],
     ['a name written with an escape', "import { LIM\\u0049TS } from './limits';\nLIM\\u0049TS.push(4);"],
   ])('changed by a file that never says its name: %s', (_name, text) => {
-    expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/space2.ts': "export * as all from './limits';", 'src/other.ts': text }))).toEqual([expect.stringMatching(/^src\/other\.ts:2 changes .*LIMITS/)]);
+    expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/space2.ts': "export * as all from './limits';", 'src/a-barrel.ts': "export * from './z-renamed';", 'src/z-renamed.ts': "export { LIMITS as Q } from './limits';", 'src/other.ts': text }))).toEqual([expect.stringMatching(/^src\/other\.ts:2 changes .*LIMITS/)]);
   });
   it('an entry file that only loads the code at run time changes nothing', () => {
     expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/main.ts': "export const start = async () => (await import('./limits')).toString();\nimport * as path from './paths';\npath.a.push(1);", 'src/paths.ts': 'export const a = [1];' }))).toEqual([]);
