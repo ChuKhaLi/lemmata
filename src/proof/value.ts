@@ -15,9 +15,14 @@ export interface Solver {
   fresh(sort: Sym['sort'], name: string): Sym;
   lit(v: number | boolean | string): Sym;
   op(name: SolverOp, ...args: Sym[]): Sym;
+  /** Whether a text is made of one kind of characters; `unicode` is any sequence of UTF-16 units. */
+  made(text: Sym, chars: 'alnum' | 'ascii' | 'email' | 'unicode'): Sym;
   /** Whether some input on this path satisfies it (without one: whether the path has any input). Throws when unknown. */
   possible(cond?: Sym): Promise<boolean>;
 }
 
 /** What following one path needs. decide: picks a branch some input takes and keeps to it. */
-export type Path = { solver: Solver; decide(cond: Sym): Promise<boolean>; steps: { left: number } };
+export type Path = { solver: Solver; decide(cond: Sym): Promise<boolean>; assume(cond: Sym): void; steps: { left: number } };
+
+/** The solver could not answer within its limit. */
+export class GaveUp extends Error {}

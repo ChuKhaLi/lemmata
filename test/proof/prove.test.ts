@@ -1,0 +1,110 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { ProofResult } from '../../src/proof/prove.js';
+import { LINK } from './helpers.js';
+import { differIn, int, linkTo, proveAll, type Try } from './jobs.js';
+
+const REFUND = (op: string): string => `export class NegativeAmount extends Error {}\nexport function refund(paid: number, asked: number): number { if (asked ${op} 0) throw new NegativeAmount('neg ' + asked); return Math.min(paid, asked); }`;
+const refund = (op: string): Try => ({
+  code: REFUND(op), link: LINK.replace('src/refund.js', 'src/f.js'), outcomes: ['reject:negative', 'value'],
+  reference: "if (input.asked < 0) return { outcome: 'reject:negative' }; return { outcome: 'value', value: Math.min(input.asked, input.paid) };",
+  gens: { paid: int(0, 1_000_000), asked: int(-1000, 1_000_000) },
+});
+const same = (body: string, gens: Try['gens'], reference = body, more: Partial<Try> = {}): Try => ({
+  code: `export function f(input: any): any { ${body} }`, reference: reference.replace(/return (?!\{ outcome)([^;]+);/g, "return { outcome: 'value', value: $1 };"), gens, ...more,
+});
+const CART = (cap: string): Try => ({
+  code: 'export function f({ lines }: any): any { let total = 0; for (const { price, qty } of lines) { if (price === null) continue; total += price * qty; } return total; }',
+  reference: "let total = 0; for (const l of input.lines) { if (l.price !== null) { total = total + l.qty * l.price; } } return { outcome: 'value', value: total };",
+  gens: { lines: { type: 'array', maxItems: 30, items: { type: 'object', fields: { price: { type: 'enum', values: [null, 100, 250] }, qty: int(1, 20) } } } },
+  link: linkTo('input', cap),
+});
+const any = (max: number) => ({ type: 'string', chars: 'unicode', maxLength: max }) as const;
+
+const TRIES: Record<string, Try> = {
+  right: refund('<'),
+  boundary: refund('<='),
+  at777: same('return input.paid === 777 ? 1 : 0;', { paid: int(0, 1_000_000_000) }, 'return 0;'),
+  overflow: same('return input.price * input.qty;', { price: int(0, Number.MAX_SAFE_INTEGER), qty: int(1, 20) }),
+  noInput: { ...CART('export const maxItems = 1;'), gens: { lines: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'boolean' } } } },
+  referenceIndex: same('return input.xs[1];', { xs: { type: 'array', items: int(0, 9), maxItems: 2 } }),
+  referenceOutcome: same('return 1;', { a: int(0, 1) }, "return { outcome: 'accept' };"),
+  bothFail: same('return input.o.x;', { o: { type: 'const', value: null } }),
+  crash: same('return input.o.x;', { o: { type: 'enum', values: [null, { x: 1 }] } }, 'if (input.o === null) { return 0; } return input.o.x;'),
+  length: same("if (input.s.length > 20) return 'long'; return input.s;", { s: any(40) }, "if (20 < input.s.length) { return 'long'; } return input.s;"),
+  lengthWrong: same('return input.s.length >= 20;', { s: any(40) }, 'return input.s.length > 20;'),
+  texts: same("return input.s.startsWith('a') && input.s.endsWith('b') || input.s.includes('x-y');", { s: { type: 'string', chars: 'ascii', maxLength: 6 } }),
+  textBoth: same("return input.s.startsWith('ab');", { s: { type: 'string', maxLength: 6 } }, "return input.s.includes('ab');"),
+  backslash: same("return input.s === '\\\\u{41}' ? 1 : 0;", { s: { type: 'string', chars: 'ascii', maxLength: 8 } }, "if (input.s === 'A') { return 1; } return 0;"),
+  joined: same("return input.s + '-' + input.t;", { s: { type: 'string', maxLength: 3 }, t: { type: 'string', maxLength: 3 } }, "return input.t + '-' + input.s;"),
+  rounding: same('return [Math.floor(input.a / input.b), Math.ceil(input.a / input.b), Math.trunc(input.a / input.b), input.a % input.b];', { a: int(-20, 20), b: int(-7, -1) },
+    'let q = Math.trunc(input.a / input.b); const r = input.a - q * input.b; let lo = q; let hi = q; if (r > 0) { lo = q - 1; } if (r < 0) { hi = q + 1; } return [lo, hi, q, r];'),
+  byZero: same('return Math.floor(input.a / input.b);', { a: int(0, 9), b: int(-1, 3) }),
+  kinds: same("return input.k === 'a' ? 1 : input.k === 3 ? 2 : input.k === null ? 3 : 4;", { k: { type: 'enum', values: ['a', 'b', null, 3, 7, true] } },
+    "if (input.k === null) { return 3; } if (input.k === 'a') { return 1; } if (input.k === 3) { return 2; } return 4;"),
+  index: same('return input.xs[input.i] ?? -1;', { xs: { type: 'array', items: int(0, 9), minItems: 3, maxItems: 3 }, i: int(-1, 3) }, 'if (input.i < 0 || input.i > 2) { return -1; } return input.xs[input.i];'),
+  shape: same('return { a: input.a, b: undefined };', { a: int(0, 9) }, 'return { a: input.a };'),
+  nullOrMissing: same('return { a: input.a, b: null };', { a: int(0, 9) }, 'return { a: input.a };'),
+  opaque: same('return `${input.a}`;', { a: int(0, 9) }, "return 'x';"),
+  hard: same('return input.x * input.x * input.x + input.y * input.y * input.y === input.z * input.z * input.z ? 1 : 0;', { x: int(1, 100_000), y: int(1, 100_000), z: int(1, 100_000) }, 'return 0;'),
+  capped: CART('export const maxItems = 3;'),
+  gate: same("return input.status === 'live' || (input.status === 'new' && input.admin);", { status: { type: 'enum', values: ['live', 'new', 'off'] }, admin: { type: 'boolean' } },
+    "if (input.status === 'new') { return input.admin; } return input.status === 'live';"),
+};
+const got = new Map<string, ProofResult>();
+let again = new Map<string, ProofResult>();
+let few = new Map<string, ProofResult>();
+beforeAll(async () => {
+  const [a, b, c] = await Promise.all([proveAll(TRIES), proveAll({ right: TRIES.right!, boundary: TRIES.boundary!, hard: TRIES.hard! }), proveAll({ long: CART('') }, { limits: { paths: 12, steps: 200_000, rlimit: 5_000_000, ms: 60_000 } })]);
+  for (const [k, v] of a) got.set(k, v);
+  again = b;
+  few = c;
+}, 120_000);
+
+describe('proofs', () => {
+  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate'])('%s: proved', (id) => {
+    expect(got.get(id)).toMatchObject({ result: 'proved' });
+  });
+  it('says which outcomes it reached and gives an input for each path', () => {
+    const r = got.get('right')!;
+    expect(r).toMatchObject({ outcomes: ['reject:negative', 'value'], paths: 2 });
+    expect(r.result === 'proved' && r.samples).toHaveLength(2);
+  });
+  it.each<[string, (x: any) => boolean]>([
+    ['boundary', (x) => x.asked === 0],
+    ['at777', (x) => x.paid === 777],
+    ['crash', (x) => x.o === null],
+    ['lengthWrong', (x) => x.s.length === 20],
+    ['textBoth', (x) => x.s.includes('ab') && !x.s.startsWith('ab')],
+    ['backslash', (x) => x.s === 'A' || x.s === '\\u{41}'],
+    ['joined', (x) => x.s !== x.t],
+    ['nullOrMissing', () => true],
+  ])('%s: a difference, with the input that shows it', (id, shows) => {
+    const r = got.get(id)!;
+    if (r.result !== 'wrong') throw new Error(JSON.stringify(r));
+    expect(shows(r.input), JSON.stringify(r)).toBe(true);
+  });
+  it.each<[string, RegExp]>([
+    ['overflow', /^src\/f\.ts:1 can leave the safe integer range/],
+    ['noInput', /holds no input/],
+    ['referenceIndex', /^the reference, line \d+, has an index out of range/],
+    ['referenceOutcome', /^the reference .*accept.*outcomes/],
+    ['bothFail', /^the reference/],
+    ['byZero', /can divide by zero/],
+    ['opaque', /not followed/],
+    ['hard', /safe integer|gave no answer/],
+  ])('%s: not proved', (id, why) => {
+    const r = got.get(id)!;
+    expect(r).toMatchObject({ result: 'unproved', why: expect.stringMatching(why) });
+  });
+  it('stops at its number of paths, and says what to do', () => {
+    expect(few.get('long')).toMatchObject({ result: 'unproved', why: expect.stringMatching(/more than 12 paths.*maxItems/) });
+  });
+  it('gives the same result every time', () => {
+    for (const [id, r] of again) expect(r, id).toEqual(got.get(id));
+  });
+  it('every difference is real in plain Node', () => {
+    const wrong = [...got].flatMap(([id, r]) => (r.result === 'wrong' ? [[id, r.input] as const] : []));
+    const real = differIn(Object.fromEntries(wrong.map(([id, input]) => [id, { ...TRIES[id]!, inputs: `[${JSON.stringify(input)}]` }])));
+    for (const [id] of wrong) expect(real[id], id).toHaveLength(1);
+  });
+});
