@@ -4,6 +4,8 @@ import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
 import type { UnreachedPlace } from '../evidence/survivors.js';
 import type { Cheat } from '../evidence/cheats.js';
+import { linkRel } from '../proof/link.js';
+import type { ProofStatus } from '../proof/verify.js';
 import { normalizeFindingText } from '../evidence/findings.js';
 import { CRITICALITIES, type Level, type Rule, type RuleSet, type SupersededBy } from '../rules/schema.js';
 import { MAIN_SUITE } from '../suites.js';
@@ -70,7 +72,7 @@ function sitesNote(s: RuleStatus, registered: readonly string[] | undefined): st
 function levelCell(s: RuleStatus, registered: readonly string[] | undefined): string {
   // No TypeScript evidence: lemmata has no witness or mutation there, so no level to show.
   if (s.conformance?.conformanceOnly) return `conformance / ${s.rule.target_level}${sitesNote(s, registered)}`;
-  const base = `${s.achieved} / ${s.rule.target_level}`;
+  const base = `${s.achieved} / ${s.rule.target_level}${s.proof?.state === 'proved' && s.achieved !== 'L4' ? ' · proved' : ''}`;
   // Level reached but not accepted (lock problem, cheat): must not read as a pass.
   const reached = LEVELS.indexOf(s.achieved) >= LEVELS.indexOf(s.rule.target_level);
   return (s.color !== 'green' && reached ? `${base} (not accepted)` : base) + sitesNote(s, registered);
@@ -132,6 +134,28 @@ function conformanceLines(c: ConformanceStatus): string[] {
     lines.push(`- ${esc(`${f.caseId} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}${f.fresh ? ' (new input; add it as an example to keep it)' : ''}`)}`);
   }
   if (c.failures.length > MAX_CONFORMANCE_FAILURES) lines.push(`… and ${c.failures.length - MAX_CONFORMANCE_FAILURES} more failing cases`);
+  return lines;
+}
+
+const MAX_FAILED_CASES = 10;
+/** What came of the proof. The range is always there: "proved" says nothing without it. */
+function proofLines(id: string, p: ProofStatus): string[] {
+  const fn = p.fn ? `${p.fn.name} (${p.fn.file})` : 'the linked function';
+  const lines: string[] = [];
+  const found = p.proof;
+  if (found?.result === 'proved') {
+    const missing = p.missingFields.length > 0 ? [`a missing field is not covered: ${p.missingFields.join(', ')}`] : [];
+    lines.push('', esc(`Proof: ${fn} = the reference, for every input with:`), '', ...[...p.range, ...missing].map((l) => `- ${esc(l)}`), '', esc(`Outcomes reached: ${found.outcomes.join(', ')} · ${found.paths} path${found.paths === 1 ? '' : 's'}`));
+  } else if (found?.result === 'wrong') {
+    lines.push('', esc(`Proof: ${fn} differs from the reference`), '', `- ${esc(`input ${json(found.input)} · code: ${gotText(found.code)} · reference: ${gotText(found.reference)} (confirmed by running the code)`)}`);
+    if (p.example) {
+      lines.push(`- check the expected outcome against the spec, then add to ${linkRel(id, 'locked').replace(/link\.ts$/, 'cases.json')}:`, '', '```json', `{ "id": ${JSON.stringify(p.example.id)}, "input": ${JSON.stringify(p.example.input)}, "expect": ${JSON.stringify(p.example.expect)} }`, '```');
+    }
+  } else if (p.why === 'suite') lines.push('', 'Proof not run: only rules of a main suite that runs in Node can be proved');
+  else lines.push('', esc(`${p.why !== undefined && p.state === 'unavailable' ? 'Proof not run' : 'Not proved'}: ${p.why ?? 'no reason given'}`));
+  const failed = found?.failedCases ?? [];
+  if (failed.length > 0) lines.push('', 'Locked cases the code fails:', '', ...failed.slice(0, MAX_FAILED_CASES).map((c) => `- ${esc(`${c.id} — ${json(c.input)} — expected ${expectedText(c.expect)} — code: ${gotText(c.got)}`)}`));
+  if (failed.length > MAX_FAILED_CASES) lines.push(`… and ${failed.length - MAX_FAILED_CASES} more`);
   return lines;
 }
 
@@ -218,8 +242,9 @@ export function renderMarkdown(
     const evidence = s.color !== 'green' && (s.tests.length > 0 || cheats.length > 0);
     // Shown for a green rule too: that is where a branch no test took matters most.
     const unreached = s.mutation?.unreached ?? [];
-    if (!evidence && !s.conformance && unreached.length === 0) continue;
+    if (!evidence && !s.conformance && !s.proof && unreached.length === 0) continue;
     lines.push('', `### ${esc(s.rule.id)} — ${esc(s.rule.statement)}`);
+    if (s.proof) lines.push(...proofLines(s.rule.id, s.proof));
     if (s.conformance) lines.push(...conformanceLines(s.conformance));
     if (unreached.length > 0) lines.push('', esc(`Not reached by this rule's tests: ${unreachedText(unreached)}`));
     if (!evidence) continue;
@@ -287,6 +312,13 @@ export function renderSummary(
     const seed = withSites.find((s) => s.reasons.some((r) => r.startsWith('conformance-fresh:')))?.conformance?.fresh?.seed;
     lines.push(`conformance: ${withSites.length} rule${withSites.length === 1 ? '' : 's'}, ${failing} failing${reportedNote}`);
     if (seed !== undefined) lines.push(`fresh conformance inputs found a difference; the same inputs again: lemmata verify --fresh-seed ${seed}`);
+  }
+  const proofs = all.flatMap(({ statuses }) => statuses.flatMap((s) => (s.proof ? [s.proof] : [])));
+  if (proofs.length > 0) {
+    const n = (state: ProofStatus['state']): number => proofs.filter((p) => p.state === state).length;
+    const why = [...new Set(proofs.flatMap((p) => (p.state === 'unavailable' && p.why !== undefined && p.why !== 'suite' ? [p.why] : [])))];
+    const parts = ([['proved', 'proved'], ['wrong', 'wrong'], ['unproved', 'not proved'], ['unavailable', 'not run']] as const).filter(([state]) => n(state) > 0).map(([state, word]) => `${n(state)} ${word}`);
+    lines.push(`proofs: ${parts.join(', ')}${why.length > 0 ? ` (${why.join('; ')})` : ''}`);
   }
   const blocking = opts.blocking ?? [];
   lines.push(...blocking);

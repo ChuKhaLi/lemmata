@@ -52,6 +52,7 @@ describe('loadConfig', () => {
       evidence: { trial: null, wiring: null, guides: [], allowBuiltins: [], permissions: PERMS },
       verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null, mutationIgnore: [] },
       suites: {},
+      proof: { effort: 1 },
     });
   });
 
@@ -667,5 +668,23 @@ describe('loadConfig', () => {
         await expect(loadConfig(root)).resolves.toBeDefined();
       });
     });
+  });
+});
+
+describe('proof', () => {
+  const effortOf = async (text: string): Promise<number> => {
+    const dir = await mkdtemp(join(tmpdir(), 'lemmata-config-proof-'));
+    try {
+      await mkdir(join(dir, '.lemmata'));
+      await writeFile(join(dir, '.lemmata', 'config.yaml'), text);
+      return (await loadConfig(dir)).proof.effort;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+  it('effort: 1 unless said, a whole number from 1 to 20', async () => {
+    expect(await effortOf('{}\n')).toBe(1);
+    expect(await effortOf('proof:\n  effort: 20\n')).toBe(20);
+    for (const bad of ['0', '21', '1.5', 'high']) await expect(effortOf(`proof:\n  effort: ${bad}\n`)).rejects.toThrow(/proof\.effort/);
   });
 });

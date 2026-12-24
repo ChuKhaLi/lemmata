@@ -4,6 +4,7 @@ import type { Cheat } from '../evidence/cheats.js';
 import type { LockViolation } from '../lock/lock.js';
 import type { RunResult, TestOutcome } from '../adapters/types.js';
 import type { MutationScore } from '../evidence/mutation.js';
+import type { ProofStatus } from '../proof/verify.js';
 import { NO_EVIDENCE_KINDS, type Level, type Rule } from '../rules/schema.js';
 
 export type BrokenFile = {
@@ -29,6 +30,8 @@ export type RuleStatus = {
   cheats?: Cheat[];
   /** The rule's sites and failing cases; absent when the rule has no registered sites. */
   conformance?: ConformanceStatus;
+  /** What came of proving the rule's linked function; absent when the rule has no link. */
+  proof?: ProofStatus;
 };
 
 export type GradeInput = {
@@ -52,6 +55,8 @@ export type GradeInput = {
    * there has evidence that did not count, which is a gap; only a rule nobody wrote evidence for can be an assumption.
    */
   named?: ReadonlySet<string>;
+  /** Proofs by rule id; absent when this run does none (invert). */
+  proofs?: ReadonlyMap<string, ProofStatus>;
 };
 
 const norm = (p: string): string => p.replaceAll('\\', '/').replace(/^(\.\/)+/, '');
@@ -69,12 +74,25 @@ const isAssumption = (rule: Rule, tests: readonly TestOutcome[], config: Config,
   return NO_EVIDENCE_KINDS.has(rule.kind) && tests.length === 0 && !named?.has(rule.id) && !(sites && Object.hasOwn(sites, rule.id) && sites[rule.id]!.length > 0);
 };
 
+const MAX_REASON = 200;
+const clipped = (s: string): string => (s.length > MAX_REASON ? `${s.slice(0, MAX_REASON)}...` : s);
+
+/** What a proof means for a rule: why its code is wrong, or why it stays below L4. */
+function proofReason(p: ProofStatus | undefined, target: Level): string | null {
+  if (p?.state === 'wrong') {
+    const input = p.proof?.result === 'wrong' ? JSON.stringify(p.proof.input) : (p.proof?.failedCases[0]?.id ?? '');
+    return `proof-wrong:${clipped(input)}`;
+  }
+  if (target !== 'L4' || p?.state === 'proved') return null;
+  return p ? `proof-${p.state}:${clipped(p.why ?? '')}` : 'proof-missing';
+}
+
 const EVIDENCE_GAPS = ['no-evidence', 'test-failed', 'test-skipped', 'witness-not-hit'];
 const rank = (l: Level): number => LEVEL_ORDER.indexOf(l);
 
 /**
  * Pure. Never returns green unless achieved >= target_level, there is no cheat,
- * and the lock is present and clean. Max achievable level in plan 1 is L2.
+ * the lock is present and clean, and no proof found the code wrong.
  */
 export function gradeRules(input: GradeInput): RuleStatus[] {
   const { run, lock, config } = input;
@@ -172,13 +190,20 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
       }
     }
 
+    // L4 is L3 and a proof; code a proof found wrong is wrong at any target.
+    const proof = input.proofs?.get(rule.id);
+    if (achieved === 'L3' && proof?.state === 'proved') achieved = 'L4';
+    const said = input.proofs && (proof || achieved === 'L3') ? proofReason(proof, rule.target_level) : null;
+    if (said !== null) reasons.push(said);
+
     let color: Color;
     if (forcedRed) color = 'red';
-    else if (isAssumption(rule, tests, config, input.named)) {
+    else if (!proof && isAssumption(rule, tests, config, input.named)) {
       color = 'assumed';
       reasons.splice(reasons.indexOf('no-evidence'), 1, ASSUMPTION);
     } else if (
       !reasons.some((r) => EVIDENCE_GAPS.includes(r)) &&
+      proof?.state !== 'wrong' &&
       rank(achieved) >= Math.max(rank(rule.target_level), rank('L2'))
     )
       color = 'green';
@@ -194,6 +219,7 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
       property,
       mutation,
       ...(ruleCheats.length > 0 ? { cheats: ruleCheats } : {}),
+      ...(proof ? { proof } : {}),
     };
   });
 }

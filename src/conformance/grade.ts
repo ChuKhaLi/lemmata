@@ -257,8 +257,10 @@ const UNREACHABLE_L4 = 'target-unreachable:L4';
  */
 export function applyConformance(status: RuleStatus, c: ConformanceGrade, config: Config): RuleStatus {
   const conformanceOnly = status.tests.length === 0;
-  const own = status.reasons.filter((r) => !isConformanceReason(r) && !(conformanceOnly && r === 'no-evidence'));
-  // verify never awards L4, so an L4 target never shows green; with no level in the report, the reason says why.
+  // Why such a rule is not at L4 is that it has no evidence to build on, which `unreachable` below says.
+  const besideThePoint = (r: string): boolean => r === 'no-evidence' || /^proof-(missing|unproved|unavailable)/.test(r);
+  const own = status.reasons.filter((r) => !isConformanceReason(r) && !(conformanceOnly && besideThePoint(r)));
+  // L4 stands on L3, which needs TypeScript evidence; with no level in the report, the reason says why.
   const unreachable = conformanceOnly && status.rule.target_level === 'L4' ? [UNREACHABLE_L4] : [];
   const reasons = [...new Set([...own, ...unreachable, ...c.reasons])];
   const blocking: Color = config.blockOn.includes(status.rule.criticality) ? 'red' : 'yellow';

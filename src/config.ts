@@ -79,6 +79,8 @@ export type Config = {
   suites: Record<string, SuiteConfig>;
   /** Absent unless the config has a `conformance` block. */
   conformance?: ConformanceConfig;
+  /** effort: 1 to 20; multiplies how many paths, steps and solver work one proof may take. */
+  proof: { effort: number };
 };
 
 const CONFORMANCE_DEFAULTS = { maxReportAgeDays: 14, timeoutSeconds: 300, freshInputs: 20 };
@@ -120,6 +122,7 @@ const DEFAULTS: Config = {
   evidence: { trial: null, wiring: null, guides: [], allowBuiltins: [], permissions: DEFAULT_PERMISSIONS },
   verify: { vitestConfig: null, tsconfig: null, prepare: null, witness: 'file', buildOutputs: [], mutationTimeoutMinutes: 15, mutationMinMutants: 10, mutationTotalMinutes: null, mutationConcurrency: null, mutationIgnore: [] },
   suites: {},
+  proof: { effort: 1 },
 };
 
 type RawSuite =
@@ -320,6 +323,7 @@ const ConfigSchema = z
         ]),
       )
       .optional(),
+    proof: z.object({ effort: z.number().int().min(1).max(20).optional() }).strict().optional(),
     conformance: z
       .object({
         maxReportAgeDays: z.number().positive().optional(),
@@ -408,9 +412,10 @@ export async function loadConfig(root: string): Promise<Config> {
   const defined = Object.fromEntries(
     Object.entries(result.data).filter(([, v]) => v !== undefined),
   );
-  const { init, invert, evidence, verify, suites: rawSuites, conformance, ...top } = defined as Partial<Pick<Config, 'init' | 'invert' | 'evidence' | 'verify'>> & {
+  const { init, invert, evidence, verify, suites: rawSuites, conformance, proof, ...top } = defined as Partial<Pick<Config, 'init' | 'invert' | 'evidence' | 'verify'>> & {
     suites?: Record<string, RawSuite>;
     conformance?: Partial<ConformanceConfig>;
+    proof?: Partial<Config['proof']>;
   } & Record<string, unknown>;
   const base = structuredClone(DEFAULTS);
   const config: Config = {
@@ -425,6 +430,7 @@ export async function loadConfig(root: string): Promise<Config> {
     },
     verify: { ...base.verify, ...stripUndefined(verify) },
     suites: {},
+    proof: { ...base.proof, ...stripUndefined(proof) },
   };
   if (conformance) {
     config.conformance = { ...CONFORMANCE_DEFAULTS, sites: {}, rules: {}, ...stripUndefined(conformance) };

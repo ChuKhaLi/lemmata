@@ -41,6 +41,14 @@ const callsOf = (s: CodeStmt): Call[] => {
   return [...exprs.flatMap(callsIn), ...lists.flat().flatMap(callsOf)];
 };
 
+/** The function a link calls. */
+export function callOf(code: Code): { file: string; name: string } | null {
+  const call = code.functions.get(code.entry)!.body.flatMap(callsOf)[0];
+  if (!call) return null;
+  const at = call.fn.lastIndexOf('#');
+  return { file: call.fn.slice(0, at), name: call.fn.slice(at + 1) };
+}
+
 /**
  * What keeps a link from deciding by itself: one call of the repo's code, on every path; before it only the input handed
  * over as it is; after it nothing but what the call gave back. Empty when the link is fine.

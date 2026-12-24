@@ -46,19 +46,19 @@ export async function loadLink(root: string, ruleId: string, where: Where, confi
   const pragma = /@ts-(nocheck|ignore|expect-error)/.exec(source);
   const own = (problems: string[]): LoadedLink => ({ problems, link: problems });
   if (pragma) return own([`${rel} has ${pragma[0]}: a link must pass TypeScript's strict check`]);
-  const read = readLink(root, rel, source, { tsconfig: null, buildOutputs: config.verify.buildOutputs });
+  const read = readLink(root, rel, source, { tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs });
   const inLink = 'problems' in read ? read.problems.filter((p) => p.file === rel).map(problemText) : [];
   const code = 'code' in read ? read.code : read.link;
   // Half a link cannot be judged by its rules; what kept it from being read comes first.
-  const link = [...inLink, ...(code && inLink.length === 0 ? linkProblems(code).map(problemText) : []), ...(opts.types === false ? [] : typeProblems(root, rel, source))];
+  const link = [...inLink, ...(code && inLink.length === 0 ? linkProblems(code).map(problemText) : []), ...(opts.types === false ? [] : typeProblems(root, rel, source, config.verify.tsconfig))];
   if ('code' in read) return link.length > 0 ? own(link) : read;
   return { problems: [...link, ...read.problems.filter((p) => p.file !== rel).map(problemText)], link };
 }
 
 /** TypeScript's strict check of the link alone; errors elsewhere in the repo are not the link's. */
-function typeProblems(root: string, rel: string, source: string): string[] {
+function typeProblems(root: string, rel: string, source: string, tsconfig: string | null): string[] {
   const options: ts.CompilerOptions = {
-    ...loadOptions(root), strict: true, noEmit: true, skipLibCheck: true,
+    ...loadOptions(root, tsconfig), strict: true, noEmit: true, skipLibCheck: true,
     // What a link may not trip over: settings about unused names and about what gets written.
     noUnusedLocals: false, noUnusedParameters: false, composite: false, incremental: false, declaration: false, declarationMap: false, rootDir: undefined, tsBuildInfoFile: undefined,
   };

@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import type { Config } from '../../src/config.js';
+import { applyConformance } from '../../src/conformance/grade.js';
+import { gradeRules, type GradeInput, type RuleStatus } from '../../src/grade/grade.js';
+import type { ProofStatus } from '../../src/proof/verify.js';
+import { reliesOn } from '../../src/report/relies.js';
+import { renderMarkdown, renderSummary } from '../../src/report/render.js';
+import type { Rule } from '../../src/rules/schema.js';
+
+const config = { blockOn: ['money'], maxPropertySkipRatio: 0.5, mutationThreshold: 0.8, verify: { mutationMinMutants: 1 } } as unknown as Config;
+const rule = (over: Partial<Rule> = {}): Rule => ({ id: 'R-a-001', statement: 'Pay at most what was paid', source: { file: 'spec.md', line: 1 }, kind: 'limit', criticality: 'money', pinned: {}, target_level: 'L4', witness: null, ...over });
+const FN = { file: 'src/refund.ts', name: 'refund' };
+const base = { fn: FN, range: ['paid: whole numbers 0 to 1,000,000', 'asked: whole numbers -1,000 to 1,000,000'], missingFields: [], example: null };
+const proved: ProofStatus = { ...base, state: 'proved', proof: { result: 'proved', paths: 5, outcomes: ['value', 'reject:negative'], samples: [], failedCases: [] } };
+const wrong: ProofStatus = {
+  ...base, state: 'wrong', example: { id: 'proof-1', input: { paid: 0, asked: 0 }, expect: { value: 0 } },
+  proof: { result: 'wrong', input: { paid: 0, asked: 0 }, code: { outcome: 'reject:negative' }, reference: { outcome: 'value', value: 0 }, failedCases: [] },
+};
+const unproved: ProofStatus = { ...base, state: 'unproved', why: 'src/refund.ts:3 uses .filter(...)', proof: null };
+const unavailable: ProofStatus = { ...base, state: 'unavailable', why: 'install z3-solver to run proofs', proof: null };
+const failedCase: ProofStatus = { ...base, state: 'wrong', proof: { ...proved.proof!, failedCases: [{ id: 'far', input: { paid: -5 }, got: { outcome: 'value', value: 1 }, expect: 'reject:negative' }] } };
+const FILE = 'tests/a.test.ts';
+
+function grade(r: Rule, l3: boolean | 'no mutation', proofs: Map<string, ProofStatus> | undefined, more: Partial<GradeInput> = {}): RuleStatus {
+  return gradeRules({
+    rules: [r], cheats: [], lock: [], config, broken: [], proofs,
+    run: { outcomes: [{ file: FILE, name: 'n', status: 'pass', ruleIds: [r.id] }], witnessed: new Map([[r.id, new Set([FILE])]]), runErrors: [], loadFailures: [], properties: new Map([[r.id, new Map([[FILE, { numRuns: 100, numSkips: 0 }]])]]) },
+    mutation: l3 === 'no mutation' ? null : new Map([[r.id, { covered: 10, killed: l3 ? 10 : 1, score: l3 ? 1 : 0.1 }]]) as GradeInput['mutation'],
+    ...more,
+  })[0]!;
+}
+const with_ = (p: ProofStatus | null): Map<string, ProofStatus> => new Map(p ? [['R-a-001', p]] : []);
+
+describe('grading a proof', () => {
+  it.each<[string, Partial<Rule>, boolean | 'no mutation', ProofStatus | null, string, string, string[]]>([
+    ['proved', {}, true, proved, 'L4', 'green', []],
+    ['proved below L3', {}, false, proved, 'L2', 'red', ['mutation-below-threshold:0.10']],
+    ['proved without mutation', {}, 'no mutation', proved, 'L2', 'red', ['mutation-not-run']],
+    ['wrong', {}, true, wrong, 'L3', 'red', ['proof-wrong:{"paid":0,"asked":0}']],
+    ['a failing example', {}, true, failedCase, 'L3', 'red', ['proof-wrong:far']],
+    ['unproved', {}, true, unproved, 'L3', 'red', ['proof-unproved:src/refund.ts:3 uses .filter(...)']],
+    ['no link', {}, true, null, 'L3', 'red', ['proof-missing']],
+    ['no Z3', {}, true, unavailable, 'L3', 'red', ['proof-unavailable:install z3-solver to run proofs']],
+    ['L3 proved', { target_level: 'L3' }, true, proved, 'L4', 'green', []],
+    ['L3 wrong', { target_level: 'L3' }, true, wrong, 'L3', 'red', ['proof-wrong:{"paid":0,"asked":0}']],
+    ['L3 wrong, not blocking', { target_level: 'L3', criticality: 'normal' }, true, wrong, 'L3', 'yellow', ['proof-wrong:{"paid":0,"asked":0}']],
+    ['L3 unproved', { target_level: 'L3' }, true, unproved, 'L3', 'green', []],
+    ['L3 no Z3', { target_level: 'L3' }, true, unavailable, 'L3', 'green', []],
+    ['L2 proved', { target_level: 'L2' }, 'no mutation', proved, 'L2', 'green', []],
+    ['L2 wrong', { target_level: 'L2' }, 'no mutation', wrong, 'L2', 'red', ['proof-wrong:{"paid":0,"asked":0}']],
+  ])('%s', (_name, over, l3, proof, achieved, color, reasons) => {
+    expect(grade(rule(over), l3, with_(proof))).toMatchObject({ achieved, color, reasons });
+  });
+  it('a broken lock stays red whatever is proved', () => {
+    expect(grade(rule(), true, with_(proved), { lock: [{ path: 'x', change: 'modified' }] })).toMatchObject({ color: 'red', reasons: ['lock:modified:x'] });
+  });
+  it('without proofs (invert) nothing is said of them', () => {
+    expect(grade(rule(), true, undefined)).toMatchObject({ achieved: 'L3', color: 'red', reasons: [] });
+  });
+  it('a linked rule is no assumption', () => {
+    const none = { run: { outcomes: [], witnessed: new Map(), runErrors: [], loadFailures: [], properties: new Map() } };
+    expect(grade(rule({ kind: 'global' }), true, with_(proved), none)).toMatchObject({ color: 'red', reasons: ['no-evidence'] });
+    expect(grade(rule({ kind: 'global' }), true, with_(null), none)).toMatchObject({ color: 'assumed' });
+  });
+  it('a rule graded by its sites alone cannot reach L4, but a wrong answer counts', () => {
+    const none = { run: { outcomes: [], witnessed: new Map(), runErrors: [], loadFailures: [], properties: new Map() } };
+    const sites = { reasons: [], status: { sites: [], failures: [] } };
+    expect(applyConformance(grade(rule(), true, with_(proved), none), sites, config)).toMatchObject({ color: 'red', reasons: ['target-unreachable:L4'] });
+    expect(applyConformance(grade(rule(), true, with_(unproved), none), sites, config)).toMatchObject({ color: 'red', reasons: ['target-unreachable:L4'] });
+    expect(applyConformance(grade(rule({ target_level: 'L3' }), true, with_(unproved), none), sites, config)).toMatchObject({ color: 'green', reasons: [] });
+    expect(applyConformance(grade(rule({ target_level: 'L3' }), true, with_(wrong), none), sites, config)).toMatchObject({ color: 'red', reasons: ['proof-wrong:{"paid":0,"asked":0}'] });
+  });
+});
+
+describe('reporting a proof', () => {
+  const set = { spec: 'spec.md', specId: 'pay', rules: [rule()] };
+  const report = (p: ProofStatus | null, over: Partial<Rule> = {}, l3: boolean | 'no mutation' = true): string => renderMarkdown(set, [grade(rule(over), l3, with_(p))]);
+  it('proved: what, for which inputs, how far', () => {
+    const text = report(proved);
+    expect(text).toContain('| L4 / L4 |');
+    expect(text).toContain([
+      '### R-a-001 — Pay at most what was paid', '',
+      'Proof: refund (src/refund.ts) = the reference, for every input with:', '',
+      '- paid: whole numbers 0 to 1,000,000',
+      '- asked: whole numbers -1,000 to 1,000,000', '',
+      'Outcomes reached: value, reject:negative · 5 paths', '',
+    ].join('\n'));
+  });
+  it('proved below L4 says so beside the level', () => {
+    expect(report(proved, { target_level: 'L2' }, 'no mutation')).toContain('| L2 / L2 · proved |');
+  });
+  it('a field that may be missing is not covered', () => {
+    expect(report({ ...proved, missingFields: ['note'] })).toContain('- a missing field is not covered: note');
+  });
+  it('wrong: the input, both answers and the example to add', () => {
+    expect(report(wrong)).toContain([
+      'Proof: refund (src/refund.ts) differs from the reference', '',
+      '- input {"paid":0,"asked":0} · code: reject:negative · reference: value 0 (confirmed by running the code)',
+      '- check the expected outcome against the spec, then add to .lemmata/conformance/R-a-001.cases.json:', '',
+      '```json', '{ "id": "proof-1", "input": {"paid":0,"asked":0}, "expect": {"value":0} }', '```', '',
+    ].join('\n'));
+  });
+  it('a locked case the code fails', () => {
+    expect(report(failedCase)).toContain('- far — {"paid":-5} — expected reject:negative — code: value 1');
+  });
+  it('not proved and not run', () => {
+    expect(report(unproved, { target_level: 'L3' })).toContain('Not proved: src/refund.ts:3 uses .filter(...)');
+    expect(report(unavailable, { target_level: 'L3' })).toContain('Proof not run: install z3-solver to run proofs');
+    expect(report(null)).not.toContain('roof:');
+  });
+  const summary = (...list: ProofStatus[]): string => renderSummary([{ set, statuses: list.map((p) => grade(rule({ target_level: 'L3' }), true, with_(p))) }]);
+  it('the summary counts them, only when there are any', () => {
+    expect(summary(proved, proved, unproved)).toContain('\nproofs: 2 proved, 1 not proved\n');
+    expect(summary(proved, wrong)).toContain('\nproofs: 1 proved, 1 wrong\n');
+    expect(summary(unavailable)).toContain('\nproofs: 1 not run (install z3-solver to run proofs)\n');
+    expect(renderSummary([{ set, statuses: [grade(rule(), true, with_(null))] }])).not.toContain('proofs');
+  });
+  it('says what a proof rests on', () => {
+    const facts = { approvedFindings: 0, buildOutputs: [], allowBuiltins: [], unrestricted: false, metaSuites: [], unguardedSuites: [], mutationSkipped: false };
+    expect(reliesOn({ ...facts, statuses: [grade(rule(), true, with_(proved)), grade(rule(), true, with_(proved)), grade(rule(), true, with_(wrong))] })).toContain('proofs by Z3 of code read by lemmata: 2 rules');
+  });
+});

@@ -11,6 +11,8 @@ import { sigusr1Line, vitestAdapter } from './adapters/vitest.js';
 import { loadConfig, suiteFiles, type Config } from './config.js';
 import type { Cheat, CheatCode } from './evidence/cheats.js';
 import { loadContract } from './evidence/contract.js';
+import type { RunDeps } from './proof/run.js';
+import { proveRules, type ProofStatus } from './proof/verify.js';
 import { matchFindings, normalizeFindingText, toBaseline } from './evidence/findings.js';
 import { ruleIdsInSource } from './evidence/ruleIds.js';
 import type { MutationScore } from './evidence/mutation.js';
@@ -97,6 +99,7 @@ export async function verify(
     ...(opts.mutation === false ? { mutation: false } : {}),
     ...(opts.acceptTimeouts === true ? { acceptTimeouts: true } : {}),
     conformance: true,
+    proofs: true,
     ...(opts.freshSeed === undefined ? {} : { freshSeed: opts.freshSeed }),
     onProgress: (line) => void process.stderr.write(line + String.fromCharCode(10)),
   })).result;
@@ -116,8 +119,10 @@ export async function verifyRun(
    * conformance: collect and grade the implementation sites of config.conformance (default false; only `verify` sets
    * it: invert's reverted trees change no site, and their harnesses may be heavy).
    * freshSeed: the seed of the fresh conformance inputs (default: a new one).
+   * proofs: prove the functions rules are linked to (default false; only `verify` sets it); an object replaces how the
+   * solver is found and run (tests).
    */
-  opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; acceptTimeouts?: boolean; prepareMs?: number; onProgress?: (line: string) => void; conformance?: boolean; freshSeed?: number } = {},
+  opts: { mutation?: boolean; only?: string[]; adapters?: Record<string, LanguageAdapter>; nodeVersion?: string; nodeFlags?: NodeFlags; launcher?: Parameters<typeof launcherLine>[0]; cache?: boolean; acceptTimeouts?: boolean; prepareMs?: number; onProgress?: (line: string) => void; conformance?: boolean; freshSeed?: number; proofs?: boolean | RunDeps } = {},
 ): Promise<VerifyRun> {
   // The static scan's cheats (approved findings left out), kept for the summary when the test runner then fails.
   let scanned: Cheat[] = [];
@@ -245,6 +250,7 @@ export async function verifyRun(
     const suiteOf = (rule: Rule): Suite => suiteOfRule(config, rule);
     // From the files' text, not from the run: evidence that registers no test must not make its rule an assumption.
     const named = new Set(files.flatMap((f) => ruleIdsInSource(texts.get(f)!)));
+    let proofs: Map<string, ProofStatus> | undefined;
     const gradeAll = (mutation: Map<string, MutationScore> | null) =>
       sets.map((set) => ({
         set,
@@ -260,6 +266,7 @@ export async function verifyRun(
           mutation,
           skipped,
           named,
+          ...(proofs ? { proofs } : {}),
           mutationRequested: opts.mutation !== false,
         }).map((s) =>
           // A marker naming a rule that no longer exists silences nothing: the rule is graded, and says why.
@@ -296,7 +303,10 @@ export async function verifyRun(
     } catch (e) {
       cacheWarning = `mutation cache not saved: ${(e as Error).message}`;
     }
-    if (scores) graded = gradeAll(scores);
+    const proofStart = Date.now();
+    if (opts.proofs) proofs = await proveRules(root, config, sets, state, { ...(opts.only ? { only: opts.only } : {}), adapter: adapters.get(MAIN_SUITE)!, ...(opts.onProgress ? { onProgress: opts.onProgress } : {}), ...(typeof opts.proofs === 'object' ? { deps: opts.proofs } : {}) });
+    const proofMs = proofs && proofs.size > 0 ? Date.now() - proofStart : null;
+    if (scores || proofs) graded = gradeAll(scores);
     const conformanceStart = Date.now();
     const conformance = await collectConformance(root, config, conformancePlan, opts.freshSeed ?? randomInt(2 ** 32), opts.onProgress);
     const conformanceMs = conformancePlan.length > 0 ? Date.now() - conformanceStart : null;
@@ -388,7 +398,7 @@ export async function verifyRun(
     if (judgeInsideRepo(root, judge)) summary += `WARNING: the judge runs from inside the repo it checks: ${judge}` + String.fromCharCode(10);
     if (files.length === 0) summary += `WARNING: no evidence files under ${suites.map((s) => s.evidenceDir).join(', ')}` + String.fromCharCode(10);
     const statuses = new Map(graded.flatMap((g) => g.statuses).map((s: RuleStatus) => [s.rule.id, { color: s.color, achieved: s.achieved, reasons: s.reasons }] as const));
-    summary += timeLine({ prepare: opts.prepareMs ?? null, typecheck: typecheckMs, tests: testsMs, mutation: mutationMs, conformance: conformanceMs }) + String.fromCharCode(10);
+    summary += timeLine({ prepare: opts.prepareMs ?? null, typecheck: typecheckMs, tests: testsMs, mutation: mutationMs, proofs: proofMs, conformance: conformanceMs }) + String.fromCharCode(10);
     return { result: { exitCode: red ? 1 : 0, summary }, statuses };
   } catch (e) {
     if (e instanceof AdapterError) {
