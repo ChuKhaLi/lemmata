@@ -137,6 +137,9 @@ describe('readLink: constants another place changes', () => {
     ['Object.defineProperty', "import { LIMITS } from './limits';\nObject.defineProperty(LIMITS, 0, { value: 9 });", 2],
     ['an item found in it', "import { LIMITS } from './limits';\n(LIMITS as any).find((t: any) => t.id === 1)!.max = 9;", 2],
     ['an item of a copy', "import { LIMITS } from './limits';\n(LIMITS as any).filter((t: any) => t.id)[0].max = 9;", 2],
+    ['an item of a spread copy', "import { LIMITS } from './limits';\n([...LIMITS] as any)[0].max = 9;", 2],
+    ['an item through Object.values', "import { LIMITS } from './limits';\n(Object.values(LIMITS) as any)[0].max = 9;", 2],
+    ['a barrel of modules loaded at run time', "export const g = async () => {\n  const { limits } = await import('./space'); limits.LIMITS.push(9); };", 2],
     ['the head of a loop', "import { LIMITS } from './limits';\nfor (LIMITS[0] of [7, 9]) {}", 2],
     ['one side of a condition', "import { LIMITS } from './limits';\nexport const g = (c: boolean) => { (c ? LIMITS : [1])[0] = 9; };", 2],
     ['a default in a pattern', "import { LIMITS } from './limits';\n[LIMITS[0] = 3] = [9];", 2],
@@ -152,15 +155,28 @@ describe('readLink: constants another place changes', () => {
 
   it.each([
     ['a script', '<template><p /></template>\n<script setup lang="ts">\nimport { LIMITS } from "./limits";\nLIMITS.push(9);\n</script>\n', 4],
+    ['v-model', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><input v-model.number="LIMITS[0]" /></template>\n', 4],
+    ['nested parentheses in markup', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b @click="LIMITS.find((l) => f(l)).max = 9" /></template>\n', 4],
     ['the template', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b @click="LIMITS[0] = 9" /></template>\n', 4],
   ])('changed in a component file: %s', (_name, text, line) => {
     expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/App.vue': text }))).toEqual([expect.stringMatching(new RegExp(`^src/App\\.vue:${line} changes .*LIMITS`))]);
+  });
+  it.each([
+    ['bind:', '<input type="number" bind:value={LIMITS[0]} />'],
+    ['a handler', '<button on:click={() => { LIMITS[0] = 9; }}>x</button>'],
+  ])('changed in Svelte markup: %s', (_name, markup) => {
+    expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/App.svelte': `<script lang="ts">\n  import { LIMITS } from './limits';\n</script>\n${markup}\n` }))).toEqual([expect.stringMatching(/^src\/App\.svelte:4 changes/)]);
+  });
+  it.each([
+    '<Table LIMITS={LIMITS} />', '<Table LIMITSOpen={true} />', '<!-- LIMITS -->', '<p class="LIMITS--open">it\'s = "</p>', '<style>.LIMITS--wide { color: red }</style>', '{#each LIMITS as l}<i>{l}</i>{/each}', '<p>{LIMITS[0] === 3 ? "a" : "b"}</p>',
+  ])('markup that changes nothing: %s', (markup) => {
+    expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/App.svelte': `<script lang="ts">\n  import { LIMITS } from './limits';\n</script>\n${markup}\n` }))).toEqual([]);
   });
   it('a component that only shows it is fine, and so is sorting a copy', () => {
     expect(problemsOf(f(SOURCE, {
       'src/limits.ts': LIMITS,
       'src/App.vue': '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b v-for="l in LIMITS" :max="LIMITS[0]" :key="l" @click="x = LIMITS[1]" /></template>\n',
-      'src/copy.ts': "import { LIMITS } from './limits';\nexport const a = LIMITS.slice().sort();\nexport const b = LIMITS.map((x) => x + 1);\nb.push(1);\nexport const n = LIMITS.filter((x) => x > 1).reverse();",
+      'src/copy.ts': "import { LIMITS } from './limits';\nexport const a = LIMITS.slice().sort();\nexport const b = LIMITS.map((x) => x + 1);\nb.push(1);\nexport const n = LIMITS.filter((x) => x > 1).reverse();\nexport const o = LIMITS.slice().sort().reverse();\nexport const p = LIMITS.map((x) => x).sort().splice(0, 1);\nexport const q = [...LIMITS].sort();\nexport const r = Array.from(LIMITS).fill(0);",
       'src/lazy.ts': "export const g = () => import('./copy');",
     }))).toEqual([]);
   });

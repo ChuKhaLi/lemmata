@@ -50,12 +50,18 @@ export async function checkProofs(root: string, config: Config, adapter: Languag
       continue;
     }
     const failedCases = locked(item.cases).flatMap((c, j) => (satisfies(got.ends[j]!, c.expect) ? [] : [{ ...c, got: got.ends[j]! }]));
+    // Where the runner loads another file, what ran is not the code the rule is about: neither right nor wrong.
+    const other = item.code && otherFile(item.code, run.imports);
+    if (other) {
+      out.set(item.ruleId, { result: 'unproved', why: other, failedCases: [] });
+      continue;
+    }
     const real = await realDifference(item, inputs[k]!, got.ends, locked(item.cases).length);
     if (real !== null) {
       out.set(item.ruleId, { ...real, failedCases });
       continue;
     }
-    const why = item.proof.result === 'unproved' || item.code === null ? null : (otherFile(item.code, run.imports) ?? (await disagreement(item.code, inputs[k]!, got.ends, deps.execute ?? execute)));
+    const why = item.proof.result === 'unproved' || item.code === null ? null : await disagreement(item.code, inputs[k]!, got.ends, deps.execute ?? execute);
     out.set(item.ruleId, { ...(why === null ? item.proof : { result: 'unproved' as const, why }), failedCases });
   }
   return out;
@@ -72,6 +78,8 @@ async function realDifference(item: CheckItem, inputs: unknown[], ends: End[], f
   for (const i of order) {
     try {
       const reference = await execute(item.reference, inputs[i], 'reference', null);
+      // An outcome the case set does not know is the reference's fault, which the proof reports.
+      if ('error' in reference || !item.cases.outcomes.includes(reference.outcome)) continue;
       if (!sameEnd(ends[i]!, reference)) return { result: 'wrong', input: inputs[i], code: ends[i]!, reference };
     } catch (e) {
       // The reference has no answer here; that is no fault of the code.

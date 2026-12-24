@@ -127,6 +127,20 @@ describe('checkProofs', () => {
     expect(got.get('R-a-002')).toMatchObject({ result: 'proved' });
   }, 120_000);
 
+  it('blames neither right code for another file, nor for a reference outside its outcomes', async () => {
+    const probes = { seed: 1, count: 1, generators: { paid: { type: 'integer', min: 1, max: 100 }, asked: { type: 'integer', min: -9, max: 60 } } } as const;
+    const { got } = await check(
+      {
+        'src/refund.ts': REFUND, 'src/fake.ts': REFUND.replace('Math.min(paid, asked)', '0'), 'src/again.ts': "export { refund, Neg } from './refund';\n", 'src/ok.ts': REFUND,
+        'vitest.config.ts': "import path from 'node:path';\nimport { defineConfig } from 'vitest/config';\nexport default defineConfig({ resolve: { alias: [{ find: /^\\.\\/refund$/, replacement: path.resolve(__dirname, 'src/fake.ts') }] }, test: { include: ['tests/**/*.test.ts'] } });\n",
+        [linkRel('R-a-001', 'locked')]: link('../../src/again.js'), [linkRel('R-a-002', 'locked')]: link('../../src/ok.js').replace("return { outcome: 'reject:neg' }", "return { outcome: 'value', value: 0 }"),
+      },
+      { 'R-a-001': { proof: proved({ paid: 1, asked: 2 }), cases: cases('R-a-001', [], { probes }) }, 'R-a-002': { proof: { result: 'unproved', why: 'the reference gives reject:neg' }, cases: cases('R-a-002', [], { probes, outcomes: ['value'] }) } },
+    );
+    expect(got.get('R-a-001')).toMatchObject({ result: 'unproved', why: expect.stringMatching(/src\/refund\.ts.*src\/fake\.ts/), failedCases: [] });
+    expect(got.get('R-a-002')).toMatchObject({ result: 'unproved', why: 'the reference gives reject:neg' });
+  }, 120_000);
+
   it('believes JavaScript when lemmata reads the code differently', async () => {
     const files = { 'src/refund.ts': REFUND, [linkRel('R-a-001', 'locked')]: link('../../src/refund.js'), [linkRel('R-a-002', 'locked')]: link('../../src/refund.js') };
     const wrong: ProofResult = { result: 'wrong', input: { paid: 7, asked: 7 }, code: { outcome: 'accept' }, reference: { outcome: 'value', value: 7 } };

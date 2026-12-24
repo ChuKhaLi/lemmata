@@ -244,7 +244,12 @@ export class Modules {
       }
       const late = loadedLate(f.sf).find(({ spec }) => {
         const to = this.resolve(rel, spec);
-        return 'file' in to && [...this.file(to.file).exports.keys(), ...spellings].some((k) => this.means(this.exported(to.file, k, new Set()), id));
+        const holdsIt = (module: string): boolean => [...this.file(module).exports.keys(), ...spellings].some((k) => this.means(this.exported(module, k, new Set()), id));
+        if ('why' in to) return false;
+        return holdsIt(to.file) || [...this.file(to.file).exports.keys()].some((k) => {
+          const whole = this.spaceIn(to.file, k);
+          return whole !== null && holdsIt(whole);
+        });
       });
       if (late) return { ...this.change(rel, f.sf, late.at, file, name), why: `changes ${name} of ${file} for all that can be told: it loads that file at run time` };
       if (locals.size === 0 && spaces.size === 0) continue;
@@ -256,7 +261,7 @@ export class Modules {
         const from = part && part.name !== null ? spaceOf(part.on) : null;
         return from === null ? null : this.spaceIn(from, part!.name!);
       };
-      const hit = firstChange(f.sf, (n) => {
+      const wanted = (n: ts.Node): boolean => {
         if (ts.isIdentifier(n)) return locals.has(n.text) && !hidden(n);
         const part = ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? access(n) : null;
         const from = part && spaceOf(part.on);
@@ -264,9 +269,10 @@ export class Modules {
         // A key picked at run time may be this constant's, if the module has it.
         const keys = part.name === null ? [...this.file(from).exports.keys(), ...spellings] : [part.name];
         return keys.some((k) => this.means(this.exported(from, k, new Set()), id));
-      });
+      };
+      const hit = firstChange(f.sf, wanted);
       if (hit) return this.change(rel, f.sf, hit, file, name);
-      const line = COMPONENT.test(rel) ? changedInMarkup(text, [...locals, ...spaces.keys()]) : null;
+      const line = COMPONENT.test(rel) ? changedInMarkup(text, wanted) : null;
       if (line !== null) return { ...this.change(rel, f.sf, f.sf, file, name), line };
     }
     return null;
@@ -320,12 +326,47 @@ function scriptsOf(text: string): string {
   }
   return out + blank(text.slice(from));
 }
-/** The line where markup writes to one of the names: `@click="LIMITS[0] = 9"`, `LIMITS.push(1)`. */
-function changedInMarkup(text: string, names: string[]): number | null {
-  const markup = text.replace(SCRIPTS, blank);
-  const list = names.map((n) => n.replace(/\$/g, '\\$&')).join('|');
-  const hit = new RegExp(`(?<![\\w$.])(${list})(?:[\\w$.\\[\\]!?]|\\([^()]*\\))*\\s*(?:=(?![=>"'])|\\+\\+|--|[-+*/%]=)|(?<![\\w$.])(${list})[\\w$.\\[\\]!?]*\\.(${[...CHANGERS].join('|')})\\(`).exec(markup);
-  return hit ? markup.slice(0, hit.index).split('\n').length : null;
+/**
+ * The pieces of a component's markup that are code: what stands in braces, and the values of Vue's directives (`:x`,
+ * `@x`, `v-x`); any other quoted value is text. attribute: the name before `=`. Comments and styles are left out.
+ */
+function codeInMarkup(text: string): { attribute: string; code: string; line: number }[] {
+  const markup = text.replace(SCRIPTS, blank).replace(/<!--[^]*?-->|<style\b[^>]*>[^]*?<\/style>/g, blank);
+  const out: { attribute: string; code: string; line: number }[] = [];
+  let line = 1;
+  for (let i = 0; i < markup.length; i++) {
+    const c = markup[i]!;
+    if (c === '\n') line++;
+    if (c !== '"' && c !== "'" && c !== '{') continue;
+    const attribute = /([\w:@.#$-]{1,80})=$/.exec(markup.slice(Math.max(0, i - 81), i))?.[1] ?? '';
+    let end = -1;
+    if (c !== '{') end = /^(v-|[:@#])/.test(attribute) ? markup.indexOf(c, i + 1) : -1;
+    else {
+      for (let depth = 0, j = i; j < markup.length && end < 0; j++) {
+        if (markup[j] === '{') depth++;
+        else if (markup[j] === '}' && --depth === 0) end = j;
+      }
+      // Braces that never close: the rest is no code that could run.
+      if (end < 0) break;
+    }
+    if (end < 0) continue;
+    const code = markup.slice(i + 1, end);
+    out.push({ attribute, code, line });
+    line += code.split('\n').length - 1;
+    i = end;
+  }
+  return out;
+}
+/** `v-model="x"` and `bind:value={x}` write what a person enters into x. */
+const TWO_WAY = /^(v-model\b|bind:)/;
+/** The line where markup writes to the wanted value. */
+function changedInMarkup(text: string, is: (n: ts.Node) => boolean): number | null {
+  for (const { attribute, code, line } of codeInMarkup(text)) {
+    const sf = ts.createSourceFile('markup.ts', TWO_WAY.test(attribute) ? `${code} = 0` : code, ts.ScriptTarget.ES2022, true);
+    const hit = firstChange(sf, is);
+    if (hit) return line + sf.getLineAndCharacterOfPosition(hit.getStart(sf)).line;
+  }
+  return null;
 }
 
 /** `import('./x')` and `require('./x')`: what is done with the module cannot be followed. */
@@ -354,7 +395,9 @@ function access(n: ts.Expression): { on: ts.Expression; name: string | null } | 
 }
 
 /** Methods that give a new list, which is free to change; its items are still the old ones. */
-const COPIES = new Set(['map', 'filter', 'slice', 'concat', 'flat', 'flatMap', 'toSorted', 'toReversed', 'toSpliced', 'with', 'split']);
+const COPIES = new Set(['map', 'filter', 'slice', 'concat', 'flat', 'flatMap', 'toSorted', 'toReversed', 'toSpliced', 'with', 'split', 'splice']);
+/** Methods that give back the very list they were called on. */
+const SAME = new Set(['sort', 'reverse', 'fill', 'copyWithin']);
 
 /**
  * Whether the value of an expression is the wanted one or a part of it: `A[0].b!.c`, `A.find(...)`, `(x ? A : B)`. itself:
@@ -366,8 +409,14 @@ function holds(n: ts.Expression, is: (n: ts.Node) => boolean, itself = true): bo
   if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) return holds(n.expression, is, false);
   if (ts.isCallExpression(n)) {
     const callee = access(n.expression);
-    return callee !== null && !(itself && COPIES.has(callee.name ?? '')) && holds(callee.on, is, false);
+    if (callee === null) return false;
+    const name = callee.name ?? '';
+    // `Object.values(A)`, `Array.from(A)`: a new list of the old items.
+    if (ts.isIdentifier(callee.on) && (callee.on.text === 'Object' || callee.on.text === 'Array') && !is(callee.on)) return !itself && n.arguments.some((a) => holds(a, is, false));
+    if (SAME.has(name)) return holds(callee.on, is, itself);
+    return !(itself && COPIES.has(name)) && holds(callee.on, is, false);
   }
+  if (ts.isArrayLiteralExpression(n)) return !itself && n.elements.some((e) => holds(ts.isSpreadElement(e) ? e.expression : e, is, !ts.isSpreadElement(e)));
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue, is, itself) || holds(n.whenFalse, is, itself);
   if (ts.isAwaitExpression(n)) return holds(n.expression, is, itself);
   if (!ts.isBinaryExpression(n)) return false;

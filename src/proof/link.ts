@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import ts from 'typescript';
 import type { Config } from '../config.js';
-import { isTestCode, loadOptions } from '../evidence/imports.js';
+import { loadOptions, TEST_FILE } from '../evidence/imports.js';
 import { linkProblems } from './linkRules.js';
 import { problemText, readLink } from './read.js';
 import type { Code } from './tree.js';
@@ -62,8 +62,10 @@ export function checkLink(root: string, ruleId: string, source: string, config: 
 /** Files the code comes from that no user ever runs: the reference would agree with itself, and tests prove nothing. */
 function notShipped(code: Code, rel: string, config: Config): string[] {
   const evidence = [config.evidenceDir, ...Object.values(config.suites).map((s) => s.evidenceDir)].map((d) => `${d.replace(/\/+$/, '')}/`);
+  // Not `fixtures`: a product about matches or lamps may well have such a folder.
+  const test = (f: string): boolean => TEST_FILE.test(f) || /(^|\/)(tests?|__tests__|__mocks__)\//i.test(f);
   return code.files
-    .filter((f) => f !== rel && (f.startsWith('.lemmata/') || isTestCode(f) || evidence.some((d) => f.startsWith(d))))
+    .filter((f) => f !== rel && (f.startsWith('.lemmata/') || test(f) || evidence.some((d) => f.startsWith(d))))
     .map((f) => `${rel}:1 leads to ${f}, which is not code that ships; link the function the product runs`);
 }
 

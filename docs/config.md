@@ -872,6 +872,8 @@ anything else under `.lemmata/`.
 **Code that can be followed.** What a reference function may use, and imports from the repo's own TypeScript, arrow
 functions at the top level, `throw new <Error class>(...)`, `?.`, destructuring of objects, default parameters, `switch`,
 `break`, `continue`, `== null`, template strings, `Number.isInteger`, `Number.isSafeInteger` and `Date.UTC` on constants.
+A list or object constant must not be changed anywhere in the repo, component files included; loading its file with
+`await import()` counts as a change, since what happens to it then cannot be followed.
 Not: callbacks (`map`, `filter`), spread, `Set` and `Map`, regular expressions, dates, `async`, recursion, changing an object
 or list, packages, `process`. The reason names the first place, for example
 `src/rewards.ts:87 uses .filter(...); move the decision into a function without callbacks`: pull the decision out into a

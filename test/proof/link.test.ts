@@ -29,6 +29,7 @@ describe('linkProblems', () => {
     ['a result kept in a let', link("let r; try { r = refund(input.paid, input.asked); } catch (e) { if (e instanceof NegativeAmount) return { outcome: 'reject:negative' }; throw e; } return { outcome: 'value', value: r };")],
     ['code and message', caught("if (e instanceof AppError && e.code === 'NEG') return { outcome: 'reject:negative' }; if (e instanceof NegativeAmount || e instanceof RangeError) return { outcome: 'reject:negative' }; throw e;")],
     ['Error with its message', caught("if (e instanceof Error && e.message === 'neg') { return { outcome: 'reject:negative' }; } else { throw e; }")],
+    ['Error with a message kept in a constant', caught("if (e instanceof Error && e.message === NEG) return { outcome: 'reject:negative' }; throw e;").replace('\n\n', "\nconst NEG = 'neg';\n")],
     ['a cap', `export const maxItems = 3;\n${LINK}`],
   ])('accepts %s', (_name, source) => {
     expect(problems(source)).toBe('');
@@ -123,6 +124,13 @@ describe('loadLink', () => {
     }
     const r = await loadLink(dir, 'R-x-001', 'locked', config, { types: false });
     expect(r && 'problems' in r ? r.link.join() : '').toMatch(/not code that ships/);
+  });
+
+  it('takes product code from a folder called fixtures', async () => {
+    const { dir, config } = await setup("import { next } from '../../src/fixtures/next.js';\nexport function link(input: any): any { return { outcome: 'value', value: next(input.n) }; }\n");
+    mkdirSync(path.join(dir, 'src/fixtures'), { recursive: true });
+    writeFileSync(path.join(dir, 'src/fixtures/next.ts'), 'export const next = (n: number): number => n + 1;');
+    expect(await loadLink(dir, 'R-x-001', 'locked', config, { types: false })).toHaveProperty('code');
   });
 
   it('leaves the type check out when told to', async () => {

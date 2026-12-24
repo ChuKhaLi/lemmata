@@ -168,8 +168,9 @@ export function linkProblems(code: Code): Problem[] {
     const plainError = (n: CodeExpr): boolean => n.k === 'instanceof' && isError(n.a) && n.cls === 'Error';
     const pinned = (n: CodeExpr): boolean => {
       if (n.k !== 'compare' || n.op !== '===') return false;
-      const [a, b] = n.a.k === 'lit' ? [n.b, n.a] : [n.a, n.b];
-      return b.k === 'lit' && b.value !== undefined && b.value !== null && a.k === 'get' && isError(a.of) && a.name !== 'name';
+      const [a, b] = n.a.k === 'get' ? [n.a, n.b] : [n.b, n.a];
+      const fixed = b.k === 'top' ? code.constants.get(b.id) : b;
+      return fixed?.k === 'lit' && fixed.value !== undefined && fixed.value !== null && a.k === 'get' && isError(a.of) && a.name !== 'name';
     };
     const answers = (list: CodeStmt[], at: At): void => {
       for (const x of list) {
