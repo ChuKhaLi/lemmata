@@ -80,7 +80,7 @@ function index(rel: string, sf: ts.SourceFile): File {
           const from = (e.propertyName ?? e.name).text;
           f.exports.set(e.name.text, spec === null ? { local: from } : { spec, name: from });
         }
-      }
+      } else if (spec !== null) f.exports.set(s.exportClause.name.text, { spec, name: '*' });
     } else if (ts.isExportAssignment(s) && ts.isIdentifier(s.expression)) f.exports.set('default', { local: s.expression.text });
     else if (ts.isModuleDeclaration(s) && ts.isIdentifier(s.name)) put(s.name.text, { k: 'other', what: 'a namespace' }, s);
     else if (ts.isImportEqualsDeclaration(s)) put(s.name.text, { k: 'other', what: 'an `import =`' }, s);
@@ -110,7 +110,8 @@ export class Modules {
   file(rel: string): File {
     let f = this.files.get(rel);
     if (!f) {
-      const text = this.given.get(rel) ?? readFileSync(path.join(this.root, rel), 'utf8');
+      const whole = this.given.get(rel) ?? readFileSync(path.join(this.root, rel), 'utf8');
+      const text = COMPONENT.test(rel) ? scriptsOf(whole) : whole;
       const kind = /\.[cm]?js$/.test(rel) ? ts.ScriptKind.JS : rel.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
       f = index(rel, ts.createSourceFile(rel, text.replace(/^\uFEFF/, ''), ts.ScriptTarget.ES2022, true, kind));
       this.files.set(rel, f);
@@ -162,6 +163,7 @@ export class Modules {
       if (!('why' in found)) this.read.add(file);
       return found;
     };
+    if (e?.name === '*') return { why: `imports ${name} from ${file}, which stands for a whole module; import what it needs by name` };
     if (e) return next(e.spec, e.name);
     if (name === 'default') return none;
     for (const s of f.stars) {
@@ -171,9 +173,44 @@ export class Modules {
     return none;
   }
 
-  /** The first place that changes the constant through its name, or null. */
+  /** The first place that changes the constant or class through its name, or null. */
   changed(file: string, name: string): Problem | null {
     return this.unseen(() => this.search(file, name));
+  }
+
+  /** Where its own file gives a function another value; no other file can, and fields set on it do not matter. */
+  reassigned(file: string, name: string): Problem | null {
+    const { sf } = this.file(file);
+    const hit = firstChange(sf, (n) => ts.isIdentifier(n) && n.text === name && !hidden(n), true);
+    return hit && this.change(file, sf, hit, file, name);
+  }
+
+  private change(rel: string, sf: ts.SourceFile, at: ts.Node, file: string, name: string): Problem {
+    return { file: rel, line: sf.getLineAndCharacterOfPosition(at.getStart(sf)).line + 1, why: `changes ${name} of ${file}, so its value is not fixed` };
+  }
+
+  /** The module a local name stands for as a whole (`import * as x`, or an `export * as x` taken from a barrel). */
+  private space(file: string, name: string, seen = new Set<string>()): string | null {
+    const top = this.file(file).names.get(name);
+    if (top?.k !== 'import') return null;
+    const to = this.resolve(file, top.spec);
+    if ('why' in to) return null;
+    return top.name === '*' ? to.file : this.spaceIn(to.file, top.name, seen);
+  }
+
+  private spaceIn(file: string, name: string, seen = new Set<string>()): string | null {
+    if (seen.has(`${file}#${name}`)) return null;
+    seen.add(`${file}#${name}`);
+    const f = this.file(file);
+    const e = f.exports.get(name);
+    if (e && 'local' in e) return this.space(file, e.local, seen);
+    for (const { spec, as } of e ? [{ spec: e.spec, as: e.name }] : f.stars.map((s) => ({ spec: s, as: name }))) {
+      const to = this.resolve(file, spec);
+      if ('why' in to) continue;
+      const found = as === '*' ? to.file : this.spaceIn(to.file, as, seen);
+      if (found !== null) return found;
+    }
+    return null;
   }
 
   private search(file: string, name: string): Problem | null {
@@ -201,22 +238,36 @@ export class Modules {
       const locals = new Set<string>();
       const spaces = new Map<string, string>();
       for (const [local, top] of f.names) {
-        if (top.k === 'import' && top.name === '*') {
-          const to = this.resolve(rel, top.spec);
-          if ('file' in to) spaces.set(local, to.file);
-        } else if ((rel === file && local === name) || (top.k === 'import' && this.means(this.quiet(rel, local), id))) locals.add(local);
+        const whole = this.space(rel, local);
+        if (whole !== null) spaces.set(local, whole);
+        else if ((rel === file && local === name) || (top.k === 'import' && this.means(this.quiet(rel, local), id))) locals.add(local);
       }
+      const late = loadedLate(f.sf).find(({ spec }) => {
+        const to = this.resolve(rel, spec);
+        return 'file' in to && [...this.file(to.file).exports.keys(), ...spellings].some((k) => this.means(this.exported(to.file, k, new Set()), id));
+      });
+      if (late) return { ...this.change(rel, f.sf, late.at, file, name), why: `changes ${name} of ${file} for all that can be told: it loads that file at run time` };
       if (locals.size === 0 && spaces.size === 0) continue;
+      /** The module an expression stands for: `x`, or `x.y` where that is a whole module again. */
+      const spaceOf = (n: ts.Expression): string | null => {
+        while (typeOnly(n)) n = n.expression;
+        if (ts.isIdentifier(n)) return hidden(n) ? null : (spaces.get(n.text) ?? null);
+        const part = access(n);
+        const from = part && part.name !== null ? spaceOf(part.on) : null;
+        return from === null ? null : this.spaceIn(from, part!.name!);
+      };
       const hit = firstChange(f.sf, (n) => {
         if (ts.isIdentifier(n)) return locals.has(n.text) && !hidden(n);
         const part = ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? access(n) : null;
-        if (!part || !ts.isIdentifier(part.on) || !spaces.has(part.on.text) || hidden(part.on)) return false;
-        const from = spaces.get(part.on.text)!;
+        const from = part && spaceOf(part.on);
+        if (!part || from === null) return false;
         // A key picked at run time may be this constant's, if the module has it.
         const keys = part.name === null ? [...this.file(from).exports.keys(), ...spellings] : [part.name];
         return keys.some((k) => this.means(this.exported(from, k, new Set()), id));
       });
-      if (hit) return { file: rel, line: f.sf.getLineAndCharacterOfPosition(hit.getStart(f.sf)).line + 1, why: `changes ${name} of ${file}, so its value is not fixed` };
+      if (hit) return this.change(rel, f.sf, hit, file, name);
+      const line = COMPONENT.test(rel) ? changedInMarkup(text, [...locals, ...spaces.keys()]) : null;
+      if (line !== null) return { ...this.change(rel, f.sf, f.sf, file, name), line };
     }
     return null;
   }
@@ -242,7 +293,7 @@ export class Modules {
   private cached: { rel: string; text: string }[] | null = null;
   /** Every source file but tests, which change constants only while they run, and every file the proof itself read. */
   private sources(): { rel: string; text: string }[] {
-    const shipped = (this.cached ??= globSync(['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'], { cwd: this.root, ignore: ['**/node_modules/**', '**/*.d.ts', '**/.*/**'], onlyFiles: true })
+    const shipped = (this.cached ??= globSync(['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue,svelte,astro}'], { cwd: this.root, ignore: ['**/node_modules/**', '**/*.d.ts', '**/.*/**'], onlyFiles: true })
       .map(posix)
       .filter((f) => !TEST_FILE.test(f))
       .sort()
@@ -250,6 +301,42 @@ export class Modules {
     const listed = new Set(shipped.map((f) => f.rel));
     return [...shipped, ...[...this.read].filter((f) => !listed.has(f)).map((rel) => ({ rel, text: this.file(rel).sf.text }))];
   }
+}
+
+/** Files whose code stands in script blocks; the rest of them is markup, which can hold short statements too. */
+const COMPONENT = /\.(vue|svelte|astro)$/;
+const SCRIPTS = /(<script\b[^>]*>)([^]*?)<\/script>|^\uFEFF?(---\r?\n)([^]*?)\r?\n---/g;
+const blank = (s: string): string => s.replace(/[^\r\n]/g, ' ');
+/** The script blocks alone, every line where it was. */
+function scriptsOf(text: string): string {
+  let out = '';
+  let from = 0;
+  for (const m of text.matchAll(SCRIPTS)) {
+    const code = m[2] ?? m[4] ?? '';
+    const at = m.index + (m[1] ?? m[3] ?? '').length + (text.startsWith('\uFEFF') && m[3] !== undefined ? 1 : 0);
+    out += blank(text.slice(from, at)) + code;
+    from = at + code.length;
+    // Two blocks are two programs; a semicolon would need room, a line break is there anyway.
+  }
+  return out + blank(text.slice(from));
+}
+/** The line where markup writes to one of the names: `@click="LIMITS[0] = 9"`, `LIMITS.push(1)`. */
+function changedInMarkup(text: string, names: string[]): number | null {
+  const markup = text.replace(SCRIPTS, blank);
+  const list = names.map((n) => n.replace(/\$/g, '\\$&')).join('|');
+  const hit = new RegExp(`(?<![\\w$.])(${list})(?:[\\w$.\\[\\]!?]|\\([^()]*\\))*\\s*(?:=(?![=>"'])|\\+\\+|--|[-+*/%]=)|(?<![\\w$.])(${list})[\\w$.\\[\\]!?]*\\.(${[...CHANGERS].join('|')})\\(`).exec(markup);
+  return hit ? markup.slice(0, hit.index).split('\n').length : null;
+}
+
+/** `import('./x')` and `require('./x')`: what is done with the module cannot be followed. */
+function loadedLate(sf: ts.SourceFile): { spec: string; at: ts.Node }[] {
+  const out: { spec: string; at: ts.Node }[] = [];
+  const walk = (n: ts.Node): void => {
+    if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require')) && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0])) out.push({ spec: n.arguments[0].text, at: n });
+    ts.forEachChild(n, walk);
+  };
+  if (/\b(import|require)\s*\(/.test(sf.text)) walk(sf);
+  return out;
 }
 
 const CHANGERS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'set', 'add', 'delete', 'clear']);
@@ -266,41 +353,61 @@ function access(n: ts.Expression): { on: ts.Expression; name: string | null } | 
   return null;
 }
 
-/** The value a chain of field accesses starts from: `A` in `A[0].b!.c`. */
-function startOf(n: ts.Expression, is: (n: ts.Node) => boolean): boolean {
-  for (;;) {
-    if (is(n)) return true;
-    if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || typeOnly(n)) n = n.expression;
-    else return false;
+/** Methods that give a new list, which is free to change; its items are still the old ones. */
+const COPIES = new Set(['map', 'filter', 'slice', 'concat', 'flat', 'flatMap', 'toSorted', 'toReversed', 'toSpliced', 'with', 'split']);
+
+/**
+ * Whether the value of an expression is the wanted one or a part of it: `A[0].b!.c`, `A.find(...)`, `(x ? A : B)`. itself:
+ * the value is what gets changed, so a copy of the list does not count, while an item of the copy does.
+ */
+function holds(n: ts.Expression, is: (n: ts.Node) => boolean, itself = true): boolean {
+  if (is(n)) return true;
+  if (typeOnly(n)) return holds(n.expression, is, itself);
+  if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) return holds(n.expression, is, false);
+  if (ts.isCallExpression(n)) {
+    const callee = access(n.expression);
+    return callee !== null && !(itself && COPIES.has(callee.name ?? '')) && holds(callee.on, is, false);
   }
+  if (ts.isConditionalExpression(n)) return holds(n.whenTrue, is, itself) || holds(n.whenFalse, is, itself);
+  if (ts.isAwaitExpression(n)) return holds(n.expression, is, itself);
+  if (!ts.isBinaryExpression(n)) return false;
+  const op = n.operatorToken.kind;
+  const either = op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken;
+  return (either && holds(n.left, is, itself)) || ((either || op === ts.SyntaxKind.CommaToken || op === ts.SyntaxKind.EqualsToken) && holds(n.right, is, itself));
 }
 
-function firstChange(sf: ts.SourceFile, is: (n: ts.Node) => boolean): ts.Node | null {
+/** The first place that writes to the wanted value or a part of it. only: just giving its name a new value counts. */
+function firstChange(sf: ts.SourceFile, is: (n: ts.Node) => boolean, only = false): ts.Node | null {
   const K = ts.SyntaxKind;
+  /** Whether writing to `n` changes it: the name itself, or a field of what `on` holds. */
+  const written = (n: ts.Expression): boolean => {
+    while (typeOnly(n)) n = n.expression;
+    if (is(n)) return true;
+    const part = access(n);
+    if (part) return !only && holds(part.on, is);
+    if (ts.isArrayLiteralExpression(n)) return n.elements.some((e) => written(ts.isSpreadElement(e) ? e.expression : e));
+    if (ts.isObjectLiteralExpression(n)) return n.properties.some((p) => (ts.isPropertyAssignment(p) ? written(p.initializer) : ts.isShorthandPropertyAssignment(p) ? is(p.name) : ts.isSpreadAssignment(p) && written(p.expression)));
+    // A default inside a pattern: `[A[0] = 3] = ...`.
+    return ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken && written(n.left);
+  };
   const changes = (n: ts.Node): boolean => {
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstAssignment && n.operatorToken.kind <= K.LastAssignment) return targets(n.left);
-    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === K.PlusPlusToken || n.operator === K.MinusMinusToken)) return startOf(n.operand as ts.Expression, is);
-    if (ts.isDeleteExpression(n)) return startOf(n.expression, is);
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstAssignment && n.operatorToken.kind <= K.LastAssignment) return written(n.left);
+    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === K.PlusPlusToken || n.operator === K.MinusMinusToken)) return written(n.operand);
+    if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) return written(n.initializer);
+    if (only) return false;
+    if (ts.isDeleteExpression(n)) return written(n.expression);
     if (!ts.isCallExpression(n)) return false;
     const callee = access(n.expression);
     if (!callee) return false;
-    const first = n.arguments[0] !== undefined && startOf(n.arguments[0], is);
+    const first = n.arguments[0] !== undefined && holds(n.arguments[0], is);
     if (ts.isIdentifier(callee.on) && (callee.on.text === 'Object' || callee.on.text === 'Reflect')) {
       // Object.assign reads everything but its first argument.
       if (callee.name === 'assign') return first;
-      return !OBJECT_READERS.has(callee.name ?? '') && n.arguments.some((a) => startOf(ts.isSpreadElement(a) ? a.expression : a, is));
+      return !OBJECT_READERS.has(callee.name ?? '') && n.arguments.some((a) => holds(ts.isSpreadElement(a) ? a.expression : a, is));
     }
     // `LIMITS[k](4)`: which method runs is not known.
-    if (callee.name === null || CHANGERS.has(callee.name)) return startOf(callee.on, is);
-    if (callee.name === 'call' || callee.name === 'apply') return first && CHANGERS.has(access(callee.on)?.name ?? '');
-    return false;
-  };
-  /** `[A[0], x] = ...` and `({ a: A.b } = ...)` write as well. */
-  const targets = (n: ts.Expression): boolean => {
-    if (startOf(n, is)) return true;
-    if (ts.isArrayLiteralExpression(n)) return n.elements.some((e) => targets(ts.isSpreadElement(e) ? e.expression : e));
-    if (ts.isObjectLiteralExpression(n)) return n.properties.some((p) => (ts.isPropertyAssignment(p) ? targets(p.initializer) : ts.isSpreadAssignment(p) && targets(p.expression)));
-    return false;
+    if (callee.name === null || CHANGERS.has(callee.name)) return holds(callee.on, is);
+    return (callee.name === 'call' || callee.name === 'apply') && first && CHANGERS.has(access(callee.on)?.name ?? '');
   };
   const walk = (n: ts.Node): ts.Node | null => (changes(n) ? n : (ts.forEachChild(n, (c) => walk(c) ?? undefined) ?? null));
   return walk(sf);

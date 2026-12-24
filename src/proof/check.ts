@@ -10,7 +10,7 @@ import type { Code } from './tree.js';
 
 /** failedCases: locked examples and probes the real code answers wrongly, whatever the proof says. */
 export type Checked = ProofResult & { failedCases: { id: string; input: unknown; got: End; expect: Expected }[] };
-export type CheckItem = { ruleId: string; /** null when lemmata cannot read it: its cases still count. */ code: Code | null; cases: CaseFile; proof: ProofResult };
+export type CheckItem = { ruleId: string; /** null when lemmata cannot read it: its cases still count. */ code: Code | null; reference: Code; cases: CaseFile; proof: ProofResult };
 
 /** Inputs drawn from the range besides, always the same ones: a path's one sample can hide a misreading by chance. */
 const DRAWN = 200;
@@ -22,8 +22,9 @@ function drawn(c: CaseFile): unknown[] {
 
 /**
  * Runs every link for real, on the locked cases, on inputs drawn from the range, on one input for each path the proof
- * followed and on the difference it found. Where lemmata expected another answer than JavaScript gives, or read another file than the runner loads, the
- * proof counts for nothing.
+ * followed and on the difference it found. The real answers are compared with the reference's, which tests the claim
+ * itself, and with what lemmata expected. Where it expected something else, or read another file than the runner loads,
+ * the proof counts for nothing.
  */
 export async function checkProofs(root: string, config: Config, adapter: LanguageAdapter, items: CheckItem[], deps: { execute?: typeof execute } = {}): Promise<Map<string, Checked>> {
   const out = new Map<string, Checked>();
@@ -49,10 +50,35 @@ export async function checkProofs(root: string, config: Config, adapter: Languag
       continue;
     }
     const failedCases = locked(item.cases).flatMap((c, j) => (satisfies(got.ends[j]!, c.expect) ? [] : [{ ...c, got: got.ends[j]! }]));
+    const real = await realDifference(item, inputs[k]!, got.ends, locked(item.cases).length);
+    if (real !== null) {
+      out.set(item.ruleId, { ...real, failedCases });
+      continue;
+    }
     const why = item.proof.result === 'unproved' || item.code === null ? null : (otherFile(item.code, run.imports) ?? (await disagreement(item.code, inputs[k]!, got.ends, deps.execute ?? execute)));
     out.set(item.ruleId, { ...(why === null ? item.proof : { result: 'unproved' as const, why }), failedCases });
   }
   return out;
+}
+
+/**
+ * An input of the range on which the code, run for real, answers otherwise than the reference: wrong, whatever a proof
+ * says or whether there is one. from: where the inputs of the range start, after the locked cases.
+ */
+async function realDifference(item: CheckItem, inputs: unknown[], ends: End[], from: number): Promise<Extract<ProofResult, { result: 'wrong' }> | null> {
+  // The solver's own difference is the last input; it is the one to show when it holds.
+  const order = inputs.map((_, i) => i).slice(from);
+  if (item.proof.result === 'wrong') order.unshift(order.pop()!);
+  for (const i of order) {
+    try {
+      const reference = await execute(item.reference, inputs[i], 'reference', null);
+      if (!sameEnd(ends[i]!, reference)) return { result: 'wrong', input: inputs[i], code: ends[i]!, reference };
+    } catch (e) {
+      // The reference has no answer here; that is no fault of the code.
+      if (!(e instanceof Stopped)) throw e;
+    }
+  }
+  return null;
 }
 
 /** An import the runner resolves to another file than lemmata read. */

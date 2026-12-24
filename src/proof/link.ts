@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import ts from 'typescript';
 import type { Config } from '../config.js';
-import { loadOptions } from '../evidence/imports.js';
+import { isTestCode, loadOptions } from '../evidence/imports.js';
 import { linkProblems } from './linkRules.js';
 import { problemText, readLink } from './read.js';
 import type { Code } from './tree.js';
@@ -54,9 +54,17 @@ export function checkLink(root: string, ruleId: string, source: string, config: 
   const inLink = 'problems' in read ? read.problems.filter((p) => p.file === rel).map(problemText) : [];
   const code = 'code' in read ? read.code : read.link;
   // Half a link cannot be judged by its rules; what kept it from being read comes first.
-  const link = [...inLink, ...(code && inLink.length === 0 ? linkProblems(code).map(problemText) : []), ...(opts.types === false ? [] : typeProblems(root, rel, source, config.verify.tsconfig))];
+  const link = [...inLink, ...(code ? notShipped(code, rel, config) : []), ...(code && inLink.length === 0 ? linkProblems(code).map(problemText) : []), ...(opts.types === false ? [] : typeProblems(root, rel, source, config.verify.tsconfig))];
   if ('code' in read) return link.length > 0 ? own(link) : read;
   return { problems: [...link, ...read.problems.filter((p) => p.file !== rel).map(problemText)], link };
+}
+
+/** Files the code comes from that no user ever runs: the reference would agree with itself, and tests prove nothing. */
+function notShipped(code: Code, rel: string, config: Config): string[] {
+  const evidence = [config.evidenceDir, ...Object.values(config.suites).map((s) => s.evidenceDir)].map((d) => `${d.replace(/\/+$/, '')}/`);
+  return code.files
+    .filter((f) => f !== rel && (f.startsWith('.lemmata/') || isTestCode(f) || evidence.some((d) => f.startsWith(d))))
+    .map((f) => `${rel}:1 leads to ${f}, which is not code that ships; link the function the product runs`);
 }
 
 /** TypeScript's strict check of the link alone; errors elsewhere in the repo are not the link's. */

@@ -112,6 +112,12 @@ export function linkProblems(code: Code): Problem[] {
     if (n === call) return true;
     if (n.k === 'choose') return always(n.test);
     if (n.k === 'logic') return always(n.a);
+    if (n.k === 'chain') {
+      // `?.` can cut the rest of the chain short; only what it starts from always runs.
+      let start = n.body;
+      while (start.k === 'get' || start.k === 'index') start = start.of;
+      return always(start);
+    }
     return parts(n).some(always);
   };
   const callIn = (n: CodeExpr): boolean => callsIn(n).length > 0;
@@ -151,14 +157,28 @@ export function linkProblems(code: Code): Problem[] {
     const isError = (n: CodeExpr): boolean => n.k === 'var' && n.name === s.name;
     /** Whether the test holds only for an error that some instanceof names. */
     const named = (n: CodeExpr): boolean => {
-      if (n.k === 'instanceof') return isError(n.a);
-      return n.k === 'logic' && (n.op === '&&' ? named(n.a) || named(n.b) : n.op === '||' && named(n.a) && named(n.b));
+      if (n.k === 'instanceof') return isError(n.a) && n.cls !== 'Error';
+      if (n.k !== 'logic') return false;
+      if (n.op === '||') return named(n.a) && named(n.b);
+      const all = every(n);
+      return all.some(named) || (all.some(plainError) && all.some(pinned));
+    };
+    const every = (n: CodeExpr): CodeExpr[] => (n.k === 'logic' && n.op === '&&' ? [...every(n.a), ...every(n.b)] : [n]);
+    /** `instanceof Error` also takes what JavaScript raises when code crashes; a fixed message or code tells them apart. */
+    const plainError = (n: CodeExpr): boolean => n.k === 'instanceof' && isError(n.a) && n.cls === 'Error';
+    const pinned = (n: CodeExpr): boolean => {
+      if (n.k !== 'compare' || n.op !== '===') return false;
+      const [a, b] = n.a.k === 'lit' ? [n.b, n.a] : [n.a, n.b];
+      return b.k === 'lit' && b.value !== undefined && b.value !== null && a.k === 'get' && isError(a.of) && a.name !== 'name';
     };
     const answers = (list: CodeStmt[], at: At): void => {
       for (const x of list) {
         if (x.k === 'throw' && isError(x.value)) return;
         if (x.k === 'block') return answers(x.body, x);
-        if (x.k !== 'if' || !named(x.test)) return add(x, 'answers for an error it has not named with instanceof');
+        if (x.k !== 'if' || !named(x.test)) {
+          const bare = x.k === 'if' && every(x.test).some(plainError);
+          return add(x, bare ? "takes every error with instanceof Error, a crash of the code too; name the error class, or add e.message === '...'" : 'answers for an error it has not named with instanceof');
+        }
         if (x.else.length > 0) return answers(x.else, x);
       }
       add(at, 'must end its catch with `throw e`, for the errors it does not name');

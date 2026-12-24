@@ -11,6 +11,7 @@ import { linkedRules, loadLink, readLinkText } from './link.js';
 import { callOf } from './linkRules.js';
 import type { ProofResult } from './prove.js';
 import { rangeLines } from './range.js';
+import { referenceCode } from './read.js';
 import { runProofs, type ProofJob, type RunDeps } from './run.js';
 import type { Code } from './tree.js';
 
@@ -65,7 +66,7 @@ export async function proveRules(
     }
     const code = 'code' in link ? link.code : null;
     const first: ProofResult = { result: 'unproved', why: 'problems' in link ? link.problems.join('; ') : 'the proof did not run' };
-    items.push({ ruleId: id, code, cases, proof: first });
+    items.push({ ruleId: id, code, reference: referenceCode(reference), cases, proof: first });
     if (code) jobs.push({ ruleId: id, dir: root, link: (await readLinkText(root, id, 'locked'))!, reference: (await readReference(root, id, 'locked'))!, cases, tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs });
   }
   const proofs = await runProofs(root, jobs, config.proof.effort, (id, r, ms) => opts.onProgress?.(`proof ${id}: ${r.result === 'unproved' ? 'not proved' : r.result} in ${Math.round(ms / 1000)}s`), opts.deps);

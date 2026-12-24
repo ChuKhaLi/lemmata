@@ -11,7 +11,7 @@ The link must not decide anything itself; lemmata refuses a file that breaks one
 - exactly one call, in one place, to a function imported from the repo's own source, never under a condition or in a loop;
 - before the call, only fields of the input, constants, and objects or lists of these; the only condition is a check for null or undefined, e.g. input.note === null ? undefined : input.note. No arithmetic, no comparison, no cleaning up;
 - after the call, only the result, the caught error and constants; never the input again;
-- a catch names each error it reads with "e instanceof <error class>", may also compare e.message or a field such as e.code with a text, and ends with "throw e;". Never catch TypeError.
+- a catch names each error it reads with "e instanceof <error class>", may also compare e.message or a field such as e.code with a text, and ends with "throw e;". Never catch TypeError; "e instanceof Error" alone is refused too, since it also takes crashes: for a plain Error add e.message === '<its text>'.
 
 Outcomes are { outcome: 'accept' }, { outcome: 'reject:<code>' } or { outcome: 'value', value: ... }. Use only the outcome names given to you. A function that returns nothing and throws when it refuses gives 'accept' after the call. The file must pass TypeScript's strict check.
 

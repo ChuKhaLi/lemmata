@@ -45,6 +45,7 @@ describe('linkProblems', () => {
     ['arithmetic in an argument', link("return { outcome: 'value', value: refund(input.paid - 1, input.asked) };"), /before the call/],
     ['a branch around the call', link("if (input.asked < 0) return { outcome: 'reject:negative' }; return { outcome: 'value', value: refund(input.paid, input.asked) };"), /before the call/],
     ['a call on one side only', link("return input.paid === null ? { outcome: 'accept' } : { outcome: 'value', value: refund(input.paid, 1) };"), /condition/],
+    ['a call that ?. can skip', link('const r = NONE?.[refund(input.paid, 1)]; return { outcome: r === undefined ? "accept" : "reject:x" };', 'const NONE = null as number[] | null;'), /condition/],
     ['a call after &&', link("return { outcome: 'value', value: input.p && refund(input.paid, 1) };"), /condition/],
     ['a call in a loop', link('for (const x of input.xs) check(x); return { outcome: "accept" };'), /condition|loop/],
     ['two calls', link("return { outcome: 'value', value: refund(refund(1, 2), input.asked) };"), /one call/],
@@ -56,6 +57,8 @@ describe('linkProblems', () => {
     ['a negated instanceof', caught("if (!(e instanceof NegativeAmount)) return { outcome: 'accept' }; throw e;"), /instanceof/],
     ['instanceof or anything', caught("if (e instanceof NegativeAmount || e.message === 'x') return { outcome: 'accept' }; throw e;"), /instanceof/],
     ['a crash read as an answer', caught("if (e instanceof TypeError) return { outcome: 'reject:negative' }; throw e;"), /TypeError/],
+    ['Error alone, which takes crashes too', caught("if (e instanceof Error) return { outcome: 'reject:negative' }; throw e;"), /instanceof Error.*crash.*message/],
+    ['Error with a message it must not have', caught("if (e instanceof Error && e.message !== 'x') return { outcome: 'reject:negative' }; throw e;"), /instanceof Error/],
     ['a catch without a name', link("try { refund(input.paid, 1); } catch { throw new Error('x'); } return { outcome: 'accept' };"), /instanceof|throw e/],
   ])('refuses %s', (_name, source, why) => {
     expect(problems(source)).toMatch(why);
@@ -104,6 +107,22 @@ describe('loadLink', () => {
     expect(await at(LINK.replace('input.paid,', 'input.paid + 1,'))).toMatch(/R-x-001\.link\.ts:8 .*before the call/);
     expect(await at(LINK.replace('input.paid,', "'1',"))).toMatch(/R-x-001\.link\.ts:8 .*not assignable/);
     expect(await at(`// @ts-nocheck\n${LINK}`)).toMatch(/@ts-nocheck/);
+  });
+
+  it.each([
+    ['the reference', "import { reference } from './R-x-001.reference.js';", 'reference', { '.lemmata/conformance/R-x-001.reference.ts': 'export function reference(input: any): any { return input; }' }],
+    ['a helper beside the link', "import { h } from './h.js';", 'h', { '.lemmata/conformance/h.ts': 'export const h = (x: any): any => x;' }],
+    ['evidence', "import { h } from '../../tests/lemmata/a.js';", 'h', { 'tests/lemmata/a.ts': 'export const h = (x: any): any => x;' }],
+    ['test code', "import { h } from '../../src/a.test.js';", 'h', { 'src/a.test.ts': 'export const h = (x: any): any => x;' }],
+    ['shipped code that asks the reference', "import { h } from '../../src/h.js';", 'h', { 'src/h.ts': "import { reference } from '../.lemmata/conformance/R-x-001.reference.js';\nexport const h = (x: any): any => reference(x);", '.lemmata/conformance/R-x-001.reference.ts': 'export function reference(input: any): any { return input; }' }],
+  ])('refuses a link to %s', async (_name, top, name, files) => {
+    const { dir, config } = await setup(`${top}\nexport function link(input: any): any { return ${name}(input); }\n`);
+    for (const [f, text] of Object.entries(files as Record<string, string>)) {
+      mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      writeFileSync(path.join(dir, f), text);
+    }
+    const r = await loadLink(dir, 'R-x-001', 'locked', config, { types: false });
+    expect(r && 'problems' in r ? r.link.join() : '').toMatch(/not code that ships/);
   });
 
   it('leaves the type check out when told to', async () => {

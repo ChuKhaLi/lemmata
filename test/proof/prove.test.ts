@@ -47,6 +47,8 @@ const TRIES: Record<string, Try> = {
   opaque: same('return `${input.a}`;', { a: int(0, 9) }, "return 'x';"),
   hard: same('return input.x * input.x * input.x + input.y * input.y * input.y === input.z * input.z * input.z ? 1 : 0;', { x: int(1, 100_000), y: int(1, 100_000), z: int(1, 100_000) }, 'return 0;'),
   capped: CART('export const maxItems = 3;'),
+  sameNames: same("return input['a.b'] === input.a.b;", { 'a.b': int(0, 9), a: { type: 'object', fields: { b: int(0, 9) } } }, 'return true;'),
+  sameItem: same("return input['xs[0]'] === input.xs[0];", { 'xs[0]': int(0, 9), xs: { type: 'array', items: int(0, 9), minItems: 1, maxItems: 1 } }, 'return true;'),
   gate: same("return input.status === 'live' || (input.status === 'new' && input.admin);", { status: { type: 'enum', values: ['live', 'new', 'off'] }, admin: { type: 'boolean' } },
     "if (input.status === 'new') { return input.admin; } return input.status === 'live';"),
 };
@@ -78,6 +80,8 @@ describe('proofs', () => {
     ['backslash', (x) => x.s === 'A' || x.s === '\\u{41}'],
     ['joined', (x) => x.s !== x.t],
     ['nullOrMissing', () => true],
+    ['sameNames', (x) => x['a.b'] !== x.a.b],
+    ['sameItem', (x) => x['xs[0]'] !== x.xs[0]],
   ])('%s: a difference, with the input that shows it', (id, shows) => {
     const r = got.get(id)!;
     if (r.result !== 'wrong') throw new Error(JSON.stringify(r));

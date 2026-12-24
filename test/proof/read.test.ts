@@ -135,10 +135,45 @@ describe('readLink: constants another place changes', () => {
     ['Reflect.deleteProperty', "import { LIMITS } from './limits';\nReflect.deleteProperty(LIMITS, 0);", 2],
     ['Reflect.apply', "import { LIMITS } from './limits';\nReflect.apply(Array.prototype.push, LIMITS, [4]);", 2],
     ['Object.defineProperty', "import { LIMITS } from './limits';\nObject.defineProperty(LIMITS, 0, { value: 9 });", 2],
+    ['an item found in it', "import { LIMITS } from './limits';\n(LIMITS as any).find((t: any) => t.id === 1)!.max = 9;", 2],
+    ['an item of a copy', "import { LIMITS } from './limits';\n(LIMITS as any).filter((t: any) => t.id)[0].max = 9;", 2],
+    ['the head of a loop', "import { LIMITS } from './limits';\nfor (LIMITS[0] of [7, 9]) {}", 2],
+    ['one side of a condition', "import { LIMITS } from './limits';\nexport const g = (c: boolean) => { (c ? LIMITS : [1])[0] = 9; };", 2],
+    ['a default in a pattern', "import { LIMITS } from './limits';\n[LIMITS[0] = 3] = [9];", 2],
+    ['through export * as', "import { limits } from './space';\nlimits.LIMITS[0] = 9;", 2],
+    ['through import * exported again', "import { again } from './space';\nagain.LIMITS.push(9);", 2],
+    ['a module loaded at run time', "export const g = async () => {\n  const { LIMITS } = await import('./limits'); LIMITS.push(9); };", 2],
+    ['require', "declare const require: any;\nconst { LIMITS } = require('./limits');", 2],
     ['through a renamed re-export', "import { Q } from './again';\nQ.push(4);", 2],
   ])('%s', (_name, text, line) => {
-    const problems = problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/again.ts': "export { LIMITS as Q } from './limits';", 'src/other.ts': text }));
+    const problems = problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/again.ts': "export { LIMITS as Q } from './limits';", 'src/space.ts': "export * as limits from './limits';\nimport * as again from './limits';\nexport { again };", 'src/other.ts': text }));
     expect(problems).toEqual([expect.stringMatching(new RegExp(`^src/other\\.ts:${line} changes .*LIMITS`))]);
+  });
+
+  it.each([
+    ['a script', '<template><p /></template>\n<script setup lang="ts">\nimport { LIMITS } from "./limits";\nLIMITS.push(9);\n</script>\n', 4],
+    ['the template', '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b @click="LIMITS[0] = 9" /></template>\n', 4],
+  ])('changed in a component file: %s', (_name, text, line) => {
+    expect(problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/App.vue': text }))).toEqual([expect.stringMatching(new RegExp(`^src/App\\.vue:${line} changes .*LIMITS`))]);
+  });
+  it('a component that only shows it is fine, and so is sorting a copy', () => {
+    expect(problemsOf(f(SOURCE, {
+      'src/limits.ts': LIMITS,
+      'src/App.vue': '<script setup lang="ts">\nimport { LIMITS } from "./limits";\n</script>\n<template><b v-for="l in LIMITS" :max="LIMITS[0]" :key="l" @click="x = LIMITS[1]" /></template>\n',
+      'src/copy.ts': "import { LIMITS } from './limits';\nexport const a = LIMITS.slice().sort();\nexport const b = LIMITS.map((x) => x + 1);\nb.push(1);\nexport const n = LIMITS.filter((x) => x > 1).reverse();",
+      'src/lazy.ts': "export const g = () => import('./copy');",
+    }))).toEqual([]);
+  });
+  it.each([
+    ['a function', 'function g(n: number) { return n; }\ng = (n) => (n === 5 ? 0 : n);', 'return g(input.a);'],
+    ['a function in a loop head', 'function g(n: number) { return n; }\nfor (g of [(n: number) => 0]) {}', 'return g(input.a);'],
+    ['an error class', "class E extends Error {}\nE = class extends Error {};", 'throw new E();'],
+    ['what an error class passes on', "class E extends Error {}\n(E.prototype as any).code = 7;", 'throw new E();'],
+  ])('%s given a new value', (_name, top, body) => {
+    expect(problemsOf(f(fn(body, top))).join()).toMatch(/src\/f\.ts:2 changes (g|E) /);
+  });
+  it('a field set on a function changes nothing it does', () => {
+    expect(problemsOf(f(fn('return g(input.a);', "function g(n: number) { return n; }\n(g as any).displayName = 'g';")))).toEqual([]);
   });
 
   it('changed in its own file', () => {

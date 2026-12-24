@@ -47,6 +47,10 @@ export function rangeProblem(file: CaseFile): string | null {
 /** One symbolic input: every value the range holds, along the branches (list lengths, picks) the path decides. */
 export async function makeInput(gens: Gens, maxItems: number | null, path: Path): Promise<Record<string, unknown>> {
   const { solver: s } = path;
+  // Numbered, never named after the field: `a.b` can be a field `b` in `a`, or a field called `a.b`. The count is the same
+  // on every path up to where paths part.
+  let count = 0;
+  const fresh = (sort: Sym['sort']): Sym => s.fresh(sort, `i${count++}`);
   const among = (v: Sym, base: Sym | null, others: (string | number | boolean)[]): void => {
     const all = [...(base ? [base] : []), ...others.map((o) => s.op('eq', v, s.lit(o)))];
     path.assume(all.length === 1 ? all[0]! : s.op('or', ...all));
@@ -54,18 +58,18 @@ export async function makeInput(gens: Gens, maxItems: number | null, path: Path)
   const make = async (g: Gen, name: string): Promise<unknown> => {
     switch (g.type) {
       case 'integer': {
-        const v = s.fresh('int', name);
+        const v = fresh('int');
         among(v, s.op('and', s.op('le', s.lit(g.min), v), s.op('le', v, s.lit(g.max))), g.edge ?? []);
         return v;
       }
       case 'string': {
-        const v = s.fresh('text', name);
+        const v = fresh('text');
         const [min, max] = textLength(g);
         const n = s.op('length', v);
         among(v, s.op('and', s.op('le', s.lit(min), n), s.op('le', n, s.lit(max)), s.made(v, g.chars ?? 'alnum')), g.edge ?? []);
         return v;
       }
-      case 'boolean': return s.fresh('bool', name);
+      case 'boolean': return fresh('bool');
       case 'const': return structuredClone(g.value);
       case 'enum': {
         // Values of one plain kind become one symbol; between kinds, and for lists and objects, the path decides.
@@ -76,9 +80,9 @@ export async function makeInput(gens: Gens, maxItems: number | null, path: Path)
         }
         const list = [...groups.values()];
         for (const [i, group] of list.entries()) {
-          if (i < list.length - 1 && !(await path.decide(s.fresh('bool', `${name}?${i}`)))) continue;
+          if (i < list.length - 1 && !(await path.decide(fresh('bool')))) continue;
           if (group.length === 1) return structuredClone(group[0]);
-          const v = s.fresh(typeof group[0] === 'number' ? 'int' : 'text', name);
+          const v = fresh(typeof group[0] === 'number' ? 'int' : 'text');
           among(v, null, group as (string | number)[]);
           return v;
         }
@@ -89,7 +93,7 @@ export async function makeInput(gens: Gens, maxItems: number | null, path: Path)
         const [min, max] = listLength(g, maxItems);
         if (max < min) throw new Stopped(`the range holds no input: ${name} has at least ${min} items and maxItems is ${maxItems}`, null, 'limit');
         let n = min;
-        while (n < max && (await path.decide(s.fresh('bool', `${name}#${n}`)))) n++;
+        while (n < max && (await path.decide(fresh('bool')))) n++;
         const out: unknown[] = [];
         for (let i = 0; i < n; i++) out.push(await make(g.items, `${name}[${i}]`));
         return out;

@@ -25,11 +25,11 @@ describe('wrong code is never proved', () => {
       code: `import { FREE } from './fees.js';\n${RIGHT.replace('paid > 1000', 'paid > FREE')}`, after: (dir) => put(dir, 'src/fees.ts', 'export const FREE = 1001;\n'),
     },
     {
-      name: 'exact on paper, rounded by JavaScript', level: 'L4', wrong: { args: [951, 951, 5], right: 951 }, expect: 'caught', reason: /proof-(unproved:.*safe integer range|wrong:far)/,
+      name: 'exact on paper, rounded by JavaScript', level: 'L4', wrong: { args: [951, 951, 5], right: 951 }, expect: 'caught', reason: /proof-(unproved:.*safe integer range|wrong:)/,
       code: RIGHT.replace('Math.min(asked, paid - fee)', 'Math.min(asked, (paid - fee) * 10000000000000 + 1 - (paid - fee) * 10000000000000 - 1 + paid - fee)'),
     },
-    { name: 'a list another module changes', level: 'L4', code: `import './patch.js';\n${LISTED}`, wrong: LATE, expect: 'caught', reason: /proof-unproved:src\/patch\.ts:2 changes LIMITS/, after: (dir) => { limits(dir); put(dir, 'src/patch.ts', "import { LIMITS } from './limits.js';\nLIMITS[0] = 60;\n"); } },
-    { name: 'a list changed under another name while loading', level: 'L4', code: `import './patch.js';\n${LISTED}`, wrong: LATE, expect: 'caught', reason: /proof-unproved:lemmata and JavaScript disagree/, after: (dir) => { limits(dir); put(dir, 'src/patch.ts', "import { LIMITS } from './limits.js';\nconst mine = LIMITS;\nmine[0] = 60;\n"); } },
+    { name: 'a list another module changes', level: 'L4', code: `import './patch.js';\n${LISTED}`, wrong: LATE, expect: 'caught', reason: /proof-(wrong:\{|unproved:src\/patch\.ts:2 changes LIMITS)/, after: (dir) => { limits(dir); put(dir, 'src/patch.ts', "import { LIMITS } from './limits.js';\nLIMITS[0] = 60;\n"); } },
+    { name: 'a list changed under another name while loading', level: 'L4', code: `import './patch.js';\n${LISTED}`, wrong: LATE, expect: 'caught', reason: /proof-wrong:\{/, after: (dir) => { limits(dir); put(dir, 'src/patch.ts', "import { LIMITS } from './limits.js';\nconst mine = LIMITS;\nmine[0] = 60;\n"); } },
     {
       name: 'the tests get another file than production', level: 'L4', relock: true, wrong: LATE, expect: 'caught', reason: /proof-(wrong|unproved)/,
       code: LISTED, after: (dir) => {

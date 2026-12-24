@@ -30,8 +30,8 @@ inputs and planted faults, so an input nobody tried can still fail.
 - **As right as the reference**, which a person read and locked, and as the link, which says how a result reads as an
   outcome.
 - **As right as Z3 and lemmata's reading of TypeScript.** lemmata follows a small part of the language and refuses the
-  rest. Every run also compares its reading with the real code in vitest: on the locked cases, 200 inputs drawn from
-  the range and one input for each path. A difference means "not proved".
+  rest. Every run also runs the real code in vitest: on the locked cases, 200 inputs drawn from the range and one input
+  for each path. An answer other than the reference's is wrong code; one lemmata did not expect means "not proved".
 
 "Not proved" is not "wrong": the reason says what stopped it. [Proofs](config.md#proofs) has the details.
 
@@ -93,8 +93,8 @@ lemmata's own tests hold a set of small repos that cheat on purpose (`test/bench
   if it dealt with it (only a failure that plainly vanishes is refused). At `L3` mutation testing catches most of these.
 - Code that is wrong only on inputs nothing tried (below `L4`).
 - A proof takes a top-level constant as it is written. A list or object that other code changes through its own name is
-  refused, but a change under another name (`const mine = LIMITS; mine[0] = 60`), or in a folder whose name starts with
-  a dot, is seen only when loading the function runs it.
+  refused, but a change under another name (`const mine = LIMITS; mine[0] = 60`, `for (const l of LIMITS) l.max = 9`, a
+  callback's parameter), or in a folder whose name starts with a dot, is seen only when loading the function runs it.
 - A site's harness that looks the answers up in the locked files or runs the reference function itself. With a reference
   function the first is caught by fresh inputs.
 - Without a reference function, probes only compare sites with each other, so a mistake every site shares passes them:

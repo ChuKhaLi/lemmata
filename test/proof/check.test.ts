@@ -9,6 +9,8 @@ import { checkProofs, type Checked } from '../../src/proof/check.js';
 import { execute } from '../../src/proof/execute.js';
 import { linkRel, loadLink } from '../../src/proof/link.js';
 import type { ProofResult } from '../../src/proof/prove.js';
+import { referenceCode } from '../../src/proof/read.js';
+import { parseReference } from '../../src/reference/parse.js';
 
 const FIXTURE = path.resolve(__dirname, '../fixtures/l3-app');
 const dirs: string[] = [];
@@ -36,6 +38,9 @@ export function link(input: { paid: number; asked: number }): { outcome: string;
 const cases = (rule: string, examples: CaseFile['examples'] = [], more: Partial<CaseFile> = {}): CaseFile => ({
   protocol: 1, rule, outcomes: ['value', 'reject', 'reject:neg'], examples, probeInputs: [{ id: 'p1', input: { paid: 5, asked: 9 }, expect: { value: 5 } }], ...more,
 });
+const parsed = parseReference("export function reference(input: { paid: number; asked: number }): { outcome: string; value?: number } { if (input.asked < 0) return { outcome: 'reject:neg' }; return { outcome: 'value', value: Math.min(input.asked, input.paid) }; }");
+if ('problems' in parsed) throw new Error(parsed.problems.join());
+const reference = referenceCode(parsed.program);
 const proved = (...samples: unknown[]): ProofResult => ({ result: 'proved', paths: samples.length, outcomes: ['value'], samples });
 
 async function check(files: Record<string, string>, rules: Record<string, { cases: CaseFile; proof: ProofResult }>, deps?: Parameters<typeof checkProofs>[4]): Promise<{ got: Map<string, Checked>; dir: string }> {
@@ -44,7 +49,7 @@ async function check(files: Record<string, string>, rules: Record<string, { case
   const items = [];
   for (const [ruleId, r] of Object.entries(rules)) {
     const read = await loadLink(dir, ruleId, 'locked', config, { types: false });
-    items.push({ ruleId, code: read && 'code' in read ? read.code : null, ...r });
+    items.push({ ruleId, code: read && 'code' in read ? read.code : null, reference, ...r });
   }
   return { got: await checkProofs(dir, config, vitestAdapter, items, deps), dir };
 }
@@ -105,6 +110,21 @@ describe('checkProofs', () => {
       { 'R-a-001': { proof: proved({ paid: 0, asked: 31 }), cases: cases('R-a-001', [], { probes: { seed: 1, count: 1, generators: { paid: { type: 'integer', min: 0, max: 100 }, asked: { type: 'integer', min: 0, max: 60 } } } }) } },
     );
     expect(got.get('R-a-001')).toMatchObject({ result: 'unproved', why: expect.stringMatching(/disagree on/) });
+  }, 120_000);
+
+  it('compares the code itself with the reference, whatever was proved or could be read', async () => {
+    const probes = { seed: 1, count: 1, generators: { paid: { type: 'integer', min: 0, max: 100 }, asked: { type: 'integer', min: -9, max: 60 } } } as const;
+    const off = REFUND.replace('return Math', 'if (asked > 50) return asked; return Math');
+    const { got } = await check(
+      { 'src/refund.ts': off, 'src/ok.ts': REFUND, 'src/filter.ts': off.replace('return Math', 'if ([asked].filter((x) => x > 999).length > 0) return 0; return Math'), [linkRel('R-a-001', 'locked')]: link('../../src/refund.js'), [linkRel('R-a-002', 'locked')]: link('../../src/ok.js'), [linkRel('R-a-003', 'locked')]: link('../../src/filter.js') },
+      {
+        'R-a-001': { proof: proved({ paid: 1, asked: 1 }), cases: cases('R-a-001', [], { probes }) },
+        'R-a-002': { proof: proved({ paid: 1, asked: 1 }), cases: cases('R-a-002', [], { probes }) },
+        'R-a-003': { proof: { result: 'unproved', why: 'uses .filter(...)' }, cases: cases('R-a-003', [], { probes }) },
+      },
+    );
+    for (const id of ['R-a-001', 'R-a-003']) expect(got.get(id)).toMatchObject({ result: 'wrong', input: { asked: expect.any(Number) } });
+    expect(got.get('R-a-002')).toMatchObject({ result: 'proved' });
   }, 120_000);
 
   it('believes JavaScript when lemmata reads the code differently', async () => {

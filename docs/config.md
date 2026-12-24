@@ -865,7 +865,9 @@ a link to have cases; it may have both.
 call, of a function imported from the repo's source, on every path; hands over only fields of the input, constants, and
 objects or lists of these (`input.m === null ? undefined : input.m` is the one condition allowed); decides afterwards only
 by the result or the caught error, never by the input; and names every error with `instanceof`, rethrowing the rest. An
-error JavaScript raises itself, such as a `TypeError`, is never an outcome.
+error JavaScript raises itself, such as a `TypeError`, is never an outcome, so `instanceof Error` needs a message beside
+it: `e instanceof Error && e.message === 'negative'`. The function must be code that ships: not the reference, a test or
+anything else under `.lemmata/`.
 
 **Code that can be followed.** What a reference function may use, and imports from the repo's own TypeScript, arrow
 functions at the top level, `throw new <Error class>(...)`, `?.`, destructuring of objects, default parameters, `switch`,
