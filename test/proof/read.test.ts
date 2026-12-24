@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import { codeOf, f, LINK, linkOf, PASS, problemsOf, readFrom, repo } from './helpers.js';
+
+const REFUND = `export class NegativeAmount extends Error {}
+export function refund(paid: number, asked: number): number {
+  if (asked < 0) throw new NegativeAmount('negative');
+  return Math.min(paid, asked);
+}
+`;
+const fn = (body: string, top = ''): string => `${top}\nexport function f(input: any): any { ${body} }`;
+
+describe('readLink: code it can read', () => {
+  it.each<[string, string, Record<string, string>?]>([
+    ['a helper in another file', `import { g } from './g';\n${fn('return g(input.a);')}`, { 'src/g.ts': 'export const g = (x: number) => x + 1;' }],
+    ['an imported constant under another name', `import { MAX as LIMIT } from './g.js';\n${fn('return input.a < LIMIT;')}`, { 'src/g.ts': 'export const MAX = 1_000;' }],
+    ['a default export', `import g from './g';\n${fn('return g(input.a);')}`, { 'src/g.ts': 'export default function g(x: number) { return x; }' }],
+    ['export *', `import { g } from './all';\n${fn('return g(1);')}`, { 'src/all.ts': "export * from './g';", 'src/g.ts': 'export function g(x: number) { return x; }' }],
+    ['a renamed re-export', `import { h } from './all';\n${fn('return h(1);')}`, { 'src/all.ts': "export { g as h } from './g';", 'src/g.ts': 'export function g(x: number) { return x; }' }],
+    ['an import exported again', `import { h } from './all';\n${fn('return h(1);')}`, { 'src/all.ts': "import { g } from './g';\nexport { g as h };", 'src/g.ts': 'export function g(x: number) { return x; }' }],
+    ['a folder import', `import { g } from './lib';\n${fn('return g(1);')}`, { 'src/lib/index.ts': 'export function g(x: number) { return x; }' }],
+    ['a type-only package import', `import type { Z } from 'zod';\n${fn('return input.a;')}`],
+    ['an arrow function', `export const f = (input: any) => input.a === 1;`],
+    ['throw', fn("if (input.a < 0) throw new RangeError('low'); return 1;")],
+    ['an error class with fields', fn("throw new E('X', input.a);", "class E extends Error { override name = 'E'; constructor(readonly code: string, n: number) { super(`bad ${n}`); this.n = n; } n: number; }")],
+    ['?.', fn('return input.a?.b.c ?? null;')],
+    ['!, as, satisfies', fn('return (input.a! as number) + (1 satisfies number);')],
+    ['destructuring with rename and default', 'export function f({ a: x = 1, b: { c } }: any): any { const { d } = c; return x + d; }'],
+    ['a default parameter', 'export function f(input: any, more = 2): any { return more; }'],
+    ['break and continue', fn('let n = 0; for (const x of input.xs) { if (x < 0) continue; if (x > 9) break; n += x; } return n;')],
+    ['switch', fn("switch (input.a) { case 'x': case 'y': return 1; default: return 2; }")],
+    ['== null', fn('return input.a == null || input.b != null;')],
+    ['Number.isInteger and isSafeInteger', fn('return Number.isInteger(input.a) && Number.isSafeInteger(input.a);')],
+    ['Date.UTC on constants', fn('return input.now >= END;', 'const END = Date.UTC(2026, 0, 1);')],
+    ['a call for its error only', fn('check(input.a); return 1;', "function check(a: number) { if (a < 0) throw new Error('x'); }")],
+    ['overloads', fn('return g(1);', 'function g(x: number): number;\nfunction g(x: any): any { return x; }')],
+    ['a local that hides a top-level name', fn('const LIMIT = input.a; return LIMIT;', 'let LIMIT = 3;')],
+    ['CRLF and a BOM', `\uFEFF${fn('return input.a;\r\n')}\r\n`],
+  ])('%s', (_name, source, more) => {
+    expect(problemsOf(f(source, more))).toEqual([]);
+  });
+
+  it("reads the design's link, and names every file it read", () => {
+    const code = codeOf(linkOf({ 'src/index.ts': "export { refund, NegativeAmount } from './refund.js';", 'src/refund.ts': REFUND }, LINK.replace('src/refund.js', 'src/index.js')));
+    expect(code.files).toEqual(['.lemmata/conformance/R-x-001.link.ts', 'src/index.ts', 'src/refund.ts']);
+    expect([...code.functions.keys()].sort()).toEqual(['.lemmata/conformance/R-x-001.link.ts#link', 'src/refund.ts#refund']);
+    expect([...code.classes.keys()]).toEqual(['src/refund.ts#NegativeAmount']);
+  });
+
+  it('follows tsconfig paths', () => {
+    const tsconfig = JSON.stringify({ compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler', paths: { '@/*': ['./src/*'] } } });
+    expect(codeOf(linkOf({ 'tsconfig.json': tsconfig, 'src/refund.ts': REFUND }, LINK.replace('../../src/refund.js', '@/refund'))).files).toContain('src/refund.ts');
+  });
+
+  it('takes maxItems from the link', () => {
+    expect(codeOf(linkOf({ 'src/refund.ts': REFUND }, `export const maxItems = 3;\n${LINK}`)).maxItems).toBe(3);
+    expect(codeOf(linkOf({ 'src/refund.ts': REFUND })).maxItems).toBeNull();
+  });
+
+  it('does not read a function nobody calls', () => {
+    expect(problemsOf(f(fn('return 1;', 'export const other = (xs: number[]) => xs.filter((x) => x > 1);')))).toEqual([]);
+  });
+});
+
+describe('readLink: code it refuses', () => {
+  it.each<[string, string, RegExp, Record<string, string>?]>([
+    ['a callback', fn('return input.xs.filter((x: number) => x > 1).length;'), /^src\/f\.ts:2 uses \.filter\(\.\.\.\); move the decision into a function without callbacks$/],
+    ['a package', `import { z } from 'zod';\n${fn('return z(input);')}`, /src\/f\.ts:3 .*zod.*package/],
+    ['process', fn('return process.env.X;'), /process/],
+    ['a top-level let', fn('return limit;', 'let limit = 3;'), /limit.*let/],
+    ['new Date', fn('return new Date();'), /new Date/],
+    ['a regular expression', fn('return /a/.test(input.s);'), /regular expression/],
+    ['async', 'export async function f(input: any): Promise<any> { return input; }', /async/],
+    ['a changed object', fn('const r = input; r.x = 1; return r;'), /changes an object/],
+    ['a changed list', fn('input.items.push(1); return 1;'), /push/],
+    ['plain division', fn('return input.a / input.b;'), /rounded/],
+    ['a fraction', fn('return input.a > 0.5;'), /fraction/],
+    ['recursion', fn('return input.a < 1 ? 0 : f({ a: input.a - 1 });'), /recursion/],
+    ['var', fn('var x = 1; return x;'), /const or let/],
+    ['a constructor that does more', fn("throw new E();", 'declare function log(): void;\nclass E extends Error { constructor() { super(); log(); } }'), /constructor/],
+    ['a class that extends nothing', fn('throw new E();', 'class E { }'), /extends/],
+    ['a parameter named Math', 'export function f(Math: any): any { return Math.max(1, 2); }', /Math.*cannot be declared/],
+    ['a parameter named undefined', 'export const f = (undefined: any) => undefined;', /undefined.*cannot be declared/],
+    ['try outside the link', fn('try { return 1; } catch (e) { return 2; }'), /only in the link/],
+    ['a loop over a text', fn("let n = 0; for (const c of 'abc') n += 1; return n;"), /loop over a text/],
+    ['a counting loop', fn('for (let i = 0; i < 3; i++) {} return 1;'), /for \(const x of/],
+    ['spread', fn('return { ...input };'), /spread/],
+    ['this', fn('return this.x;'), /this/],
+    ['a name used before its declaration', fn('if (input.a) { const y = x; const x = 1; return y; } return 0;', 'const x = 5;'), /before it has a value/],
+    ['a function used as a value', fn('const g = h; return g(1);', 'function h(x: number) { return x; }'), /value/],
+    ['calling a parameter', 'export function f(input: any, g: any): any { return g(1); }', /call/],
+    ['== between values', fn('return input.a == 1;'), /===/],
+    ['an unknown name', fn('return nowhere(1);'), /nowhere/],
+    ['import *', `import * as g from './g';\n${fn('return g.g(1);')}`, /import \*/, { 'src/g.ts': 'export const g = (x: number) => x;' }],
+    ['a file that is not TypeScript', `import { g } from './g.js';\n${fn('return g(1);')}`, /TypeScript/, { 'src/g.js': 'export const g = (x) => x;' }],
+    ['a missing export', `import { h } from './g';\n${fn('return h(1);')}`, /no export h/, { 'src/g.ts': 'export const g = 1;' }],
+    ['a syntax error', 'export function f(input: any { return 1; }', /src\/f\.ts:1/],
+  ])('%s', (_name, source, why, more) => {
+    const problems = problemsOf(f(source, more));
+    expect(problems.length).toBeGreaterThan(0);
+    expect(problems.join('\n')).toMatch(why);
+  });
+
+  it('a generated file', () => {
+    const root = repo({ 'src/f.ts': `import { g } from './gen/g';\n${fn('return g;')}`, 'src/gen/g.ts': 'export const g = 1;' });
+    expect(problemsOf(readFrom(root, PASS, ['src/gen/**'])).join('\n')).toMatch(/generated/);
+  });
+
+  it('collects every refusal, in reading order', () => {
+    expect(problemsOf(f(fn('const a = /x/;\nconst b = [...input.xs];\nreturn 1;')))).toEqual([expect.stringMatching(/^src\/f\.ts:2 .*regular/), expect.stringMatching(/^src\/f\.ts:3 .*spread/)]);
+  });
+});
+
+describe('readLink: constants another place changes', () => {
+  const SOURCE = `import { LIMITS } from './limits';\n${fn('return LIMITS[0];')}`;
+  const LIMITS = 'export const LIMITS = [1, 2, 3];';
+  it.each([
+    ['push', "import { LIMITS } from './limits';\n\nLIMITS.push(4);", 3],
+    ['an element', "import { LIMITS as L } from './limits';\nexport function g() { L[0] = 1; }", 2],
+    ['delete', "import { LIMITS } from './limits';\ndelete LIMITS[0];", 2],
+    ['sort', "import { LIMITS } from './limits';\nexport const s = LIMITS.sort();", 2],
+    ['Object.assign', "import { LIMITS } from './limits';\nObject.assign(LIMITS, [9]);", 2],
+    ['through import *', "import * as C from './limits';\nC.LIMITS.push(4);", 2],
+    ['through a renamed re-export', "import { Q } from './again';\nQ.push(4);", 2],
+  ])('%s', (_name, text, line) => {
+    const problems = problemsOf(f(SOURCE, { 'src/limits.ts': LIMITS, 'src/again.ts': "export { LIMITS as Q } from './limits';", 'src/other.ts': text }));
+    expect(problems).toEqual([expect.stringMatching(new RegExp(`^src/other\\.ts:${line} changes .*LIMITS`))]);
+  });
+
+  it('changed in its own file', () => {
+    expect(problemsOf(f(SOURCE, { 'src/limits.ts': `${LIMITS}\nexport const add = (n: number) => { LIMITS.push(n); };` })).join()).toMatch(/src\/limits\.ts:2 changes/);
+  });
+
+  it('is not misled by a local of the same name, a reader or a test', () => {
+    expect(problemsOf(f(SOURCE, {
+      'src/limits.ts': LIMITS,
+      'src/other.ts': "import { LIMITS } from './limits';\nexport function g(LIMITS: number[]) { LIMITS.push(1); }\nexport const n = LIMITS.length;",
+      'src/third.ts': 'const LIMITS = [1];\nLIMITS.push(2);',
+      'src/limits.test.ts': "import { LIMITS } from './limits';\nLIMITS.push(4);",
+    }))).toEqual([]);
+  });
+});

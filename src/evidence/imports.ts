@@ -4,7 +4,7 @@ import ts from 'typescript';
 
 const posix = (p: string): string => p.split(path.sep).join('/');
 
-function loadOptions(root: string, tsconfig: string | null = null): ts.CompilerOptions {
+export function loadOptions(root: string, tsconfig: string | null = null): ts.CompilerOptions {
   const cfg = path.join(root, tsconfig ?? 'tsconfig.json');
   if (!existsSync(cfg)) return {};
   const read = ts.readConfigFile(cfg, ts.sys.readFile);
@@ -71,7 +71,7 @@ function linkedIntoRepo(file: string, root: string): string | null {
 }
 
 /** TypeScript resolution, then (for relative specifiers it cannot resolve, e.g. .js without allowJs) a file lookup. */
-function resolveImport(spec: string, from: string, options: ts.CompilerOptions, root: string): string | null {
+export function resolveImport(spec: string, from: string, options: ts.CompilerOptions, root: string): string | null {
   const resolved = ts.resolveModuleName(spec, from, options, ts.sys).resolvedModule;
   // A package is out of scope, unless it is a link (workspace package, `link:`) back into the repo:
   // that is repo code and is scanned like any other. lemmata itself is linked from outside the repo.
@@ -110,7 +110,7 @@ const ASSET_EXT = new Set([
 const isAsset = (file: string): boolean => ASSET_EXT.has(path.extname(file).toLowerCase());
 
 const TS_SOURCE = /\.(?:tsx?|mts|cts)$/;
-const DECL = /\.d\.[cm]?ts$/;
+export const DECL = /\.d\.[cm]?ts$/;
 
 /**
  * The JS file a runtime loads instead of a resolved .d.ts, if one sits next to it. For a TS source the
