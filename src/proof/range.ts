@@ -1,6 +1,7 @@
+import { firstValue } from '../conformance/probes.js';
 import type { CaseFile, Gen } from '../conformance/schema.js';
 import { Stopped } from './execute.js';
-import { Sym, type Path } from './value.js';
+import { Later, Sym, type Path } from './value.js';
 
 /** The range of a proof is what the rule's probe generators can make, edge values included. */
 type Gens = Record<string, Gen>;
@@ -20,8 +21,8 @@ const PATTERNS = { alnum: /^[A-Za-z0-9]*$/, ascii: /^[ -~]*$/, email: /^[A-Za-z0
 
 const fraction = (v: unknown): boolean => (typeof v === 'number' ? !Number.isSafeInteger(v) : typeof v === 'object' && v !== null && Object.values(v).some(fraction));
 
-/** Why nothing can be proved over these cases, or null. */
-export function rangeProblem(file: CaseFile): string | null {
+/** Why nothing can be proved over these cases, or null. It looks at every field, since a proof looks only at those read. */
+export function rangeProblem(file: CaseFile, maxItems: number | null = null): string | null {
   if (file.probes === undefined) return 'the case set has no probe generators, so no range to prove anything over';
   const look = (g: Gen, at: string): string | null => {
     switch (g.type) {
@@ -30,7 +31,13 @@ export function rangeProblem(file: CaseFile): string | null {
       case 'enum': return g.values.some(fraction) ? `${at} has a fraction; fractions cannot be proved yet` : null;
       case 'const': return fraction(g.value) ? `${at} has a fraction; fractions cannot be proved yet` : null;
       case 'object': return first(g.fields, (f) => `${at}.${f}`);
-      case 'array': return look(g.items, `${at}[]`);
+      case 'array': {
+        const [min, max] = listLength(g, maxItems);
+        if (max < min) return `the range holds no input: ${at} has at least ${min} items and maxItems is ${maxItems}`;
+        // A list that is always empty says nothing about its items, but a fraction in them is still refused.
+        const inner = look(g.items, `${at}[]`);
+        return max === 0 && inner?.startsWith('the range holds no input') ? null : inner;
+      }
       case 'nullable': return look(g.of, at);
       default: return null;
     }
@@ -45,8 +52,11 @@ export function rangeProblem(file: CaseFile): string | null {
   return first(file.probes.generators, (f) => f);
 }
 
-/** One symbolic input: every value the range holds, along the branches (list lengths, picks) the path decides. */
-export async function makeInput(gens: Gens, maxItems: number | null, path: Path): Promise<Record<string, unknown>> {
+/**
+ * One symbolic input: every value the range holds, along the branches (list lengths, picks) the path decides. Its parts are
+ * made when they are first read; `rangeProblem` has already seen to it that there is a value for each.
+ */
+export function makeInput(gens: Gens, maxItems: number | null, path: Path): Record<string, unknown> {
   const { solver: s } = path;
   // Numbered, never named after the field: `a.b` can be a field `b` in `a`, or a field called `a.b`. The count is the same
   // on every path up to where paths part.
@@ -56,7 +66,8 @@ export async function makeInput(gens: Gens, maxItems: number | null, path: Path)
     const all = [...(base ? [base] : []), ...others.map((o) => s.op('eq', v, s.lit(o)))];
     path.assume(all.length === 1 ? all[0]! : s.op('or', ...all));
   };
-  const make = async (g: Gen, name: string): Promise<unknown> => {
+  const later = (g: Gen): Later => new Later(() => make(g), () => firstValue(g));
+  const make = async (g: Gen): Promise<unknown> => {
     switch (g.type) {
       case 'integer': {
         const v = fresh('int');
@@ -89,26 +100,23 @@ export async function makeInput(gens: Gens, maxItems: number | null, path: Path)
         }
         return undefined;
       }
-      case 'object': return fields(g.fields, `${name}.`);
-      case 'nullable': return (await path.decide(fresh('bool'))) ? null : make(g.of, name);
+      case 'object': return fields(g.fields);
+      case 'nullable': return (await path.decide(fresh('bool'))) ? null : make(g.of);
       case 'array': {
         const [min, max] = listLength(g, maxItems);
-        if (max < min) throw new Stopped(`the range holds no input: ${name} has at least ${min} items and maxItems is ${maxItems}`, null, 'limit');
         let n = min;
         while (n < max && (await path.decide(fresh('bool')))) n++;
-        const out: unknown[] = [];
-        for (let i = 0; i < n; i++) out.push(await make(g.items, `${name}[${i}]`));
-        return out;
+        return Array.from({ length: n }, () => later(g.items));
       }
       case 'number': throw new Stopped('fractions cannot be proved yet', null, 'limit');
     }
   };
-  const fields = async (all: Gens, prefix: string): Promise<Record<string, unknown>> => {
+  const fields = (all: Gens): Record<string, unknown> => {
     const out: Record<string, unknown> = {};
-    for (const [f, g] of Object.entries(all)) Object.defineProperty(out, f, { value: await make(g, prefix + f), enumerable: true, writable: true, configurable: true });
+    for (const [f, g] of Object.entries(all)) Object.defineProperty(out, f, { value: later(g), enumerable: true, writable: true, configurable: true });
     return out;
   };
-  return fields(gens, '');
+  return fields(gens);
 }
 
 const json = (v: unknown): string | undefined => JSON.stringify(v, (_k, x: unknown) => (typeof x === 'object' && x !== null && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));

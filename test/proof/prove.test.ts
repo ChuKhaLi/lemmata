@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import type { Gen } from '../../src/conformance/schema.js';
 import type { ProofResult } from '../../src/proof/prove.js';
 import { LINK } from './helpers.js';
 import { differIn, int, linkTo, proveAll, type Try } from './jobs.js';
@@ -18,6 +19,12 @@ const CART = (cap: string): Try => ({
   gens: { lines: { type: 'array', maxItems: 30, items: { type: 'object', fields: { price: { type: 'enum', values: [null, 100, 250] }, qty: int(1, 20) } } } },
   link: linkTo('input', cap),
 });
+const maybe = (of: Gen): Gen => ({ type: 'nullable', of });
+const listOf = (items: Gen, maxItems = 4, minItems = 0): Gen => ({ type: 'array', items, minItems, maxItems });
+const KINDS: Gen = { type: 'enum', values: ['a', null, 3, true, { x: 1 }] };
+/** Much that nobody reads: following all of it would take millions of paths. */
+const AROUND: Record<string, Gen> = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`u${i}`, i % 3 === 0 ? listOf(maybe(int(0, 9)), 30, 1) : i % 3 === 1 ? KINDS : maybe({ type: 'string', chars: 'email', edge: ['no'] })]));
+const PART: Gen = { type: 'object', fields: { n: maybe(int(1, 9)), xs: listOf(maybe(int(1, 9)), 2) } };
 const any = (max: number) => ({ type: 'string', chars: 'unicode', maxLength: max }) as const;
 
 const TRIES: Record<string, Try> = {
@@ -36,6 +43,7 @@ const TRIES: Record<string, Try> = {
   textBoth: same("return input.s.startsWith('ab');", { s: { type: 'string', maxLength: 6 } }, "return input.s.includes('ab');"),
   backslash: same("return input.s === '\\\\u{41}' ? 1 : 0;", { s: { type: 'string', chars: 'ascii', maxLength: 8 } }, "if (input.s === 'A') { return 1; } return 0;"),
   joined: same("return input.s + '-' + input.t;", { s: { type: 'string', maxLength: 3 }, t: { type: 'string', maxLength: 3 } }, "return input.t + '-' + input.s;"),
+  joinedIf: same("if (input.s + '-' + input.t === input.t + '-' + input.s) return 1; return 0;", { s: { type: 'string', maxLength: 3 }, t: { type: 'string', maxLength: 3 } }, 'return 0;'),
   rounding: same('return [Math.floor(input.a / input.b), Math.ceil(input.a / input.b), Math.trunc(input.a / input.b), input.a % input.b];', { a: int(-20, 20), b: int(-7, -1) },
     'let q = Math.trunc(input.a / input.b); const r = input.a - q * input.b; let lo = q; let hi = q; if (r > 0) { lo = q - 1; } if (r < 0) { hi = q + 1; } return [lo, hi, q, r];'),
   byZero: same('return Math.floor(input.a / input.b);', { a: int(0, 9), b: int(-1, 3) }),
@@ -52,6 +60,18 @@ const TRIES: Record<string, Try> = {
   newTree: same('return input.prev === null ? 0 : input.prev.n ?? 7;', { prev: { type: 'nullable', of: { type: 'object', fields: { n: { type: 'nullable', of: int(1, 9) } } } } },
     'if (input.prev === null) { return 0; } if (input.prev.n === null) { return 7; } return input.prev.n;'),
   nullMissed: same('return input.xs[0] === null ? 1 : 0;', { xs: { type: 'array', minItems: 1, maxItems: 1, items: { type: 'nullable', of: { type: 'boolean' } } } }, 'return 0;'),
+  unread: same('return input.a > 5;', { ...AROUND, a: int(0, 9), o: { type: 'object', fields: AROUND } }),
+  unreadItems: same('return input.xs.length;', { xs: listOf(PART, 3) }),
+  unreadWrong: same('return input.o.a;', { ...AROUND, o: { type: 'object', fields: { ...AROUND, a: int(0, 9) } } }, 'if (input.o.a === 7) { return 8; } return input.o.a;'),
+  onlyReference: same('return 0;', { ...AROUND, q: listOf(int(0, 9), 3) }, 'if (input.q.length > 2) { return 1; } return 0;'),
+  shared: same('const o = input.o; let sum = o.n ?? 0; for (const x of o.xs) { sum += x ?? 0; } return sum;', { o: PART },
+    'let sum = 0; for (const x of input.o.xs) { if (x !== null) { sum = sum + x; } } if (input.o.n !== null) { sum = sum + input.o.n; } return sum;'),
+  whole: same('return input;', { o: PART, p: maybe(PART) }),
+  wholeWrong: same('return input.o;', { o: PART }, 'return { n: input.o.n, xs: [] };'),
+  rebuilt: same('return { o: input.o, first: input.ps[0].xs };', { o: PART, ps: listOf(PART, 1, 1) }, 'const p = input.ps[0]; return { first: p.xs, o: { xs: input.o.xs, n: input.o.n } };'),
+  finds: same('return input.xs.includes(3);', { xs: listOf(maybe(int(1, 9)), 3) }, 'for (const x of input.xs) { if (x === 3) { return true; } } return false;'),
+  noInputUnread: { ...same('return 1;', { a: int(0, 1), o: maybe({ type: 'object', fields: { lines: listOf({ type: 'boolean' }, 3, 2) } }) }), link: linkTo('input', 'export const maxItems = 1;') },
+  emptyOuter: { ...same('return input.xs.length;', { xs: listOf(listOf({ type: 'boolean' }, 3, 2), 0) }), link: linkTo('input', 'export const maxItems = 1;') },
   gate: same("return input.status === 'live' || (input.status === 'new' && input.admin);", { status: { type: 'enum', values: ['live', 'new', 'off'] }, admin: { type: 'boolean' } },
     "if (input.status === 'new') { return input.admin; } return input.status === 'live';"),
 };
@@ -66,7 +86,7 @@ beforeAll(async () => {
 }, 120_000);
 
 describe('proofs', () => {
-  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate', 'newTree'])('%s: proved', (id) => {
+  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate', 'newTree', 'unread', 'unreadItems', 'shared', 'whole', 'rebuilt', 'finds', 'emptyOuter'])('%s: proved', (id) => {
     expect(got.get(id)).toMatchObject({ result: 'proved' });
   });
   it('says which outcomes it reached and gives an input for each path', () => {
@@ -82,7 +102,11 @@ describe('proofs', () => {
     ['textBoth', (x) => x.s.includes('ab') && !x.s.startsWith('ab')],
     ['backslash', (x) => x.s === 'A' || x.s === '\\u{41}'],
     ['joined', (x) => x.s !== x.t],
+    ['joinedIf', (x) => x.s === x.t],
     ['nullOrMissing', () => true],
+    ['unreadWrong', (x) => x.o.a === 7],
+    ['onlyReference', (x) => x.q.length === 3],
+    ['wholeWrong', (x) => x.o.xs.length > 0],
     ['nullMissed', (x) => x.xs[0] === null],
     ['sameNames', (x) => x['a.b'] !== x.a.b],
     ['sameItem', (x) => x['xs[0]'] !== x.xs[0]],
@@ -94,6 +118,7 @@ describe('proofs', () => {
   it.each<[string, RegExp]>([
     ['overflow', /^src\/f\.ts:1 can leave the safe integer range/],
     ['noInput', /holds no input/],
+    ['noInputUnread', /holds no input: o\.lines has at least 2 items and maxItems is 1/],
     ['referenceIndex', /^the reference, line \d+, has an index out of range/],
     ['referenceOutcome', /^the reference .*accept.*outcomes/],
     ['bothFail', /^the reference/],
@@ -103,6 +128,10 @@ describe('proofs', () => {
   ])('%s: not proved', (id, why) => {
     const r = got.get(id)!;
     expect(r).toMatchObject({ result: 'unproved', why: expect.stringMatching(why) });
+  });
+  it('what nobody reads makes no paths', () => {
+    expect(got.get('unread')).toMatchObject({ result: 'proved', paths: 1 });
+    expect(got.get('unreadItems')).toMatchObject({ result: 'proved', paths: 4 });
   });
   it('stops at its number of paths, and says what to do', () => {
     expect(few.get('long')).toMatchObject({ result: 'unproved', why: expect.stringMatching(/more than 12 paths.*maxItems/) });

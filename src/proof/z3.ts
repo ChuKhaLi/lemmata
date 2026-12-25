@@ -1,6 +1,6 @@
 import type { Bool, Context, init, Arith, Seq, Expr, Model } from 'z3-solver';
 import type { Limits, PathSolver } from './prove.js';
-import { GaveUp, Sym, type SolverOp } from './value.js';
+import { GaveUp, Later, Sym, type SolverOp } from './value.js';
 
 type Api = Awaited<ReturnType<typeof init>>;
 type Ctx = Context<'lemmata'>;
@@ -63,6 +63,7 @@ export function z3Solver(api: Api, limits: Limits): PathSolver {
   };
   const value = (v: unknown): unknown => {
     if (v instanceof Sym) return plain(v);
+    if (v instanceof Later) return v.unread();
     if (Array.isArray(v)) return v.map(value);
     return typeof v === 'object' && v !== null ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, value(x)])) : v;
   };

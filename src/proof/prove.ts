@@ -33,7 +33,7 @@ const why = (e: Stopped): string => {
  * branch another way, so what a path is told is always what some input really does.
  */
 export async function prove(code: Code, reference: Code, file: CaseFile, solver: PathSolver, limits: Limits): Promise<ProofResult> {
-  const bad = rangeProblem(file);
+  const bad = rangeProblem(file, code.maxItems);
   if (bad !== null) return { result: 'unproved', why: bad };
   const gens = file.probes!.generators;
   const steps = { left: limits.steps };
@@ -63,12 +63,18 @@ export async function prove(code: Code, reference: Code, file: CaseFile, solver:
     // Every answer the solver gives on this path, in order: the same questions come again when a later path starts alike.
     const answers = [...known];
     let at = 0;
+    // Z3 answers a hard question about texts far sooner once it has found one input that has them.
+    let texts = false;
     const answer = async (ask: () => Promise<boolean>): Promise<boolean> => {
-      if (at === answers.length) answers.push(await ask());
+      if (at === answers.length) {
+        if (texts) await solver.possible();
+        texts = false;
+        answers.push(await ask());
+      }
       return answers[at++]!;
     };
     const path: Path = {
-      solver: { fresh: (s, n) => solver.fresh(s, n), lit: (v) => solver.lit(v), op: (n, ...a) => solver.op(n, ...a), made: (t, c) => solver.made(t, c), possible: (c) => answer(() => solver.possible(c)) },
+      solver: { fresh: (s, n) => ((texts ||= s === 'text'), solver.fresh(s, n)), lit: (v) => solver.lit(v), op: (n, ...a) => solver.op(n, ...a), made: (t, c) => solver.made(t, c), possible: (c) => answer(() => solver.possible(c)) },
       steps,
       assume: (c) => solver.assume(c),
       decide: async (c) => {
@@ -82,18 +88,18 @@ export async function prove(code: Code, reference: Code, file: CaseFile, solver:
         return taken;
       },
     };
-    const input = await makeInput(gens, code.maxItems, path);
-    if (!(await path.solver.possible())) return null;
+    const input = makeInput(gens, code.maxItems, path);
     // The code first: where both sides fail alike, what to change is there.
     const a = await execute(code, input, 'code', path);
     const b = await execute(reference, input, 'reference', path);
     if ('error' in b) throw new Stopped(`the reference fails: ${b.error}`, null, 'reference');
     if (!file.outcomes.includes(b.outcome)) return { result: 'unproved', why: `the reference gives ${b.outcome}, which is not in the case set's outcomes` };
+    // Asked of the path alone first: it gives the sample, and helps with the question after it as above.
+    if (!(await solver.possible())) return null;
     paths++;
     const differ = different(a, b);
-    if (differ === true ? await solver.possible() : differ !== null && (await solver.possible(differ))) return confirm(solver.value(input));
-    // One input for the path, which real JavaScript is asked about later.
-    if (!(await solver.possible())) return null;
+    if (differ === true || (differ !== null && (await solver.possible(differ)))) return confirm(solver.value(input));
+    // One input for the path, which real JavaScript is asked about later: still the one found above.
     const sample = solver.value(input);
     if (!inRange(gens, code.maxItems, sample)) return mistake(sample, 'it is outside the range');
     outcomes.add(b.outcome);

@@ -1,5 +1,5 @@
 import type { At, Code, CodeExpr, CodeStmt, Param, Pattern } from './tree.js';
-import { OPAQUE, Sym, type Path } from './value.js';
+import { Later, OPAQUE, Sym, type Path } from './value.js';
 
 /** How a run ends: an outcome, or an error nothing turned into one. */
 export type End = { outcome: string; value?: unknown } | { error: string };
@@ -64,7 +64,7 @@ class Executor {
   async run(input: unknown): Promise<End> {
     const entry = this.code.functions.get(this.code.entry)!;
     try {
-      return this.end(await this.call(entry.id, [input], entry), entry);
+      return await this.end(await this.call(entry.id, [input], entry), entry);
     } catch (e) {
       if (e instanceof Thrown) return { error: this.errorText(e.error) };
       throw e;
@@ -86,21 +86,22 @@ class Executor {
     return `${e.cls.slice(e.cls.indexOf('#') + 1)}${typeof message === 'string' && message !== '' ? `: ${message}` : ''}`;
   }
 
-  private end(v: unknown, at: At): End {
+  private async end(v: unknown, at: At): Promise<End> {
+    if (isObject(v)) for (const k of Object.keys(v)) await this.part(v, k);
     if (!isObject(v) || typeof v.outcome !== 'string') return this.stop(at, 'the result is not { outcome: ... } with a fixed outcome');
     const extra = Object.keys(v).find((k) => k !== 'outcome' && k !== 'value');
     if (extra !== undefined) return this.stop(at, `the result has an unknown field ${extra}`);
     if (v.outcome !== 'value') return Object.hasOwn(v, 'value') ? this.stop(at, `outcome ${v.outcome} carries a value`) : { outcome: v.outcome };
     if (this.strict && v.value === undefined) return this.stop(at, 'outcome value carries no value');
-    this.answerable(v.value, at);
+    await this.answerable(v.value, at);
     return { outcome: 'value', value: v.value };
   }
 
-  private answerable(v: unknown, at: At): void {
+  /** The result is compared as a whole, so every part of it is made here. */
+  private async answerable(v: unknown, at: At): Promise<void> {
     if (v === OPAQUE || v instanceof ErrorValue) this.stop(at, `the result holds ${kind(v)}`);
     if (typeof v === 'number') this.number(v, at);
-    if (Array.isArray(v)) for (const x of v) this.answerable(x, at);
-    else if (isObject(v)) for (const x of Object.values(v)) this.answerable(x, at);
+    if (Array.isArray(v) || isObject(v)) for (const k of Object.keys(v)) await this.answerable(await this.part(v, k), at);
   }
 
   private async nested<T>(at: At, work: () => Promise<T>): Promise<T> {
@@ -114,6 +115,14 @@ class Executor {
   }
 
   // --- values
+
+  /** The one way to read a field or list item: what nobody has read yet is made now, and stays what it is for both sides. */
+  private async part(of: object, key: string | number): Promise<unknown> {
+    const parts = of as Record<string | number, unknown>;
+    const v = parts[key];
+    if (v instanceof Later) parts[key] = await v.make();
+    return parts[key];
+  }
 
   private sym(v: unknown): Sym {
     return v instanceof Sym ? v : this.path!.solver.lit(v as number | boolean | string);
@@ -305,7 +314,7 @@ class Executor {
     return this.raise(at, `reads a field of ${kind(of)}`);
   }
 
-  private get(of: unknown, name: string, at: At): unknown {
+  private async get(of: unknown, name: string, at: At): Promise<unknown> {
     if (name === 'length') {
       if (typeof of === 'string' || Array.isArray(of)) return of.length;
       if (of instanceof Sym && of.sort === 'text') return this.op('length', of);
@@ -315,7 +324,7 @@ class Executor {
       return HARD_FIELDS.has(name) || name in Error.prototype ? this.stop(at, `reads .${name} of an error`) : undefined;
     }
     if (!isObject(of)) return this.stop(at, `reads .${name} of ${kind(of)}`);
-    if (Object.hasOwn(of, name)) return of[name];
+    if (Object.hasOwn(of, name)) return this.part(of, name);
     // JavaScript finds the one every object inherits; no case file means that.
     return name in Object.prototype ? this.stop(at, `reads ${name}, which every object has`) : undefined;
   }
@@ -324,8 +333,8 @@ class Executor {
     if (!Array.isArray(of) && typeof of !== 'string') return this.stop(at, `looks up a computed place in ${kind(of)}`);
     const i = this.number(by, at);
     if (i instanceof Sym) {
-      for (let k = 0; k < of.length; k++) if (await this.path!.decide(this.op('eq', i, this.sym(k)))) return of[k];
-    } else if (i >= 0 && i < of.length) return of[i];
+      for (let k = 0; k < of.length; k++) if (await this.path!.decide(this.op('eq', i, this.sym(k)))) return typeof of === 'string' ? of[k] : this.part(of, k);
+    } else if (i >= 0 && i < of.length) return typeof of === 'string' ? of[i] : this.part(of, i);
     return this.strict ? this.stop(at, 'has an index out of range') : undefined;
   }
 
@@ -367,15 +376,15 @@ class Executor {
     return args.map((x) => this.sym(x)).reduce((x, y) => this.op('ite', n.fn === 'min' ? this.op('le', x, y) : this.op('le', y, x), x, y));
   }
 
-  private method(n: Extract<CodeExpr, { k: 'method' }>, of: unknown, arg: unknown): boolean | Sym {
+  private async method(n: Extract<CodeExpr, { k: 'method' }>, of: unknown, arg: unknown): Promise<boolean | Sym> {
     if (typeof of === 'string' || (of instanceof Sym && of.sort === 'text')) {
       if (typeof arg !== 'string' && !(arg instanceof Sym && arg.sort === 'text')) return this.stop(n, `looks for ${kind(arg)} in a text`);
       return typeof of === 'string' && typeof arg === 'string' ? of[n.name](arg) : this.op(n.name, this.sym(of), this.sym(arg));
     }
     if (n.name !== 'includes' || !Array.isArray(of)) return this.stop(n, `has .${n.name} of ${kind(of)}`);
     const open: Sym[] = [];
-    for (const x of of) {
-      const same = this.same(x, arg, n);
+    for (const i of of.keys()) {
+      const same = this.same(await this.part(of, i), arg, n);
       if (same === true) return true;
       if (same instanceof Sym) open.push(same);
     }
@@ -409,7 +418,7 @@ class Executor {
     }
     if (nothing(v)) this.raise(at, `takes ${kind(v)} apart`);
     for (const f of to.fields) {
-      let x = this.get(v, f.from, at);
+      let x = await this.get(v, f.from, at);
       if (x === undefined && f.default) x = await this.evaluate(f.default, env);
       await this.bind(f.to, x, env, at);
     }
@@ -480,9 +489,9 @@ class Executor {
         // JavaScript walks whole characters here, while `.length` counts UTF-16 units: the two would not fit together.
         if (isText(of)) return this.stop(s, 'has a loop over a text, which cannot be followed');
         if (!Array.isArray(of)) return this.raise(s, `loops over ${kind(of)}`);
-        for (const x of of) {
+        for (const i of of.keys()) {
           const inner: Env = { vars: new Map(), up: env };
-          await this.bind(s.to, x, inner, s);
+          await this.bind(s.to, await this.part(of, i), inner, s);
           const flow = await this.block(s.body, inner);
           if (flow === 'break') break;
           if (flow !== null && flow !== 'continue') return flow;

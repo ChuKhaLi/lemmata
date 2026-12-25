@@ -3,6 +3,14 @@ export class Sym {
   constructor(readonly sort: 'int' | 'bool' | 'text', readonly term: unknown) {}
 }
 
+/**
+ * A field or list item nobody has read yet. What it is, and the branches that takes, are asked for only when it is read, so
+ * what is never read costs nothing. unread: a value of its range, for an input written out in full.
+ */
+export class Later {
+  constructor(readonly make: () => Promise<unknown>, readonly unread: () => unknown) {}
+}
+
 /** A text lemmata does not follow, such as one with a symbolic number written into it. Deciding on it stops the proof. */
 export const OPAQUE: unique symbol = Symbol('a text that is not followed');
 
