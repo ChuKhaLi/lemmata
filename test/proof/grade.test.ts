@@ -51,6 +51,37 @@ describe('grading a proof', () => {
   ])('%s', (_name, over, l3, proof, achieved, color, reasons) => {
     expect(grade(rule(over), l3, with_(proof))).toMatchObject({ achieved, color, reasons });
   });
+  const few = (covered: number, killed: number): GradeInput['mutation'] => new Map([['R-a-001', { covered, killed, score: covered ? killed / covered : 0 }]]) as GradeInput['mutation'];
+  const TEN = { ...config, verify: { ...config.verify, mutationMinMutants: 10 } } as Config;
+  it.each<[string, Partial<Rule>, number, number, ProofStatus | null, string, string, string[]]>([
+    ['proved, all killed', {}, 5, 5, proved, 'L4', 'green', []],
+    ['proved, the only one killed', {}, 1, 1, proved, 'L4', 'green', []],
+    ['target L3, proved', { target_level: 'L3' }, 5, 5, proved, 'L4', 'green', []],
+    ['proved, one survived though above the threshold', {}, 9, 8, proved, 'L2', 'red', ['mutation-too-few-mutants:9']],
+    ['proved, none covered', {}, 0, 0, proved, 'L2', 'red', ['mutation-no-covered-mutants']],
+    ['unproved', {}, 5, 5, unproved, 'L2', 'red', ['mutation-too-few-mutants:5', 'proof-unproved:src/refund.ts:3 uses .filter(...)']],
+    ['no Z3', {}, 5, 5, unavailable, 'L2', 'red', ['mutation-too-few-mutants:5', 'proof-unavailable:install z3-solver to run proofs']],
+    ['wrong', {}, 5, 5, wrong, 'L2', 'red', ['mutation-too-few-mutants:5', 'proof-wrong:{"paid":0,"asked":0}']],
+    ['a failing example', {}, 5, 5, failedCase, 'L2', 'red', ['mutation-too-few-mutants:5', 'proof-wrong:far']],
+    ['no link', { target_level: 'L3' }, 5, 5, null, 'L2', 'red', ['mutation-too-few-mutants:5']],
+    ['proved, enough mutants, one survived', {}, 10, 9, proved, 'L4', 'green', []],
+  ])('fewer mutants than the minimum: %s', (_name, over, covered, killed, proof, achieved, color, reasons) => {
+    expect(grade(rule(over), true, with_(proof), { config: TEN, mutation: few(covered, killed) })).toMatchObject({ achieved, color, reasons });
+  });
+  it('fewer mutants: a proof makes up for nothing else', () => {
+    const run = (properties: Map<string, never>) => ({ outcomes: [{ file: FILE, name: 'n', status: 'pass' as const, ruleIds: ['R-a-001'] }], witnessed: new Map([['R-a-001', new Set([FILE])]]), runErrors: [], loadFailures: [], properties });
+    expect(grade(rule(), true, with_(proved), { config: TEN, mutation: few(5, 5), run: run(new Map()) })).toMatchObject({ achieved: 'L2', color: 'red', reasons: ['no-property'] });
+    const stale = new Map([['R-a-001', { covered: 5, killed: 5, score: 1, staleScope: ['src/a.ts#f'] }]]) as unknown as GradeInput['mutation'];
+    expect(grade(rule(), true, with_(proved), { config: TEN, mutation: stale })).toMatchObject({ achieved: 'L2', reasons: ['mutation-scope-stale:src/a.ts#f'] });
+    const off = new Map([['R-a-001', { covered: 5, killed: 5, score: 1, unavailable: 'timeout' }]]) as unknown as GradeInput['mutation'];
+    expect(grade(rule(), true, with_(proved), { config: TEN, mutation: off })).toMatchObject({ achieved: 'L2', reasons: ['mutation-unavailable:timeout'] });
+  });
+  it('fewer mutants: the report says what the proof makes up for, and only then', () => {
+    const text = (covered: number): string => renderMarkdown({ spec: 'spec.md', specId: 'pay', rules: [rule()] }, [grade(rule(), true, with_(proved), { config: TEN, mutation: few(covered, covered) })]);
+    expect(text(5)).toContain('5 mutants, all killed: fewer than 10, which the proof makes up for');
+    expect(text(1)).toContain('1 mutant, killed: fewer than 10, which the proof makes up for');
+    expect(text(10)).not.toContain('makes up for');
+  });
   it('a broken lock stays red whatever is proved', () => {
     expect(grade(rule(), true, with_(proved), { lock: [{ path: 'x', change: 'modified' }] })).toMatchObject({ color: 'red', reasons: ['lock:modified:x'] });
   });

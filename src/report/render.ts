@@ -257,6 +257,10 @@ export function renderMarkdown(
     if (!evidence && !s.conformance && !s.proof && unreached.length === 0) continue;
     lines.push('', `### ${esc(s.rule.id)} — ${esc(s.rule.statement)}`);
     if (s.proof) lines.push(...proofLines(s.rule.id, s.proof));
+    if (s.fewMutants && s.mutation) {
+      const n = s.mutation.covered;
+      lines.push('', `${n} mutant${n === 1 ? ', killed' : 's, all killed'}: fewer than ${s.fewMutants.minimum}, which the proof makes up for`);
+    }
     if (s.conformance) lines.push(...conformanceLines(s.conformance));
     if (unreached.length > 0) lines.push('', esc(`Not reached by this rule's tests: ${unreachedText(unreached)}`));
     if (!evidence) continue;

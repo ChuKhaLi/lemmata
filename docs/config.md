@@ -29,7 +29,7 @@ repo's vitest setup is not the default (for example the Cloudflare Workers pool)
 | `verify.mutationTotalMinutes` | none | Positive integer, optional. Cap on the whole mutation phase: once reached, rules not yet started get `mutation-unavailable:budget`; a run already started is not cut. Unset means no cap (a large repo's first run may take long; `verify` prints one progress line per rule on stderr). |
 | `verify.mutationConcurrency` | none | Positive integer, optional. Number of Stryker workers for the first run of each rule (none = Stryker's own, CPU cores minus one). Lower it when evidence tests are heavy (databases, ffmpeg, subprocesses): with many workers they run slow enough for survivors to be reported as Timeouts, which then need the one-worker re-check (one real repo: 15 workers gave 199 Timeouts, 2 workers none). Part of the cache key. The re-check always uses one worker. |
 | `verify.mutationIgnore` | `[]` | Gitignore-style patterns (`/` = repo root, for example `/data` or `*.sqlite`) of files Stryker does not copy into its sandbox, added to the built-in `/.claude/worktrees` and `/.worktrees`. Use it for large gitignored data dirs (one real repo: a 1.7 GB `data/` cost about 10 s per rule run). Applies to the first run and the Timeout re-check. Not part of the cache key: it changes how long a run takes, not what a score means. Tests that need an ignored file fail under Stryker (the rule gets `mutation-unavailable:stryker-failed`), so list only files no evidence test reads. Patterns that match the whole repo (`/`, `*`, `**`, `.`) and negations (`!...`) are rejected at config load. |
-| `verify.mutationMinMutants` | `10` | Integer >= 0. Minimum covered mutants a rule needs for L3; fewer gives `mutation-too-few-mutants:<n>` even at a perfect score (the minimum is inclusive). `0` disables the check. |
+| `verify.mutationMinMutants` | `10` | Integer >= 0. Minimum covered mutants a rule needs for L3; fewer gives `mutation-too-few-mutants:<n>` even at a perfect score (the minimum is inclusive). A rule whose [proof](#proofs) succeeds reaches `L4` with fewer, down to 1, if every covered mutant is killed. `0` disables the check. |
 
 **TypeScript 7.** Stryker rewrites the repo's tsconfig into its sandbox with an API TypeScript 7 removed, so on TypeScript 7 lemmata has Stryker skip that rewrite. A tsconfig whose `extends` or `references` leave the repo (`../shared/tsconfig.json`) then does not resolve from the sandbox: such a rule gets `mutation-unavailable:stryker-failed`.
 
@@ -901,6 +901,9 @@ so the result does not depend on the machine. After 180 seconds it stops in any 
 | `proof.effort` | `1` | Whole number, 1 to 20. Multiplies all of these limits. |
 
 **Result.** Only rules of the main suite can reach `L4`, since it builds on `L3` and mutation testing runs only there.
+One thing is different: small functions often have fewer mutants than `verify.mutationMinMutants`. With a proof that is
+enough as long as at least one mutant is covered and all covered ones are killed; the report then says
+`5 mutants, all killed: fewer than 10, which the proof makes up for`.
 `--no-mutation` runs the proofs but leaves the level below `L3`. The last three reasons matter only for target `L4`; for
 a lower target the report tells them without a change of color.
 

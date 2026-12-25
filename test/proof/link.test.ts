@@ -2,10 +2,26 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
-import { linkedRules, linkRel, loadLink, readLinkText } from '../../src/proof/link.js';
+import { linkedFunction, linkedRules, linkRel, loadLink, readLinkText } from '../../src/proof/link.js';
 import { linkProblems } from '../../src/proof/linkRules.js';
 import { problemText } from '../../src/proof/read.js';
 import { codeOf, LINK, LINK_REL, readFrom, repo } from './helpers.js';
+
+it('linkedFunction: the function called, even where its code cannot be followed; none for a link that is not fine', async () => {
+  const dir = repo({ 'src/f.ts': 'export function f(xs: number[]): number { return xs.filter((x) => x > 0).length; }\nexport const g = (n: number): number => n;\n' });
+  const config = await loadConfig(dir);
+  const at = async (body: string): Promise<unknown> => {
+    mkdirSync(path.join(dir, '.lemmata/conformance'), { recursive: true });
+    writeFileSync(path.join(dir, LINK_REL), `import { f, g } from '../../src/f.js';\nexport function link(input: any): any { ${body} }\n`);
+    return linkedFunction(dir, 'R-x-001', config);
+  };
+  expect(await linkedFunction(dir, 'R-x-001', config)).toBeNull();
+  expect(await at("return { outcome: 'value', value: f(input.xs) };")).toEqual({ file: 'src/f.ts', name: 'f' });
+  expect(await at("return { outcome: 'value', value: g(input.n) };")).toEqual({ file: 'src/f.ts', name: 'g' });
+  expect(await at("return { outcome: 'value', value: g(input.n + 1) };")).toBeNull();
+  expect(await at("return { outcome: 'value', value: [1].map(g) };")).toBeNull();
+  expect(await at('this is no link (')).toBeNull();
+});
 
 const REFUND = `export class AppError extends Error { constructor(readonly code: string) { super(code); } }
 export class NegativeAmount extends Error {}

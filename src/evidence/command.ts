@@ -13,7 +13,7 @@ import { specIdOfHeader } from '../plan/check.js';
 import type { Rule, RuleSet } from '../rules/schema.js';
 import { loadRuleSets } from '../rules/store.js';
 import { activeRules, isSuperseded, ruleKey, supersedeState } from '../rules/supersede.js';
-import { linkedFunction } from '../proof/link.js';
+import { LINK_SUFFIX, linkedFunction } from '../proof/link.js';
 import type { PlanDoc, SpecAdapter } from '../specs/types.js';
 import { MAIN_SUITE, evidenceDraftsName, evidenceReviewName, listSuites, suiteOfRule, type Suite } from '../suites.js';
 import type { CliResult } from '../verify.js';
@@ -38,7 +38,7 @@ const SURVIVOR_BATCH = 40;
 const NL = String.fromCharCode(10);
 const fail = (msg: string): CliResult => ({ exitCode: 2, summary: msg.endsWith(NL) ? msg : msg + NL });
 const GUARDED = (p: string): boolean =>
-  p.startsWith('.lemmata/rules/') || p.startsWith('.lemmata/contracts/') || p === '.lemmata/config.yaml';
+  p.startsWith('.lemmata/rules/') || p.startsWith('.lemmata/contracts/') || (p.startsWith('.lemmata/conformance/') && p.endsWith(LINK_SUFFIX)) || p === '.lemmata/config.yaml';
 
 /** Rule ids that already appear as a `[id]` token in any file under one suite's evidence dir. */
 async function taggedRuleIds(root: string, evidenceDir: string): Promise<Set<string>> {
@@ -471,7 +471,7 @@ export async function runEvidence(
     if (dirty.length > 0) {
       return fail(
         [
-          'lemmata: locked rules, contracts or config changed since the lock; review, then run lemmata lock --accept:',
+          'lemmata: locked rules, contracts, links or config changed since the lock; review, then run lemmata lock --accept:',
           ...dirty.map((v) => `  ${v.path} (${v.change})`),
         ].join(NL),
       );

@@ -32,6 +32,8 @@ export type RuleStatus = {
   conformance?: ConformanceStatus;
   /** What came of proving the rule's linked function; absent when the rule has no link. */
   proof?: ProofStatus;
+  /** The rule has fewer covered mutants than this minimum, all killed, and its proof makes up for that; absent otherwise. */
+  fewMutants?: { minimum: number };
 };
 
 export type GradeInput = {
@@ -161,14 +163,18 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
             numSkips: 0,
           });
     const mutation = input.mutation?.get(rule.id) ?? null;
+    const proof = input.proofs?.get(rule.id);
+    const minimum = config.verify.mutationMinMutants;
+    // The minimum is there because a few killed mutants say little about the tests. A proof does not rest on the tests, so
+    // it makes up for the number, but for no survivor.
+    const madeUp = proof?.state === 'proved' && mutation !== null && mutation.covered >= 1 && mutation.covered < minimum && mutation.killed === mutation.covered;
     if (achieved === 'L2') {
       const total = property ? property.numRuns + property.numSkips : 0;
       const propertyOk =
         property !== null && property.numRuns >= 1 && property.numSkips / total <= config.maxPropertySkipRatio;
       const mutationOk =
         mutation !== null && !mutation.unavailable && !mutation.staleScope?.length && mutation.covered >= 1 &&
-        mutation.covered >= config.verify.mutationMinMutants &&
-        mutation.score >= config.mutationThreshold;
+        (madeUp || (mutation.covered >= minimum && mutation.score >= config.mutationThreshold));
       if (propertyOk && mutationOk) {
         achieved = 'L3';
       } else if (rank(rule.target_level) >= rank('L3')) {
@@ -178,9 +184,9 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
           if (mutation?.unavailable) reasons.push(`mutation-unavailable:${mutation.unavailable}`);
           else if (mutation?.staleScope?.length) reasons.push(`mutation-scope-stale:${mutation.staleScope.join(',')}`);
           else if (mutation === null || mutation.covered < 1) reasons.push('mutation-no-covered-mutants');
-          else if (mutation.covered < config.verify.mutationMinMutants)
+          else if (mutation.covered < minimum && !madeUp)
             reasons.push(`mutation-too-few-mutants:${mutation.covered}`);
-          else if (mutation.score < config.mutationThreshold)
+          else if (!madeUp && mutation.score < config.mutationThreshold)
             // Round down so a score just under the threshold never prints as the threshold itself.
             reasons.push(`mutation-below-threshold:${(Math.floor(mutation.score * 100) / 100).toFixed(2)}`);
         } else if (input.mutation === null && propertyOk) {
@@ -191,7 +197,6 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
     }
 
     // L4 is L3 and a proof; code a proof found wrong is wrong at any target.
-    const proof = input.proofs?.get(rule.id);
     if (achieved === 'L3' && proof?.state === 'proved') achieved = 'L4';
     const said = input.proofs && (proof || achieved === 'L3') ? proofReason(proof, rule.target_level) : null;
     if (said !== null) reasons.push(said);
@@ -220,6 +225,7 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
       mutation,
       ...(ruleCheats.length > 0 ? { cheats: ruleCheats } : {}),
       ...(proof ? { proof } : {}),
+      ...(madeUp && achieved === 'L4' ? { fewMutants: { minimum } } : {}),
     };
   });
 }

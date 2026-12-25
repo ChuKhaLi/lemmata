@@ -44,13 +44,17 @@ export async function loadLink(root: string, ruleId: string, where: Where, confi
   return source === null ? null : checkLink(root, ruleId, source, config, opts);
 }
 
-/** The function a rule's locked link calls, also when that function's own code cannot be followed; null when there is none to tell. */
+/**
+ * The function a rule's locked link calls, also when that function's own code cannot be followed; null when there is no link
+ * or the link itself is not fine. The caller has checked the lock.
+ */
 export async function linkedFunction(root: string, ruleId: string, config: Config): Promise<{ file: string; name: string } | null> {
   const source = await readLinkText(root, ruleId, 'locked');
   if (source === null) return null;
   const read = readLink(root, linkRel(ruleId, 'locked'), source, { tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs });
   const code = 'code' in read ? read.code : read.link;
-  return code ? callOf(code) : null;
+  if (!code || ('problems' in read && read.problems.some((p) => p.file === linkRel(ruleId, 'locked'))) || linkProblems(code).length > 0) return null;
+  return callOf(code);
 }
 
 /** `loadLink` for a text that need not be on disk. */

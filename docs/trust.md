@@ -13,7 +13,7 @@ spec, or the spec is wrong, code that follows the rule passes. Reading the rules
 |---|---|
 | `L2` | Every test tagged with the rule passed, and one of them reached the situation the rule is about. |
 | `L3` | `L2`, plus a property test ran on generated inputs, and the tests caught enough of the faults Stryker planted in the code. |
-| `L4` | `L3`, plus a proof: for every input in the range the report names, the function the rule is linked to answers like the rule's reference function. |
+| `L4` | `L3`, plus a proof: for every input in the range the report names, the function the rule is linked to answers like the rule's reference function. A small function may have fewer planted faults than `L3` asks for; then every one the tests reached was caught, and the report says so. |
 | `conformance`, `sites n/m` | Each site gave the expected outcome on every example that applies to it, and on every probe if the rule has a reference function; otherwise the sites agree on every probe. |
 | ⚪ `assumed` | Nothing. The rule is about something outside the repository (`external-contract`) or is a project-wide principle (`global`), and nothing checks it. |
 
@@ -28,7 +28,7 @@ inputs and planted faults, so an input nobody tried can still fail.
   range does not name it, or a list longer than the range says. Locked examples outside the range are still run.
 - **Only that function.** Nothing shows that the app calls it, or calls it with the right values.
 - **As right as the reference**, which a person read and locked, and as the link, which says how a result reads as an
-  outcome.
+  outcome. For a function with very few planted faults the tests check that reference less, so read it with more care.
 - **As right as Z3 and lemmata's reading of TypeScript.** lemmata follows a small part of the language and refuses the
   rest. Every run also runs the real code in vitest: on the locked cases, 200 inputs drawn from the range and one input
   for each path. An answer other than the reference's is wrong code; one lemmata did not expect means "not proved".
