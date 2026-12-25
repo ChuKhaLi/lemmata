@@ -1,3 +1,4 @@
+import { meaningLine } from '../conformance/prompt.js';
 import type { Rule } from '../rules/schema.js';
 
 export const LINK_SYSTEM = `You connect one rule to the function of a repository that decides it. lemmata will prove that function equal to the rule's reference for every input in a range. You write the link: a very small TypeScript file that hands the rule's input to the function and says how its result, or the error it throws, reads as an outcome.
@@ -15,17 +16,20 @@ The link must not decide anything itself; lemmata refuses a file that breaks one
 
 Outcomes are { outcome: 'accept' }, { outcome: 'reject:<code>' } or { outcome: 'value', value: ... }. Use only the outcome names given to you. A function that returns nothing and throws when it refuses gives 'accept' after the call. The file must pass TypeScript's strict check.
 
+Where you are told what the value is, give exactly that. When the function's result means something else, turn it into that with a comparison of the result and constants, e.g. value: result === null; if that is not enough, answer with "source": null.
+
 Pick the function that makes the rule's decision, not one that only calls it among other work. If none of the candidates can be linked this way (it needs something the input does not hold, does the decision in the middle of other work, or is async), answer with "source": null and say why in "reason", in one or two sentences a developer can act on. Otherwise give the whole file in "source" and leave "reason" empty.`;
 
 export type Candidate = { file: string; names: string[]; text: string };
 
-export function linkUser(rule: Rule, outcomes: string[], input: string, candidates: Candidate[], errors: Candidate[]): string {
+export function linkUser(rule: Rule, outcomes: string[], input: string, candidates: Candidate[], errors: Candidate[], meaning?: string): string {
   const pins = Object.entries(rule.pinned).map(([k, v]) => `${k}=${v}`);
   return [
     `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
     ...(pins.length > 0 ? [`Pinned values: ${pins.join(', ')}`] : []),
     '',
     `Outcomes: ${outcomes.join(', ')}`,
+    ...meaningLine(meaning),
     `type Input = ${input};`,
     '',
     ...candidates.flatMap((c) => [`Candidate ${c.names.join(', ')} in ${c.file}:`, '```ts', c.text, '```', '']),

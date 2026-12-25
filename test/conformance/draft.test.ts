@@ -53,6 +53,7 @@ async function setup(rules: Rule[] = [rule(1)], map: Record<string, string[]> = 
 const generators = { count: { type: 'integer', min: 0, max: 100, edge: [36, 37] } };
 const answer = (o: Record<string, unknown> = {}) => ({
   outcomes: ['accept', 'reject', 'reject:too-many'],
+  valueMeaning: null,
   examples: [
     { id: 'at-limit', inputJson: '{"count":36}', expect: 'accept', tolerance: null, sites: [], notApplicable: [] },
     { id: 'over', inputJson: '{"count":37}', expect: 'reject:too-many', tolerance: null, sites: ['api'], notApplicable: [] },
@@ -92,6 +93,35 @@ describe('draftCases', () => {
     expect(md).not.toContain('p6:');
     expect(r.summary).toContain('R-cover-cap-001: 3 examples, 12 probes -> .lemmata/drafts/R-cover-cap-001.cases.json');
     expect(r.summary).toMatch(/cost: \$0\.01\n$/);
+  });
+
+  const priced = (valueMeaning: string | null) => answer({
+    outcomes: ['value'], valueMeaning,
+    examples: [{ id: 'one', inputJson: '{"count":1}', expect: 'value:3', tolerance: null, sites: [], notApplicable: [] }],
+  });
+  it('keeps what a value is, on one line, and shows it in the review', async () => {
+    await setup();
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': priced('  the price\n of all covers ') }), ['R-cover-cap-001']);
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(CaseFileSchema.parse(JSON.parse(read(DRAFT))).valueMeaning).toBe('the price of all covers');
+    expect(read(REVIEW)).toContain('A value is: the price of all covers');
+  });
+  it.each([null, ' '])('without a meaning (%j) the draft is still written, and the review warns', async (meaning) => {
+    await setup();
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': priced(meaning) }), ['R-cover-cap-001']);
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(JSON.parse(read(DRAFT))).not.toHaveProperty('valueMeaning');
+    expect(read(REVIEW)).toMatch(/Nothing says what a value is: .*"valueMeaning"/);
+  });
+  it('drops a meaning no outcome needs, and shortens one that is too long', async () => {
+    await setup();
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': answer({ valueMeaning: 'unused' }) }), ['R-cover-cap-001']);
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(JSON.parse(read(DRAFT))).not.toHaveProperty('valueMeaning');
+    expect(read(REVIEW)).not.toMatch(/value is/);
+    rmSync(join(root, DRAFT));
+    await draftCases(root, deps({ 'conformance:R-cover-cap-001': priced('x'.repeat(400)) }), ['R-cover-cap-001']);
+    expect(CaseFileSchema.parse(JSON.parse(read(DRAFT))).valueMeaning).toMatch(/^x{297}\.\.\.$/);
   });
 
   it('the prompt carries the rule, its spec and the site labels, never a site command or path', async () => {

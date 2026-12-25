@@ -58,6 +58,7 @@ const WEB_HARNESS = [
 
 const answer = {
   outcomes: ['value', 'reject:negative'],
+  valueMeaning: 'the amount paid back',
   examples: [
     { id: 'under', inputJson: '{"paid":100,"asked":40}', expect: 'value:40', tolerance: null, sites: [], notApplicable: [] },
     { id: 'over', inputJson: '{"paid":100,"asked":250}', expect: 'value:100', tolerance: null, sites: [], notApplicable: [] },

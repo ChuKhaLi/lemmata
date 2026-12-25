@@ -53,6 +53,7 @@ export const GenSchema: z.ZodType<Gen> = z.lazy(() =>
   }),
 ) as z.ZodType<Gen>;
 
+export const MAX_MEANING = 300;
 const siteId = z.string().regex(SITE_ID_PATTERN, 'site id must match ^[a-z0-9][a-z0-9-]*$');
 const caseId = z.string().min(1);
 
@@ -78,6 +79,8 @@ export const CaseFileSchema = z
     protocol: z.literal(1),
     rule: z.string().regex(RULE_ID_PATTERN, 'rule must be a rule id'),
     outcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'outcome must be accept, reject, reject:<code> or value')).min(1),
+    /** What the value of a `value` outcome is, never which one an input gets: the calls for the reference and the link see it. */
+    valueMeaning: z.string().max(MAX_MEANING).regex(/^\S[^\r\n]*$/, 'valueMeaning must be one line of text').optional(),
     examples: z.array(ExampleSchema),
     probes: z
       .object({ seed: z.number().int().min(0).max(4294967295), count: count.max(MAX_PROBES, `probes.count must be at most ${MAX_PROBES}`), generators: z.record(GenSchema) })
@@ -87,6 +90,7 @@ export const CaseFileSchema = z
   })
   .strict()
   .superRefine((f, ctx) => {
+    if (f.valueMeaning !== undefined && !f.outcomes.includes('value')) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['valueMeaning'], message: 'valueMeaning needs "value" in outcomes' });
     const seen = new Set<string>();
     const ids: [string, (string | number)[]][] = [
       ...f.examples.map((e, i): [string, (string | number)[]] => [e.id, ['examples', i, 'id']]),

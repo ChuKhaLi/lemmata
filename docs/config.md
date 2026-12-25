@@ -707,6 +707,9 @@ outcome (the examples are the oracle), edit the draft, then `lemmata lock --acce
 `.lemmata/conformance/<ruleId>.cases.json`. A case set holds:
 
 - `outcomes`: the vocabulary of the rule: `accept`, `reject`, `reject:<code>`, `value`.
+- `valueMeaning` (optional, only with `value`): one line, at most 300 characters, that says what the value is, such as
+  `"true when the change may be saved"`. The models that write the reference and the link see it but not the examples,
+  so without it each may mean something else. It says what the value is, not which one an input gets.
 - `examples` (the oracle): an `input` (any JSON) and `expect`, one of the outcomes or `{ "value": <JSON>, "tolerance": <n> }`
   for a computed result (`tolerance`, optional, only on values: numbers within it are equal, at any depth; other values
   compare as canonical JSON). `sites` limits an example to some sites; `notApplicable` excludes sites, each with a reason.

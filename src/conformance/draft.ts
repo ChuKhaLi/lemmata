@@ -16,7 +16,7 @@ import { inputShape } from './inputShape.js';
 import { answerText, disagreementLine } from './lockReferences.js';
 import { CASES_SYSTEM, casesUser, REFERENCE_SYSTEM, referenceRetry, referenceUser, type SiteLabel } from './prompt.js';
 import { chooseProbes, disagreements, measureStrength, parseFor, readReference, referenceRel, type MissedMistake } from './reference.js';
-import { CaseFileSchema, caseSiteProblems, type CaseFile } from './schema.js';
+import { CaseFileSchema, caseSiteProblems, MAX_MEANING, type CaseFile } from './schema.js';
 import { caseDraftPath, loadCases } from './store.js';
 
 const NL = '\n';
@@ -32,6 +32,7 @@ const SAMPLE_PROBES = 5;
  */
 export const CasesAnswerSchema = z.object({
   outcomes: z.array(z.string()),
+  valueMeaning: z.string().nullable(),
   examples: z.array(
     z.object({
       id: z.string(),
@@ -75,7 +76,10 @@ function toCaseFile(ruleId: string, a: CasesAnswer, siteIds: string[]): { file: 
   }));
   const probes = a.probes === null ? undefined : { seed: seedOf(ruleId), count: a.probes.count, generators: json(a.probes.generatorsJson, 'probe generators') };
   if (problems.length > 0) return { problems };
-  const parsed = CaseFileSchema.safeParse({ protocol: 1, rule: ruleId, outcomes: a.outcomes, examples, ...(probes ? { probes } : {}) });
+  // Never a reason to throw a paid answer away: a person reads it in the review.
+  const said = a.outcomes.includes('value') ? (a.valueMeaning ?? '').replace(/\s+/g, ' ').trim() : '';
+  const valueMeaning = said.length > MAX_MEANING ? `${said.slice(0, MAX_MEANING - 3)}...` : said;
+  const parsed = CaseFileSchema.safeParse({ protocol: 1, rule: ruleId, outcomes: a.outcomes, ...(valueMeaning === '' ? {} : { valueMeaning }), examples, ...(probes ? { probes } : {}) });
   if (!parsed.success) {
     return {
       problems: parsed.error.issues.map((i) => (i.code === 'unrecognized_keys' ? `unknown key(s) ${i.keys.join(', ')}` : `${i.path.join('.')}: ${i.message}`)),
@@ -170,6 +174,11 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
     '',
     `${f.examples.length} examples · ${f.probes ? `${f.probes.count} probes (seed ${f.probes.seed})` : 'no probes'} · outcomes ${f.outcomes.join(', ')} · cost $${costUsd.toFixed(2)}`,
     '',
+    ...(!f.outcomes.includes('value')
+      ? []
+      : f.valueMeaning !== undefined
+        ? [`A value is: ${f.valueMeaning}. Check that the examples, the reference and the link all mean this.`, '']
+        : ['Nothing says what a value is: the examples, the reference and the link may each mean something else. Add one line to the case file, such as `"valueMeaning": "true when the change may be saved"`.', '']),
     ...(reference?.top ?? []),
     '## Examples',
     '',
@@ -260,7 +269,7 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
       lines.push(`${id}: no reference drafted: ${shape.problem}`);
       return review({ top: ['## No reference function', '', shape.problem, ''], bottom: [] });
     }
-    const user = referenceUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, file.outcomes, shape.type);
+    const user = referenceUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, file.outcomes, shape.type, file.valueMeaning);
     const ask = async (label: string, text: string): Promise<{ source: string; problems: string[] }> => {
       const { data } = await deps.llm.call({ label, system: REFERENCE_SYSTEM, user: text, schema: ReferenceAnswerSchema });
       const source = data.source.trimEnd() + NL;

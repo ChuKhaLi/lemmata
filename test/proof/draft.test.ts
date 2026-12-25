@@ -16,6 +16,7 @@ const LINK = "import { Neg, refund } from '../../src/refund.js';\ntype Input = {
 const REFERENCE = "type Input = { asked: number; paid: number };\ntype Outcome = { outcome: 'reject:neg' } | { outcome: 'value'; value: number };\nexport function reference(input: Input): Outcome {\n  // SECRET-REFERENCE-LINE\n  if (input.asked < 0) return { outcome: 'reject:neg' };\n  return { outcome: 'value', value: Math.min(input.asked, input.paid) };\n}\n";
 const CASES = {
   outcomes: ['value', 'reject:neg'],
+  valueMeaning: 'the amount paid back, in cents',
   examples: [
     { id: 'secret-example', inputJson: '{"paid":5,"asked":9}', expect: 'value:5', tolerance: null, sites: [], notApplicable: [] },
     { id: 'below', inputJson: '{"paid":5,"asked":-1}', expect: 'reject:neg', tolerance: null, sites: [], notApplicable: [] },
@@ -69,6 +70,7 @@ describe('proof draft', () => {
     for (const s of ['A refund is never more than what was paid', 'src/refund.ts', "throw new Neg('neg')", 'reject:neg', 'asked: number']) expect(text).toContain(s);
     for (const s of ['SECRET-REFERENCE-LINE', 'secret-example']) expect(text).not.toContain(s);
     expect(calls[1]!.user).not.toContain('Neg');
+    for (const c of [calls[1]!, link]) expect(c.user).toContain('value is: the amount paid back, in cents');
   });
 
   it('the call for the cases sees the parameters and types of the function, not what it does', async () => {

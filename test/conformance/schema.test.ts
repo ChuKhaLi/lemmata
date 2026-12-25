@@ -202,6 +202,15 @@ describe('CaseFileSchema', () => {
   });
 });
 
+describe('valueMeaning', () => {
+  const file = (outcomes: string[], valueMeaning: unknown) => ({ protocol: 1, rule: 'R-a-001', outcomes, valueMeaning, examples: [] });
+  it('is one short line, for a rule with a value', () => {
+    expect(CaseFileSchema.safeParse(file(['accept', 'value'], 'true when it may be saved')).success).toBe(true);
+    for (const bad of ['', ' x', 'two\nlines', 'x'.repeat(301), 3]) expect(CaseFileSchema.safeParse(file(['value'], bad)).success, String(bad)).toBe(false);
+    expect(CaseFileSchema.safeParse(file(['accept', 'reject'], 'nothing')).success).toBe(false);
+  });
+});
+
 describe('GenSchema', () => {
   it('accepts nested generators', () => {
     const g = {

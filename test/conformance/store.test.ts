@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { caseDraftPath, casesHash, casesPath, canonicalJson, handedCases, loadCases } from '../../src/conformance/store.js';
-import type { CaseFile } from '../../src/conformance/schema.js';
+import { CaseFileSchema, type CaseFile } from '../../src/conformance/schema.js';
 
 let root: string;
 beforeEach(async () => {
@@ -76,6 +77,16 @@ describe('canonicalJson and casesHash', () => {
     expect(casesHash(reordered)).toBe(casesHash(file));
     expect(casesHash(file)).toMatch(/^[0-9a-f]{64}$/);
     expect(casesHash({ ...file, outcomes: ['reject', 'accept'] })).not.toBe(casesHash(file));
+  });
+});
+
+describe('valueMeaning', () => {
+  const old = { protocol: 1, rule: 'R-a-001', outcomes: ['value'], examples: [{ id: 'a', input: 1, expect: { value: 1 } }] };
+  it('is part of the hash and is handed to a harness; a file without it keeps its hash', () => {
+    const [before, after] = [CaseFileSchema.parse(old), CaseFileSchema.parse({ ...old, valueMeaning: 'the price' })];
+    expect(casesHash(before)).toBe(createHash('sha256').update(canonicalJson(old)).digest('hex'));
+    expect(casesHash(after)).not.toBe(casesHash(before));
+    expect(JSON.parse(handedCases(after).bytes.toString('utf8'))).toMatchObject({ valueMeaning: 'the price' });
   });
 });
 

@@ -176,7 +176,7 @@ async function askLink(root: string, config: Config, llm: LlmClient, t: Target, 
   const { id } = t.rule;
   const shape = inputShape(cases);
   if ('problem' in shape) return { none: [shape.problem] };
-  const user = linkUser(t.rule, cases.outcomes, shape.type, t.candidates, t.errors);
+  const user = linkUser(t.rule, cases.outcomes, shape.type, t.candidates, t.errors, cases.valueMeaning);
   let problems: string[] = [];
   let extra = again ? linkRetry(again.source, [again.said]) : '';
   for (const label of again ? [`link:${id}:error`] : [`link:${id}`, `link:${id}:retry`]) {

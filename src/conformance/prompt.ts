@@ -5,6 +5,7 @@ export const CASES_SYSTEM = `You write the shared test cases for one rule that s
 Outcomes:
 - "outcomes" lists the outcomes this rule uses: "accept", "reject", "reject:<code>" (a short reason code, e.g. reject:too-long) or "value" (the rule computes a result).
 - An example's "expect" is one of those outcomes, or "value:<JSON>" for a computed result (then list "value" in outcomes; give "tolerance" for floating-point results, else null).
+- "valueMeaning" says in one short sentence what that result is, with its unit, e.g. "the amount paid back, in cents" or "true when the change may be saved, false when it is refused"; null without "value". Others write code from this sentence without seeing your examples, so every example must fit it. Say only what the result is: never when it is which, no limits and no example values.
 - Prefer reason codes where the rule has distinct ways to reject; a site that only knows accept/reject (a form, say) maps the codes down, so an example may also expect plain "reject" with "sites" naming only such sites.
 
 Examples (the oracle; a person reviews them):
@@ -36,13 +37,17 @@ Conditions must be true or false, never a number or text: write "text.length > 0
 
 Where the spec leaves something open, take the plainest reading and say so in a one-line comment. Answer with the whole file in "source".`;
 
-export function referenceUser(rule: Rule, spec: { path: string; text: string }, outcomes: string[], input: string): string {
+/** For everyone who writes code that gives or reads the rule's value. */
+export const meaningLine = (meaning: string | undefined): string[] => (meaning === undefined ? [] : [`What the value is: ${meaning}`]);
+
+export function referenceUser(rule: Rule, spec: { path: string; text: string }, outcomes: string[], input: string, meaning?: string): string {
   const pins = Object.entries(rule.pinned).map(([k, v]) => `${k}=${v}`);
   return [
     `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
     ...(pins.length > 0 ? [`Pinned values: ${pins.join(', ')}`] : []),
     '',
     `Outcomes: ${outcomes.join(', ')}`,
+    ...meaningLine(meaning),
     `type Input = ${input};`,
     '',
     `Its spec, ${spec.path}:`,
