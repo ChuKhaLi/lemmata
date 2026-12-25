@@ -151,7 +151,10 @@ export function proofLines(id: string, p: ProofStatus, opts: { checked: boolean 
   const lines: string[] = [];
   const found = p.proof;
   if (found?.result === 'proved') {
-    const missing = p.missingFields.length > 0 ? [`a missing field is not covered: ${p.missingFields.join(', ')}`] : [];
+    const missing = [
+      ...(p.missingFields.length > 0 ? [`a missing field is not covered: ${p.missingFields.join(', ')}`] : []),
+      ...(p.missingNulls.length > 0 ? [`null is not covered: ${p.missingNulls.join(', ')}`] : []),
+    ];
     lines.push('', esc(`Proof: ${fn} = the reference, for every input with:`), '', ...[...p.range, ...missing].map((l) => `- ${esc(l)}`), '', esc(`Outcomes reached: ${found.outcomes.join(', ')} · ${found.paths} path${found.paths === 1 ? '' : 's'}`));
   } else if (found?.result === 'wrong') {
     lines.push('', esc(`Proof: ${fn} differs from the reference`), '', `- ${esc(`input ${json(found.input)} · code: ${gotText(found.code)} · reference: ${gotText(found.reference)}${opts.checked ? ' (confirmed by running the code)' : ''}`)}`);

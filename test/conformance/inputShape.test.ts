@@ -12,6 +12,15 @@ describe('inputShape', () => {
       type: '{ "a-b"?: boolean; lines: { qty: number }[]; note?: string; role: "a" | "b" | null }',
     });
   });
+  it('says null once for a nullable generator, also inside lists and objects', () => {
+    const maybe = (of: unknown) => ({ type: 'nullable', of });
+    const generators = { note: maybe({ type: 'string' }), xs: { type: 'array', items: maybe({ type: 'boolean' }) }, prev: maybe({ type: 'object', fields: { n: maybe({ type: 'integer', min: 0, max: 1 }) } }) };
+    expect(inputShape(file([{ note: null, xs: [null], prev: null }], generators))).toEqual({ type: '{ note: string | null; prev: { n: number | null } | null; xs: (boolean | null)[] }' });
+  });
+  it('a null inside a value does not make the value itself null', () => {
+    const generators = { o: { type: 'object', fields: { a: { type: 'boolean' } } } };
+    expect(inputShape(file([{ o: { a: true } }, { o: { a: null } }, { o: { a: 'x' } }], generators))).toEqual({ type: '{ o: { a: boolean } }' });
+  });
   it('reads the examples when there are no generators', () => {
     expect(inputShape(file([{ xs: [1, null], o: { a: 1 } }, { xs: [], o: { a: 'x', b: 1 } }]))).toEqual({ type: '{ o: { a: number | string; b?: number }; xs: (null | number)[] }' });
     expect(inputShape(file(['a', 'b']))).toEqual({ type: 'string' });

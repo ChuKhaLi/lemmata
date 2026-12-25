@@ -10,7 +10,7 @@ import type { Rule } from '../../src/rules/schema.js';
 const config = { blockOn: ['money'], maxPropertySkipRatio: 0.5, mutationThreshold: 0.8, verify: { mutationMinMutants: 1 } } as unknown as Config;
 const rule = (over: Partial<Rule> = {}): Rule => ({ id: 'R-a-001', statement: 'Pay at most what was paid', source: { file: 'spec.md', line: 1 }, kind: 'limit', criticality: 'money', pinned: {}, target_level: 'L4', witness: null, ...over });
 const FN = { file: 'src/refund.ts', name: 'refund' };
-const base = { fn: FN, range: ['paid: whole numbers 0 to 1,000,000', 'asked: whole numbers -1,000 to 1,000,000'], missingFields: [], example: null };
+const base = { fn: FN, range: ['paid: whole numbers 0 to 1,000,000', 'asked: whole numbers -1,000 to 1,000,000'], missingFields: [], missingNulls: [], example: null };
 const proved: ProofStatus = { ...base, state: 'proved', proof: { result: 'proved', paths: 5, outcomes: ['value', 'reject:negative'], samples: [], failedCases: [] } };
 const wrong: ProofStatus = {
   ...base, state: 'wrong', example: { id: 'proof-1', input: { paid: 0, asked: 0 }, expect: { value: 0 } },
@@ -91,6 +91,9 @@ describe('reporting a proof', () => {
   });
   it('a field that may be missing is not covered', () => {
     expect(report({ ...proved, missingFields: ['note'] })).toContain('- a missing field is not covered: note');
+  });
+  it('a null of the examples that the range does not hold is said', () => {
+    expect(report({ ...proved, missingNulls: ['prev', 'xs[].note'] })).toContain('- null is not covered: prev, xs[].note');
   });
   it('wrong: the input, both answers and the example to add', () => {
     expect(report(wrong)).toContain([

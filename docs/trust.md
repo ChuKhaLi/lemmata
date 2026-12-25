@@ -24,8 +24,8 @@ inputs and planted faults, so an input nobody tried can still fail.
 
 `Proof: refund (src/refund.ts) = the reference, for every input with: ...` means exactly that, no more:
 
-- **Only the listed range.** Whole numbers only: nothing is said about fractions, a field that is missing, or a list
-  longer than the range says. Locked examples outside the range are still run.
+- **Only the listed range.** Whole numbers only: nothing is said about fractions, a field that is missing, null where the
+  range does not name it, or a list longer than the range says. Locked examples outside the range are still run.
 - **Only that function.** Nothing shows that the app calls it, or calls it with the right values.
 - **As right as the reference**, which a person read and locked, and as the link, which says how a result reads as an
   outcome.

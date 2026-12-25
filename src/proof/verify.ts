@@ -1,7 +1,7 @@
 import type { LanguageAdapter } from '../adapters/types.js';
 import type { Config } from '../config.js';
 import { lockedReference, readReference } from '../conformance/reference.js';
-import type { CaseFile, Expected } from '../conformance/schema.js';
+import type { CaseFile, Expected, Gen } from '../conformance/schema.js';
 import { loadCases } from '../conformance/store.js';
 import type { RuleSet } from '../rules/schema.js';
 import { activeRules, type SupersedeState } from '../rules/supersede.js';
@@ -10,7 +10,7 @@ import { checkProofs, type CheckItem, type Checked } from './check.js';
 import { linkedRules, loadLink, readLinkText } from './link.js';
 import { callOf } from './linkRules.js';
 import type { ProofResult } from './prove.js';
-import { rangeLines } from './range.js';
+import { inRange, rangeLines } from './range.js';
 import { referenceCode } from './read.js';
 import { runProofs, type ProofJob, type RunDeps } from './run.js';
 import type { Code } from './tree.js';
@@ -25,13 +25,15 @@ export type ProofStatus = {
   range: string[];
   /** Input fields that some example leaves out; no range does. */
   missingFields: string[];
+  /** Where some example holds null and the range does not. */
+  missingNulls: string[];
   /** The difference found as an example to add; its expected outcome is the reference's. */
   example: { id: string; input: unknown; expect: Expected } | null;
   proof: Checked | null;
 };
 
 type Item = CheckItem & { unavailable?: string };
-const bare = { fn: null, range: [], missingFields: [], example: null, proof: null };
+const bare = { fn: null, range: [], missingFields: [], missingNulls: [], example: null, proof: null };
 
 /** Proves every active rule that has a locked link. A broken case file or reference stops the run, as it does for sites. */
 export async function proveRules(
@@ -91,6 +93,7 @@ export function statusOf(cases: CaseFile, code: Code | null, proof: Checked, una
     fn: code && callOf(code),
     range: rangeLines(cases.probes?.generators ?? {}, code?.maxItems ?? null),
     missingFields: missingFields(cases),
+    missingNulls: uncoveredNulls(cases),
     example: exampleOf(proof, cases),
     proof,
   };
@@ -103,6 +106,24 @@ function exampleOf(proof: Checked, cases: CaseFile): ProofStatus['example'] {
   while (taken.has(`proof-${n}`)) n++;
   const { outcome, value } = proof.reference;
   return { id: `proof-${n}`, input: proof.input, expect: outcome === 'value' ? { value } : outcome };
+}
+
+/** Where an example holds null and no input of the range does, such as `prev` or `xs[].note`. */
+export function uncoveredNulls(cases: CaseFile): string[] {
+  const out = new Set<string>();
+  const fields = (gens: Record<string, Gen>, v: unknown, prefix: string): void => {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) return;
+    for (const [f, x] of Object.entries(v)) if (Object.hasOwn(gens, f)) look(gens[f]!, x, prefix + f);
+  };
+  const look = (g: Gen, v: unknown, at: string): void => {
+    if (v === null) {
+      if (!inRange({ v: g }, null, { v })) out.add(at);
+    } else if (g.type === 'nullable') look(g.of, v, at);
+    else if (g.type === 'object') fields(g.fields, v, `${at}.`);
+    else if (g.type === 'array' && Array.isArray(v)) for (const x of v) look(g.items, x, `${at}[]`);
+  };
+  for (const e of cases.examples) fields(cases.probes?.generators ?? {}, e.input, '');
+  return [...out];
 }
 
 function missingFields(cases: CaseFile): string[] {

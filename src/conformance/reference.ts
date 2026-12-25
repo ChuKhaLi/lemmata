@@ -426,6 +426,8 @@ function fits(g: Gen, v: unknown): boolean {
       return isRecord(v) && Object.keys(v).every((k) => Object.hasOwn(g.fields, k)) && Object.entries(g.fields).every(([k, f]) => Object.hasOwn(v, k) && fits(f, v[k]));
     case 'array':
       return Array.isArray(v) && v.length >= (g.minItems ?? 0) && v.length <= Math.max(g.minItems ?? 0, g.maxItems ?? 4) && v.every((x) => fits(g.items, x));
+    case 'nullable':
+      return v === null || fits(g.of, v);
   }
 }
 

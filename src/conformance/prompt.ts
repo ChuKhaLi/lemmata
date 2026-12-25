@@ -15,7 +15,7 @@ Examples (the oracle; a person reviews them):
 - Every site must be reached by at least one example. Use only the site ids shown to you. Case ids are short, unique and readable.
 
 Probes (no expected outcome; every site must agree on them):
-- "generatorsJson" is a JSON object, one generator per input field, matching the shape of the example inputs. Generators: {"type":"string","minLength","maxLength","chars":"alnum|ascii|unicode|email","edge":[...]}, {"type":"integer","min","max","edge":[...]}, {"type":"number","min","max","edge":[...]}, {"type":"boolean"}, {"type":"enum","values":[...]}, {"type":"object","fields":{...}}, {"type":"array","items":<generator>,"minItems","maxItems"}, {"type":"const","value":...}. Optional keys may be left out; put the rule's boundaries in "edge".
+- "generatorsJson" is a JSON object, one generator per input field, matching the shape of the example inputs. Generators: {"type":"string","minLength","maxLength","chars":"alnum|ascii|unicode|email","edge":[...]}, {"type":"integer","min","max","edge":[...]}, {"type":"number","min","max","edge":[...]}, {"type":"boolean"}, {"type":"enum","values":[...]}, {"type":"object","fields":{...}}, {"type":"array","items":<generator>,"minItems","maxItems"}, {"type":"const","value":...}, {"type":"nullable","of":<generator>} for a value that may also be null. Optional keys may be left out; put the rule's boundaries in "edge".
 - "count" is how many probe inputs to make, 20 to 100. Use null for probes only when the input cannot be generated.`;
 
 export const REFERENCE_SYSTEM = `You write the reference function for one rule: a short TypeScript function that says exactly what the rule means. It is the measure that every real implementation is compared with, and a person reads it line by line. Clear beats clever: follow the wording and order of the rule, use its pinned values as named constants, and add nothing the spec does not say.
@@ -73,7 +73,7 @@ export function casesUser(rule: Rule, spec: { path: string; text: string }, site
       ? ['Sites implementing it:', ...sites.map((s) => `- ${s.id}: ${s.label}`)]
       : [
           'It has no sites: the cases are for one function of the repo, so leave "sites" and "notApplicable" empty in every example.',
-          'The probe generators matter more than usual here: the function will be proved right for every input they can make. Always give them, make them as wide as the rule is meant to hold, and use no "number" generator: only whole numbers can be proved.',
+          'The probe generators matter more than usual here: the function will be proved right for every input they can make. Always give them, make them as wide as the rule is meant to hold, give every field that can be null a "nullable" generator, or null is left out of the proof, and use no "number" generator: only whole numbers can be proved.',
         ]),
     '',
     `Its spec, ${spec.path}:`,

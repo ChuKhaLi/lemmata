@@ -41,6 +41,22 @@ describe('expandProbes', () => {
     expect((out[0]!.input as { age: number }).age).toBe(0);
   });
 
+  it('makes null an edge at any depth, and draws both null and the rest', () => {
+    const g: Record<string, Gen> = {
+      prev: { type: 'nullable', of: { type: 'object', fields: { age: { type: 'integer', min: 1, max: 9, edge: [9] } } } },
+      xs: { type: 'array', minItems: 2, items: { type: 'object', fields: { note: { type: 'nullable', of: { type: 'string', minLength: 1 } } } } },
+    };
+    const xs = [{ note: 'a' }, { note: 'a' }];
+    expect(expandProbes({ seed: 1, count: 3, generators: g }).map((p) => p.input)).toEqual([
+      { prev: null, xs }, { prev: { age: 9 }, xs }, { prev: { age: 9 }, xs: [{ note: null }, { note: 'a' }] },
+    ]);
+    const drawn = expandProbes({ seed: 1, count: 60, generators: g }).slice(3).map((p) => (p.input as { prev: unknown }).prev);
+    expect(drawn.some((x) => x === null) && drawn.some((x) => x !== null)).toBe(true);
+  });
+  it('a list that holds nothing has no null to show', () => {
+    const g: Record<string, Gen> = { xs: { type: 'array', maxItems: 0, items: { type: 'nullable', of: { type: 'boolean' } } } };
+    expect(expandProbes({ seed: 1, count: 2, generators: g }).map((p) => p.input)).toEqual([{ xs: [] }, { xs: [] }]);
+  });
   it('makes email strings with exactly one @', () => {
     for (const p of expandProbes({ seed: 3, count: 50, generators })) {
       const mail = (p.input as { mail: string }).mail;

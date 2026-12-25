@@ -49,6 +49,9 @@ const TRIES: Record<string, Try> = {
   capped: CART('export const maxItems = 3;'),
   sameNames: same("return input['a.b'] === input.a.b;", { 'a.b': int(0, 9), a: { type: 'object', fields: { b: int(0, 9) } } }, 'return true;'),
   sameItem: same("return input['xs[0]'] === input.xs[0];", { 'xs[0]': int(0, 9), xs: { type: 'array', items: int(0, 9), minItems: 1, maxItems: 1 } }, 'return true;'),
+  newTree: same('return input.prev === null ? 0 : input.prev.n ?? 7;', { prev: { type: 'nullable', of: { type: 'object', fields: { n: { type: 'nullable', of: int(1, 9) } } } } },
+    'if (input.prev === null) { return 0; } if (input.prev.n === null) { return 7; } return input.prev.n;'),
+  nullMissed: same('return input.xs[0] === null ? 1 : 0;', { xs: { type: 'array', minItems: 1, maxItems: 1, items: { type: 'nullable', of: { type: 'boolean' } } } }, 'return 0;'),
   gate: same("return input.status === 'live' || (input.status === 'new' && input.admin);", { status: { type: 'enum', values: ['live', 'new', 'off'] }, admin: { type: 'boolean' } },
     "if (input.status === 'new') { return input.admin; } return input.status === 'live';"),
 };
@@ -63,7 +66,7 @@ beforeAll(async () => {
 }, 120_000);
 
 describe('proofs', () => {
-  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate'])('%s: proved', (id) => {
+  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate', 'newTree'])('%s: proved', (id) => {
     expect(got.get(id)).toMatchObject({ result: 'proved' });
   });
   it('says which outcomes it reached and gives an input for each path', () => {
@@ -80,6 +83,7 @@ describe('proofs', () => {
     ['backslash', (x) => x.s === 'A' || x.s === '\\u{41}'],
     ['joined', (x) => x.s !== x.t],
     ['nullOrMissing', () => true],
+    ['nullMissed', (x) => x.xs[0] === null],
     ['sameNames', (x) => x['a.b'] !== x.a.b],
     ['sameItem', (x) => x['xs[0]'] !== x.xs[0]],
   ])('%s: a difference, with the input that shows it', (id, shows) => {

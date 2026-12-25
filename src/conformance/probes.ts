@@ -77,6 +77,8 @@ function randomValue(g: Gen, rnd: () => number): unknown {
       const len = between(rnd, min, Math.max(min, g.maxItems ?? 4));
       return Array.from({ length: len }, () => randomValue(g.items, rnd));
     }
+    case 'nullable':
+      return rnd() < 0.25 ? null : randomValue(g.of, rnd);
   }
 }
 
@@ -88,7 +90,7 @@ function randomObject(g: ObjectGen, rnd: () => number): Record<string, unknown> 
 }
 
 /** What a field takes while another field is being pushed to an edge value. */
-function firstValue(g: Gen): unknown {
+export function firstValue(g: Gen): unknown {
   switch (g.type) {
     case 'string':
       if (g.edge && g.edge.length > 0) return g.edge[0];
@@ -107,6 +109,8 @@ function firstValue(g: Gen): unknown {
       return firstObject(g);
     case 'array':
       return Array.from({ length: g.minItems ?? 0 }, () => firstValue(g.items));
+    case 'nullable':
+      return firstValue(g.of);
   }
 }
 
@@ -115,6 +119,10 @@ function firstObject(g: ObjectGen): Record<string, unknown> {
   for (const name of Object.keys(g.fields).sort()) setOwn(out, name, firstValue(g.fields[name]!));
   return out;
 }
+
+/** Whether a value this generator makes can hold null through a `nullable`. */
+const holdsNullable = (g: Gen): boolean =>
+  g.type === 'nullable' || (g.type === 'object' ? Object.values(g.fields).some(holdsNullable) : g.type === 'array' && holdsNullable(g.items));
 
 /** Every value this generator takes at an edge, in order; objects vary one field at a time. */
 function edgeValues(g: Gen): unknown[] {
@@ -133,6 +141,14 @@ function edgeValues(g: Gen): unknown[] {
         }
       }
       return out;
+    }
+    case 'nullable':
+      return [null, ...edgeValues(g.of)];
+    case 'array': {
+      // Only for lists that can hold null: the probes of every other case set are locked as they are.
+      if (!holdsNullable(g.items) || g.maxItems === 0) return [];
+      const rest = Array.from({ length: Math.max(0, (g.minItems ?? 0) - 1) }, () => firstValue(g.items));
+      return edgeValues(g.items).map((edge) => [edge, ...rest]);
     }
     default:
       return [];

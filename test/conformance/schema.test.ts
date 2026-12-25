@@ -227,6 +227,12 @@ describe('GenSchema', () => {
     expect(GenSchema.safeParse({ type: 'const' }).success).toBe(false);
   });
 
+  it('takes "or null" around any generator, and needs to know what else', () => {
+    expect(GenSchema.safeParse({ type: 'array', items: { type: 'object', fields: { a: { type: 'nullable', of: { type: 'integer', min: 0, max: 1 } } } } }).success).toBe(true);
+    expect(GenSchema.safeParse({ type: 'nullable' }).success).toBe(false);
+    expect(GenSchema.safeParse({ type: 'nullable', of: { type: 'integer', min: 5, max: 1 } }).success).toBe(false);
+  });
+
   it('refuses inverted or non-finite bounds', () => {
     expect(GenSchema.safeParse({ type: 'integer', min: 5, max: 1 }).success).toBe(false);
     expect(GenSchema.safeParse({ type: 'number', min: 2, max: 1 }).success).toBe(false);

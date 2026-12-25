@@ -16,9 +16,9 @@ export function inputShape(file: CaseFile): { type: string } | { problem: string
       const values = records.filter((r) => Object.hasOwn(r, name)).map((r) => r[name]);
       const type = Object.hasOwn(generators, name) ? ofGenerator(generators[name]!, name) : ofValues(values, name);
       // An example may still hold what the generator never makes.
-      const seen = values.length > 0 ? ofValues(values, name) : null;
-      const extra = [...(seen?.split(' | ') ?? [])].filter((x) => x === 'null');
-      return `${key(name)}${values.length < records.length ? '?' : ''}: ${[...new Set([type, ...extra])].join(' | ')}`;
+      if (values.length > 0) ofValues(values, name); // refuses fractions
+      const extra = Object.hasOwn(generators, name) && !takesNull(generators[name]!) && values.includes(null) ? ' | null' : '';
+      return `${key(name)}${values.length < records.length ? '?' : ''}: ${type}${extra}`;
     });
     return { type: `{ ${fields.join('; ')} }` };
   } catch (e) {
@@ -33,6 +33,8 @@ class Fraction extends Error {
   }
 }
 
+/** Whether the type of what a generator makes already says null. */
+const takesNull = (g: Gen): boolean => g.type === 'nullable' || (g.type === 'enum' && g.values.includes(null)) || (g.type === 'const' && g.value === null);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const key = (name: string): string => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name));
 const list = (type: string): string => (type.includes(' | ') ? `(${type})[]` : `${type}[]`);
@@ -56,6 +58,8 @@ function ofGenerator(g: Gen, at: string): string {
       return `{ ${Object.keys(g.fields).sort().map((k) => `${key(k)}: ${ofGenerator(g.fields[k]!, `${at}.${k}`)}`).join('; ')} }`;
     case 'array':
       return list(ofGenerator(g.items, `${at}[]`));
+    case 'nullable':
+      return `${ofGenerator(g.of, at)}${takesNull(g.of) ? '' : ' | null'}`;
   }
 }
 

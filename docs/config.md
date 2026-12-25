@@ -711,7 +711,7 @@ outcome (the examples are the oracle), edit the draft, then `lemmata lock --acce
   for a computed result (`tolerance`, optional, only on values: numbers within it are equal, at any depth; other values
   compare as canonical JSON). `sites` limits an example to some sites; `notApplicable` excludes sites, each with a reason.
 - `probes`: generators (`string`, `integer`, `number`, `boolean`, `enum`, `object`, `array`, `const`, with ranges and
-  `edge` values), a `seed` (drafted from the rule id) and a `count` (at most 1000). `lock --accept` expands them into
+  `edge` values; `{"type": "nullable", "of": <generator>}` is null or what the other one makes), a `seed` (drafted from the rule id) and a `count` (at most 1000). `lock --accept` expands them into
   `probeInputs`: edge values first, then random inputs, the same on every machine. Generated string lengths count UTF-16
   code units. A probe has no expected outcome; every site it applies to must agree on it.
 
@@ -880,8 +880,9 @@ or list, packages, `process`. The reason names the first place, for example
 `src/rewards.ts:87 uses .filter(...); move the decision into a function without callbacks`: pull the decision out into a
 small function and link that.
 
-**Range.** Whole numbers, texts, yes/no, fixed values, objects and lists, as the generators make them; a `number` generator
-cannot be proved. Every number on the way must stay exact (within `Number.MAX_SAFE_INTEGER`), so give amounts a real
+**Range.** Whole numbers, texts, yes/no, fixed values, objects, lists and null, as the generators make them; a `number` generator
+cannot be proved. Null is covered only where a `nullable` generator (or an `enum` or `const` holding null) says so; where an
+example has null and the range has not, the report says `null is not covered: prev`. Every number on the way must stay exact (within `Number.MAX_SAFE_INTEGER`), so give amounts a real
 maximum. Each list item multiplies the paths, so long lists end as "not proved". `export const maxItems = 3;` in the link
 caps lists for the proof alone; the report then says `lists up to 3 (the probes go to 30)`.
 

@@ -31,6 +31,7 @@ export function rangeProblem(file: CaseFile): string | null {
       case 'const': return fraction(g.value) ? `${at} has a fraction; fractions cannot be proved yet` : null;
       case 'object': return first(g.fields, (f) => `${at}.${f}`);
       case 'array': return look(g.items, `${at}[]`);
+      case 'nullable': return look(g.of, at);
       default: return null;
     }
   };
@@ -89,6 +90,7 @@ export async function makeInput(gens: Gens, maxItems: number | null, path: Path)
         return undefined;
       }
       case 'object': return fields(g.fields, `${name}.`);
+      case 'nullable': return (await path.decide(fresh('bool'))) ? null : make(g.of, name);
       case 'array': {
         const [min, max] = listLength(g, maxItems);
         if (max < min) throw new Stopped(`the range holds no input: ${name} has at least ${min} items and maxItems is ${maxItems}`, null, 'limit');
@@ -130,6 +132,7 @@ export function inRange(gens: Gens, maxItems: number | null, input: unknown): bo
         const [min, max] = listLength(g, maxItems);
         return Array.isArray(v) && v.length >= min && v.length <= max && v.every((x) => has(g.items, x));
       }
+      case 'nullable': return v === null || has(g.of, v);
     }
   };
   const fields = (all: Gens, v: unknown): boolean =>
@@ -144,21 +147,25 @@ const KINDS = { alnum: 'letters and digits', ascii: 'ASCII characters', email: '
 /** The range in words, one line per field; a proof is never shown without it. */
 export function rangeLines(gens: Gens, maxItems: number | null): string[] {
   const out: string[] = [];
-  const tell = (g: Gen, at: string): void => {
+  const tell = (g: Gen, at: string, also = ''): void => {
     const beside = (edge: unknown[]): string => (edge.length === 0 ? '' : `, or ${edge.map((e) => (typeof e === 'number' ? number(e) : JSON.stringify(e))).join(', ')}`);
     const outside = (g.type === 'integer' || g.type === 'string') && g.edge ? (g.edge as (string | number)[]).filter((e) => !inRange({ x: { ...g, edge: [] } as Gen }, null, { x: e })) : [];
     switch (g.type) {
-      case 'integer': out.push(`${at}: whole numbers ${number(g.min)} to ${number(g.max)}${beside(outside)}`); break;
-      case 'number': out.push(`${at}: fractions, which are not covered`); break;
-      case 'string': out.push(`${at}: texts of ${textLength(g).join(' to ')} ${KINDS[g.chars ?? 'alnum']}${beside(outside)}`); break;
-      case 'boolean': out.push(`${at}: true or false`); break;
-      case 'enum': out.push(`${at}: ${g.values.map((v) => JSON.stringify(v)).join(', ')}`); break;
-      case 'const': out.push(`${at}: always ${JSON.stringify(g.value)}`); break;
-      case 'object': for (const [f, x] of Object.entries(g.fields)) tell(x, `${at}.${f}`); break;
+      case 'integer': out.push(`${at}: whole numbers ${number(g.min)} to ${number(g.max)}${beside(outside)}${also}`); break;
+      case 'number': out.push(`${at}: fractions, which are not covered${also}`); break;
+      case 'string': out.push(`${at}: texts of ${textLength(g).join(' to ')} ${KINDS[g.chars ?? 'alnum']}${beside(outside)}${also}`); break;
+      case 'boolean': out.push(`${at}: true or false${also}`); break;
+      case 'enum': out.push(`${at}: ${g.values.map((v) => JSON.stringify(v)).join(', ')}${also}`); break;
+      case 'const': out.push(`${at}: always ${JSON.stringify(g.value)}${also}`); break;
+      case 'object':
+        if (also !== '') out.push(`${at}: null, or an object`);
+        for (const [f, x] of Object.entries(g.fields)) tell(x, `${at}.${f}`);
+        break;
+      case 'nullable': tell(g.of, at, ', or null'); break;
       case 'array': {
         const [min, max] = listLength(g, maxItems);
         const [, full] = listLength(g, null);
-        out.push(`${at}: lists ${min === 0 ? 'up to' : `of ${min} to`} ${max}${max < full ? ` (the probes go to ${full})` : ''}`);
+        out.push(`${at}: lists ${min === 0 ? 'up to' : `of ${min} to`} ${max}${max < full ? ` (the probes go to ${full})` : ''}${also}`);
         tell(g.items, `${at}[]`);
       }
     }
