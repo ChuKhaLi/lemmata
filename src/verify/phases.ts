@@ -282,15 +282,16 @@ export async function mutationPhase(
 }
 
 /** What a proof is held against when a rule has few mutants. The comment is matched as Stryker matches it. */
-function perFunction(root: string, counts: FunctionCounts, targets: ReadonlySet<string>): Pick<MutationScore, 'byFunction' | 'disabled'> {
-  const disabled = [...targets].sort().filter((f) => {
+function perFunction(root: string, counts: FunctionCounts, targets: ReadonlySet<string>): Pick<MutationScore, 'byFunction' | 'files' | 'disabled'> {
+  const files = [...targets].sort();
+  const disabled = files.filter((f) => {
     try {
       return /(\/\/|\/\*)\s?Stryker disable/.test(readFileSync(path.join(root, f), 'utf8'));
     } catch {
       return false;
     }
   });
-  return { byFunction: counts, ...(disabled.length > 0 ? { disabled } : {}) };
+  return { byFunction: counts, files, ...(disabled.length > 0 ? { disabled } : {}) };
 }
 
 /** The unreached places inside the rule's scope, if any; a cache entry from before they were kept has none to show. */

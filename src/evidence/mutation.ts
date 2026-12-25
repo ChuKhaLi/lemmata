@@ -24,6 +24,8 @@ export type MutationScore = {
   unreached?: UnreachedPlace[];
   /** Whole-target counts per function, whatever the scope. */
   byFunction?: FunctionCounts;
+  /** The rule's target files, sorted. */
+  files?: string[];
   /** Target files with a `Stryker disable` comment: what it hides is in no count. */
   disabled?: string[];
 };

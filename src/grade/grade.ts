@@ -4,7 +4,7 @@ import type { Cheat } from '../evidence/cheats.js';
 import type { LockViolation } from '../lock/lock.js';
 import type { RunResult, TestOutcome } from '../adapters/types.js';
 import type { MutationScore } from '../evidence/mutation.js';
-import { scopedCounts } from '../evidence/scope.js';
+import { chainMatches, samePath, topFunctionCounts } from '../evidence/scope.js';
 import type { ProofStatus } from '../proof/verify.js';
 import { NO_EVIDENCE_KINDS, type Level, type Rule } from '../rules/schema.js';
 
@@ -77,15 +77,27 @@ const isAssumption = (rule: Rule, tests: readonly TestOutcome[], config: Config,
   return NO_EVIDENCE_KINDS.has(rule.kind) && tests.length === 0 && !named?.has(rule.id) && !(sites && Object.hasOwn(sites, rule.id) && sites[rule.id]!.length > 0);
 };
 
+const were = (n: number): string => (n === 1 ? 'was' : 'were');
 /**
- * Why a proof does not make up for few mutants, or null when it does. The tests must still show that they check the very
- * function that was proved: killed mutants of another one, or mutants switched off by a comment, show nothing.
+ * Why a proof does not make up for few mutants, or null when it does. The tests must still show that they check what was
+ * proved: every function the proof followed was mutated where they reach it, all of that was killed, and nothing was hidden.
  */
-function notMadeUp(m: MutationScore, fn: ProofStatus['fn']): string | null {
-  if (m.killed < m.covered) return `${m.covered - m.killed} of them survived`;
+function notMadeUp(m: MutationScore, proof: ProofStatus): string | null {
+  if (m.killed < m.covered) return `${m.covered - m.killed} of them ${were(m.covered - m.killed)} not killed by this rule's tests`;
+  if (proof.fn === null || proof.followed.length === 0) return 'the linked function is not known';
   if (m.disabled?.length) return `${m.disabled.join(', ')} switches mutants off with a Stryker disable comment`;
-  const own = fn ? scopedCounts(m.byFunction ?? {}, [`${fn.file}#${fn.name}`]) : { covered: 0, killed: 0 };
-  return own.covered === 0 ? `no mutant inside ${fn?.name ?? 'the linked function'} was reached by this rule's tests` : null;
+  if (proof.casts.length > 0) return `${proof.casts.join(', ')} has code inside a type assertion, where no faults are planted`;
+  for (const id of proof.followed) {
+    const [file, name] = [id.slice(0, id.lastIndexOf('#')), id.slice(id.lastIndexOf('#') + 1)];
+    if (name === 'default') return `the default export of ${file} has no name, so its mutants cannot be told from others`;
+    if (!m.files?.some((f) => samePath(f, file))) return `${name} is in ${file}, which gets no mutants for this rule: only files its tests import do`;
+    // A cached whole-target run knows more than a run narrowed to the scope: both must give the same answer.
+    if (m.scope && !m.scope.some((e) => chainMatches(file, [name], e))) return `${name} is outside the rule's scope`;
+    const { covered, killed } = topFunctionCounts(m.byFunction ?? {}, file, name);
+    if (covered === 0) return `this rule's tests reached no mutant inside ${name}`;
+    if (killed < covered) return `${covered - killed} mutant${covered - killed === 1 ? '' : 's'} inside ${name} ${were(covered - killed)} not killed by this rule's tests`;
+  }
+  return null;
 }
 
 const MAX_REASON = 200;
@@ -180,7 +192,7 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
     // The minimum is there because a few killed mutants say little about the tests. A proof does not rest on the tests, so
     // it makes up for the number, but for no survivor.
     const few = proof?.state === 'proved' && mutation !== null && !mutation.unavailable && mutation.covered >= 1 && mutation.covered < minimum;
-    const not = few ? notMadeUp(mutation, proof.fn) : null;
+    const not = few ? notMadeUp(mutation, proof) : null;
     const madeUp = few && not === null;
     if (achieved === 'L2') {
       const total = property ? property.numRuns + property.numSkips : 0;

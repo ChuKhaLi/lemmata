@@ -10,7 +10,7 @@ import type { Rule } from '../../src/rules/schema.js';
 const config = { blockOn: ['money'], maxPropertySkipRatio: 0.5, mutationThreshold: 0.8, verify: { mutationMinMutants: 1 } } as unknown as Config;
 const rule = (over: Partial<Rule> = {}): Rule => ({ id: 'R-a-001', statement: 'Pay at most what was paid', source: { file: 'spec.md', line: 1 }, kind: 'limit', criticality: 'money', pinned: {}, target_level: 'L4', witness: null, ...over });
 const FN = { file: 'src/refund.ts', name: 'refund' };
-const base = { fn: FN, range: ['paid: whole numbers 0 to 1,000,000', 'asked: whole numbers -1,000 to 1,000,000'], missingFields: [], missingNulls: [], example: null };
+const base = { fn: FN, range: ['paid: whole numbers 0 to 1,000,000', 'asked: whole numbers -1,000 to 1,000,000'], missingFields: [], missingNulls: [], example: null, followed: ['src/refund.ts#refund'], casts: [] };
 const proved: ProofStatus = { ...base, state: 'proved', proof: { result: 'proved', paths: 5, outcomes: ['value', 'reject:negative'], samples: [], failedCases: [] } };
 const wrong: ProofStatus = {
   ...base, state: 'wrong', example: { id: 'proof-1', input: { paid: 0, asked: 0 }, expect: { value: 0 } },
@@ -52,7 +52,7 @@ describe('grading a proof', () => {
     expect(grade(rule(over), l3, with_(proof))).toMatchObject({ achieved, color, reasons });
   });
   const few = (covered: number, killed: number, more: object = {}): GradeInput['mutation'] =>
-    new Map([['R-a-001', { covered, killed, score: covered ? killed / covered : 0, byFunction: { 'src/refund.ts#refund': { covered, killed } }, ...more }]]) as GradeInput['mutation'];
+    new Map([['R-a-001', { covered, killed, score: covered ? killed / covered : 0, byFunction: { 'src/refund.ts#refund': { covered, killed } }, files: ['src/refund.ts'], ...more }]]) as GradeInput['mutation'];
   const TEN = { ...config, verify: { ...config.verify, mutationMinMutants: 10 } } as Config;
   it.each<[string, Partial<Rule>, number, number, ProofStatus | null, string, string, string[]]>([
     ['proved, all killed', {}, 5, 5, proved, 'L4', 'green', []],
@@ -69,21 +69,40 @@ describe('grading a proof', () => {
   ])('fewer mutants than the minimum: %s', (_name, over, covered, killed, proof, achieved, color, reasons) => {
     expect(grade(rule(over), true, with_(proof), { config: TEN, mutation: few(covered, killed) })).toMatchObject({ achieved, color, reasons });
   });
-  it.each<[string, object, string]>([
-    ['the killed mutants are all in another function', { byFunction: { 'src/refund.ts#label': { covered: 5, killed: 5 } } }, "no mutant inside refund was reached by this rule's tests"],
-    ['the same name in another file', { byFunction: { 'src/other.ts#refund': { covered: 5, killed: 5 } } }, "no mutant inside refund was reached by this rule's tests"],
-    ['nothing is known of the functions', { byFunction: undefined }, "no mutant inside refund was reached by this rule's tests"],
-    ['mutants are switched off', { disabled: ['src/refund.ts'] }, 'src/refund.ts switches mutants off with a Stryker disable comment'],
-  ])('fewer mutants: no waiver when %s, and the report says why', (_name, more, why) => {
-    const s = grade(rule(), true, with_(proved), { config: TEN, mutation: few(5, 5, more) });
+  const five = { covered: 5, killed: 5 };
+  const HELPED = { followed: ['src/refund.ts#refund', 'src/fee.ts#fee'] };
+  const TWO = ['src/fee.ts', 'src/refund.ts'];
+  it.each<[string, object, Partial<ProofStatus>, string]>([
+    ['the killed mutants are all in another function', { byFunction: { 'src/refund.ts#label': five } }, {}, "this rule's tests reached no mutant inside refund"],
+    ['the same name in another file', { byFunction: { 'src/other.ts#refund': five } }, {}, "this rule's tests reached no mutant inside refund"],
+    ['only an inner function of the same name was reached', { byFunction: { 'src/refund.ts#label/refund': five } }, {}, "this rule's tests reached no mutant inside refund"],
+    ['nothing is known of the functions', { byFunction: undefined }, {}, "this rule's tests reached no mutant inside refund"],
+    ['a mutant inside it survived where the scope does not count it', { byFunction: { 'src/refund.ts#label': five, 'src/refund.ts#refund': { covered: 3, killed: 1 } } }, {}, "2 mutants inside refund were not killed by this rule's tests"],
+    ['a mutant in a function inside it survived', { byFunction: { 'src/refund.ts#refund': { covered: 4, killed: 4 }, 'src/refund.ts#refund/fee': { covered: 1, killed: 0 } } }, {}, "1 mutant inside refund was not killed by this rule's tests"],
+    ['the scope leaves it out', { scope: ['src/refund.ts#label'] }, {}, "refund is outside the rule's scope"],
+    ['mutants are switched off', { disabled: ['src/refund.ts'] }, {}, 'src/refund.ts switches mutants off with a Stryker disable comment'],
+    ['code stands inside a type assertion', {}, { casts: ['src/refund.ts:2'] }, 'src/refund.ts:2 has code inside a type assertion, where no faults are planted'],
+    ['a function it calls is in a file without mutants', {}, HELPED, "fee is in src/fee.ts, which gets no mutants for this rule: only files its tests import do"],
+    ['a function it calls was not reached', { files: TWO }, HELPED, "this rule's tests reached no mutant inside fee"],
+    ['a mutant in a function it calls survived', { files: TWO, byFunction: { 'src/refund.ts#refund': five, 'src/fee.ts#fee': { covered: 2, killed: 1 } } }, HELPED, "1 mutant inside fee was not killed by this rule's tests"],
+    ['the function has no name', {}, { fn: { file: 'src/refund.ts', name: 'default' }, followed: ['src/refund.ts#default'] }, 'the default export of src/refund.ts has no name, so its mutants cannot be told from others'],
+  ])('fewer mutants: no waiver when %s, and the report says why', (_name, more, proof, why) => {
+    const s = grade(rule(), true, with_({ ...proved, ...proof }), { config: TEN, mutation: few(5, 5, more) });
     expect(s).toMatchObject({ achieved: 'L2', color: 'red', reasons: ['mutation-too-few-mutants:5'] });
     const text = renderMarkdown({ spec: 'spec.md', specId: 'pay', rules: [rule()] }, [s]);
     expect(text).toContain(`The proof does not make up for having 5 mutants (the minimum is 10): ${why}`);
     expect(text).not.toContain('which the proof makes up for');
   });
+  it.each<[string, object, Partial<ProofStatus>]>([
+    ['a scope that holds it', { scope: ['src/refund.ts#refund'] }, {}],
+    ['mutants in a function inside it', { byFunction: { 'src/refund.ts#refund/fee': five } }, {}],
+    ['a function it calls, checked as well', { files: TWO, byFunction: { 'src/refund.ts#refund': { covered: 3, killed: 3 }, 'src/fee.ts#fee': { covered: 2, killed: 2 } } }, HELPED],
+  ])('fewer mutants: %s is fine', (_name, more, proof) => {
+    expect(grade(rule(), true, with_({ ...proved, ...proof }), { config: TEN, mutation: few(5, 5, more) })).toMatchObject({ achieved: 'L4', color: 'green' });
+  });
   it('fewer mutants: a survivor is named as the reason', () => {
     const text = renderMarkdown({ spec: 'spec.md', specId: 'pay', rules: [rule()] }, [grade(rule(), true, with_(proved), { config: TEN, mutation: few(9, 8) })]);
-    expect(text).toContain('The proof does not make up for having 9 mutants (the minimum is 10): 1 of them survived');
+    expect(text).toContain("The proof does not make up for having 9 mutants (the minimum is 10): 1 of them was not killed by this rule's tests");
   });
   it('fewer mutants: a proof makes up for nothing else', () => {
     const run = (properties: Map<string, never>) => ({ outcomes: [{ file: FILE, name: 'n', status: 'pass' as const, ruleIds: ['R-a-001'] }], witnessed: new Map([['R-a-001', new Set([FILE])]]), runErrors: [], loadFailures: [], properties });

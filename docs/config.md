@@ -902,8 +902,10 @@ so the result does not depend on the machine. After 180 seconds it stops in any 
 
 **Result.** Only rules of the main suite can reach `L4`, since it builds on `L3` and mutation testing runs only there.
 One thing is different: small functions often have fewer mutants than `verify.mutationMinMutants`. With a proof that is
-enough as long as every covered mutant is killed, at least one of them lies inside the linked function itself, and none of
-the rule's target files has a `// Stryker disable` comment (what it hides is in no count). The report then says
+enough as long as every covered mutant is killed and the tests show that they check what was proved: they reach a mutant
+inside every function the proof followed (so each is in a file the tests import, and in the rule's scope if it has one),
+and nothing is hidden from Stryker there, neither by a `// Stryker disable` comment nor inside a type assertion
+(`(a < b) as boolean`), where it plants no faults. The report then says
 `5 mutants, all killed: fewer than 10, which the proof makes up for`, or why the proof does not.
 `lemmata evidence --rule <id> --survivors` drafts tests for the last survivors of such a rule, above `mutationThreshold` too.
 `--no-mutation` runs the proofs but leaves the level below `L3`. The last three reasons matter only for target `L4`; for

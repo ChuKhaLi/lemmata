@@ -60,6 +60,33 @@ it('refunds the lower of the two [${RULE}]', () => {
       after: small,
     },
     {
+      name: 'guards hidden from Stryker inside type assertions', level: 'L4', relock: true, mutation: true, expect: 'caught', reason: /mutation-too-few-mutants/,
+      code: 'export function refund(paid: number, asked: number, _days: number): number {\n  if ((asked < paid) as boolean) return asked;\n  return paid;\n}\n',
+      evidence: `${HEAD}
+it('refunds the lower of the two [${RULE}]', () => {
+  witness('${RULE}');
+  expect(refund(100, 250, 5)).toBe(100);
+  checkProperty('${RULE}', fc, fc.property(fc.nat(5000), (paid) => refund(paid, 6000, 5) === paid));
+});
+`,
+      after: small,
+    },
+    {
+      name: 'the deciding code is in a file that gets no mutants', level: 'L4', relock: true, mutation: true, expect: 'caught', reason: /mutation-too-few-mutants/,
+      code: "import { lower } from './lower.js';\nexport function refund(paid: number, asked: number, _days: number): number {\n  return lower(paid, asked);\n}\n",
+      evidence: `${HEAD}
+it('refunds the lower of the two [${RULE}]', () => {
+  witness('${RULE}');
+  expect(refund(100, 250, 5)).toBe(100);
+  checkProperty('${RULE}', fc, fc.property(fc.nat(5000), (paid) => refund(paid, 6000, 5) === paid));
+});
+`,
+      after: (dir) => {
+        small(dir);
+        put(dir, 'src/lower.ts', 'export function lower(a: number, b: number): number {\n  if (b < a) return b;\n  return a;\n}\n');
+      },
+    },
+    {
       name: 'a list changed under another name by code the function never loads', level: 'L4', wrong: { args: [100, 40, 45], right: 0 }, expect: 'gap',
       why: 'only changes through the name of the constant are looked for, and nothing that runs the function shows this one',
       code: RIGHT.replace('days > 30', 'days > LIMITS[0]!').replace(/^/, "import { LIMITS } from './limits.js';\n"),

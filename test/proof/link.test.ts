@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
 import { linkedFunction, linkedRules, linkRel, loadLink, readLinkText } from '../../src/proof/link.js';
+import { castsIn } from '../../src/proof/casts.js';
 import { linkProblems } from '../../src/proof/linkRules.js';
 import { problemText } from '../../src/proof/read.js';
 import { codeOf, LINK, LINK_REL, readFrom, repo } from './helpers.js';
@@ -27,10 +28,29 @@ it('linkedFunction: the function called, even where its code cannot be followed;
   expect(await at(call('refund'), "import { refund } from '../../src/named.js';")).toEqual({ file: 'src/named.ts', name: 'refund', definedIn: 'src/named.ts' });
   expect(await at(call('r'), "import { refund as r } from '../../src/index.js';")).toEqual({ file: 'src/index.ts', name: 'refund', definedIn: 'src/named.ts' });
   expect(await at(call('cap'), "import cap from '../../src/def.js';")).toEqual({ file: 'src/def.ts', name: 'default', definedIn: 'src/def.ts' });
+  for (const f of ['(refund)', 'refund!', '(refund as any)']) expect(await at(call(f), "import { refund } from '../../src/named.js';"), f).toMatchObject({ file: 'src/named.ts', name: 'refund' });
   expect(await at(call('t'), "import { t } from '../../src/f.test.js';")).toBeNull();
   expect(await at("return { outcome: 'value', value: g(input.n + 1) };")).toBeNull();
   expect(await at("return { outcome: 'value', value: [1].map(g) };")).toBeNull();
   expect(await at('this is no link (')).toBeNull();
+});
+
+it('castsIn: code a type assertion hides from Stryker, in the functions given only', () => {
+  const dir = repo({ 'src/f.ts': [
+    'export function f(a: number, o: any): boolean {',
+    '  if ((a < 1) as boolean) return false;',
+    '  const plain = a as number; const field = o.x as number; const called = g(a) as number;',
+    '  const text = (<string>("x" + a)); const flag = (!o.y) satisfies boolean; const maybe = o?.z as number; const starts = o.s.startsWith("a") as boolean;',
+    '  return plain + field + called > 1;',
+    '}',
+    'export const g = (n: number): number => (n > 1 ? 1 : 0) as number;',
+    'export function other(n: number): number { return (n + 1) as number; }',
+    'export default (n: number): number => (n + 2) as number;',
+  ].join('\n') });
+  expect(castsIn(dir, ['src/f.ts#f'])).toEqual(['src/f.ts:2', 'src/f.ts:4']);
+  expect(castsIn(dir, ['src/f.ts#f', 'src/f.ts#g'])).toEqual(['src/f.ts:2', 'src/f.ts:4', 'src/f.ts:7']);
+  expect(castsIn(dir, ['src/f.ts#default'])).toEqual(['src/f.ts:9']);
+  expect(castsIn(dir, ['src/gone.ts#f'])).toEqual([]);
 });
 
 const REFUND = `export class AppError extends Error { constructor(readonly code: string) { super(code); } }

@@ -10,6 +10,7 @@ export type FunctionCounts = Record<string, { covered: number; killed: number }>
 const UNAVAILABLE = '(unavailable)';
 
 const foldPath = (f: string) => (process.platform === 'win32' ? f.toLowerCase() : f);
+export const samePath = (a: string, b: string): boolean => foldPath(a) === foldPath(b);
 
 /** Per-function counts for `ruleId`: the same membership and kill rule as `mutationScoreFor`, so the sums agree with it. */
 export function functionCountsFor(root: string, ruleId: string, mutants: Mutant[], targets: ReadonlySet<string>): FunctionCounts {
@@ -57,6 +58,19 @@ export function scopedCounts(counts: FunctionCounts, scope: string[]): { covered
   let killed = 0;
   for (const [key, c] of Object.entries(counts)) {
     if (!scope.some((e) => keyMatches(key, e))) continue;
+    covered += c.covered;
+    killed += c.killed;
+  }
+  return { covered, killed };
+}
+
+/** Sums of one top-level function and what is inside it. An inner function of the same name elsewhere is another function. */
+export function topFunctionCounts(counts: FunctionCounts, file: string, name: string): { covered: number; killed: number } {
+  let covered = 0;
+  let killed = 0;
+  for (const [key, c] of Object.entries(counts)) {
+    const i = key.indexOf('#');
+    if (i < 0 || !samePath(key.slice(0, i), file) || key.slice(i + 1).split('/')[0] !== name) continue;
     covered += c.covered;
     killed += c.killed;
   }

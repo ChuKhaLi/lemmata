@@ -13,7 +13,7 @@ spec, or the spec is wrong, code that follows the rule passes. Reading the rules
 |---|---|
 | `L2` | Every test tagged with the rule passed, and one of them reached the situation the rule is about. |
 | `L3` | `L2`, plus a property test ran on generated inputs, and the tests caught enough of the faults Stryker planted in the code. |
-| `L4` | `L3`, plus a proof: for every input in the range the report names, the function the rule is linked to answers like the rule's reference function. A small function may have fewer planted faults than `L3` asks for; then every one the tests reached was caught, some of them in that function, and the report says so. |
+| `L4` | `L3`, plus a proof: for every input in the range the report names, the function the rule is linked to answers like the rule's reference function. A small function may have fewer planted faults than `L3` asks for; then every one the tests reached was caught, with some in each function the proof followed, and the report says so. |
 | `conformance`, `sites n/m` | Each site gave the expected outcome on every example that applies to it, and on every probe if the rule has a reference function; otherwise the sites agree on every probe. |
 | ⚪ `assumed` | Nothing. The rule is about something outside the repository (`external-contract`) or is a project-wide principle (`global`), and nothing checks it. |
 
@@ -92,6 +92,8 @@ lemmata's own tests hold a set of small repos that cheat on purpose (`test/bench
   of the rule, a mock of the code it tests, only easy inputs, an assertion under a condition that does not hold, or a failure that is caught by code which looks as
   if it dealt with it (only a failure that plainly vanishes is refused). At `L3` mutation testing catches most of these.
 - Code that is wrong only on inputs nothing tried (below `L4`).
+- At `L3`, code Stryker plants no faults in: behind a `// Stryker disable` comment, or inside a type assertion
+  (`(a < b) as boolean`). The score leaves it out without a word.
 - A proof takes a top-level constant as it is written. A list or object that other code changes through its own name is
   refused, but a change under another name (`const mine = LIMITS; mine[0] = 60`, `for (const l of LIMITS) l.max = 9`, a
   callback's parameter), in a folder whose name starts with a dot, or by code that loads the module at run time without

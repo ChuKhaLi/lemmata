@@ -3,6 +3,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import type { Config } from '../config.js';
 import { loadOptions, TEST_FILE } from '../evidence/imports.js';
+import { unwrapped } from './casts.js';
 import { callOf, linkProblems } from './linkRules.js';
 import { problemText, readLink } from './read.js';
 import type { Code } from './tree.js';
@@ -81,7 +82,7 @@ function importedCallee(rel: string, source: string): { spec: string; name: stri
   const visit = (n: ts.Node): void => {
     if (found) return;
     if (ts.isCallExpression(n)) {
-      const f = n.expression;
+      const f = unwrapped(n.expression);
       const by = ts.isIdentifier(f) ? names.get(f.text) : ts.isPropertyAccessExpression(f) && ts.isIdentifier(f.expression) ? names.get(f.expression.text) : undefined;
       const name = by?.name ?? (ts.isPropertyAccessExpression(f) ? f.name.text : null);
       if (by && name !== null) found = { spec: by.spec, name };
