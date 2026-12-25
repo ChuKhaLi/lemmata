@@ -32,7 +32,8 @@ const SAMPLE_PROBES = 5;
  */
 export const CasesAnswerSchema = z.object({
   outcomes: z.array(z.string()),
-  valueMeaning: z.string().nullable(),
+  /** The model is asked for it (the JSON schema requires it), but an answer without it is not thrown away. */
+  valueMeaning: z.string().nullable().default(null),
   examples: z.array(
     z.object({
       id: z.string(),

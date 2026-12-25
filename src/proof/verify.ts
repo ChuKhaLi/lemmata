@@ -115,12 +115,18 @@ export function uncoveredNulls(cases: CaseFile): string[] {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) return;
     for (const [f, x] of Object.entries(v)) if (Object.hasOwn(gens, f)) look(gens[f]!, x, prefix + f);
   };
+  const nulls = (v: unknown, at: string): string[] =>
+    v === null ? [at] : Array.isArray(v) ? v.flatMap((x) => nulls(x, `${at}[]`)) : typeof v === 'object' ? Object.entries(v as object).flatMap(([f, x]) => nulls(x, `${at}.${f}`)) : [];
   const look = (g: Gen, v: unknown, at: string): void => {
     if (v === null) {
       if (!inRange({ v: g }, null, { v })) out.add(at);
     } else if (g.type === 'nullable') look(g.of, v, at);
     else if (g.type === 'object') fields(g.fields, v, `${at}.`);
     else if (g.type === 'array' && Array.isArray(v)) for (const x of v) look(g.items, x, `${at}[]`);
+    else if (g.type === 'enum' || g.type === 'const') {
+      const held = new Set((g.type === 'enum' ? g.values : [g.value]).flatMap((x) => nulls(x, at)));
+      for (const n of nulls(v, at)) if (!held.has(n)) out.add(n);
+    }
   };
   for (const e of cases.examples) fields(cases.probes?.generators ?? {}, e.input, '');
   return [...out];

@@ -93,8 +93,10 @@ it.each<[string, Record<string, Gen> | null, RegExp]>([
 });
 it('uncoveredNulls: where an example holds null and the range does not', () => {
   const at = (...inputs: unknown[]): string[] => uncoveredNulls({ ...file(GENS), examples: inputs.map((input, i) => ({ id: `e${i}`, input, expect: 'accept' })) });
-  expect(at({ int: null, kind: null, note: null, prev: null, gaps: [null], fixed: { x: [null] } }, { flag: null, list: [{ price: 1 }, { price: null }], more: null }, { list: [{ price: null }], prev: { n: null } }, null)).toEqual(['int', 'flag', 'list[].price']);
+  expect(at({ int: null, kind: null, note: null, prev: null, gaps: [null], fixed: { x: [null] } }, { flag: null, list: [{ price: 1 }, { price: null }], more: null }, { list: [{ price: null }], prev: { n: null } }, null)).toEqual(['int', 'fixed.x[]', 'flag', 'list[].price']);
   expect(at({ list: [null] }, { list: null })).toEqual(['list[]', 'list']);
+  const picks: Gen = { type: 'enum', values: [{ y: 1, z: null }, 'a'] };
+  expect(uncoveredNulls({ ...file({ picks }), examples: [{ id: 'e', input: { picks: { y: null, z: null } }, expect: 'accept' }] })).toEqual(['picks.y']);
 });
 it('rangeProblem: none', () => {
   expect(rangeProblem(file(GENS))).toBeNull();

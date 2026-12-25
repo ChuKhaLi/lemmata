@@ -2,7 +2,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { draftCases } from '../../src/conformance/draft.js';
+import { z } from 'zod/v4';
+import { CasesAnswerSchema, draftCases } from '../../src/conformance/draft.js';
 import { expandProbes } from '../../src/conformance/probes.js';
 import { CaseFileSchema } from '../../src/conformance/schema.js';
 import { CostMeter } from '../../src/llm/meter.js';
@@ -112,6 +113,14 @@ describe('draftCases', () => {
     expect(r.exitCode, r.summary).toBe(0);
     expect(JSON.parse(read(DRAFT))).not.toHaveProperty('valueMeaning');
     expect(read(REVIEW)).toMatch(/Nothing says what a value is: .*"valueMeaning"/);
+  });
+  it('an answer that leaves the key out is still used, though the model is told to give it', async () => {
+    await setup();
+    const { valueMeaning: _left, ...rest } = priced(null);
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': rest }), ['R-cover-cap-001']);
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(read(REVIEW)).toContain('Nothing says what a value is');
+    expect((z.toJSONSchema(CasesAnswerSchema) as { required: string[] }).required).toContain('valueMeaning');
   });
   it('drops a meaning no outcome needs, and shortens one that is too long', async () => {
     await setup();
