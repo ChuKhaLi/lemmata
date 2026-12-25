@@ -13,6 +13,7 @@ import { specIdOfHeader } from '../plan/check.js';
 import type { Rule, RuleSet } from '../rules/schema.js';
 import { loadRuleSets } from '../rules/store.js';
 import { activeRules, isSuperseded, ruleKey, supersedeState } from '../rules/supersede.js';
+import { linkedFunction } from '../proof/link.js';
 import type { PlanDoc, SpecAdapter } from '../specs/types.js';
 import { MAIN_SUITE, evidenceDraftsName, evidenceReviewName, listSuites, suiteOfRule, type Suite } from '../suites.js';
 import type { CliResult } from '../verify.js';
@@ -25,6 +26,7 @@ import { proposeScope, scopedCounts, staleScopeEntries, survivorInScope, type Fu
 import { currentSurvivors, ruleTestFiles } from './survivorList.js';
 import type { SurvivorRecord } from './survivors.js';
 import { findWiring, type WiringFile } from './wiring.js';
+import type { LinkedFunction } from './prompt.js';
 import { isTestSetupPath, nextMutantsFileName, writeEvidence, type EvidenceDraft, type EvidenceInput, type TrialReport } from './writer.js';
 
 const MAX_HARNESSES = 20;
@@ -381,8 +383,8 @@ async function draftSurvivors(
 }
 
 /**
- * Declarations the writer sees for one spec: the modules its plans name, its locked contract's modules and the
- * repo's test harnesses, plus the `.d.ts` of the spec's existing helpers in the suite's evidence dir.
+ * Declarations the writer sees for one spec: the modules its plans name, its locked contract's modules, the modules of
+ * the functions its rules are linked to and the repo's test harnesses, plus the `.d.ts` of the spec's existing helpers in the suite's evidence dir.
  */
 async function specDeclarations(
   root: string,
@@ -391,10 +393,12 @@ async function specDeclarations(
   specPlans: PlanDoc[],
   lockedContract: Contract | null,
   harnesses: string[],
+  linked: LinkedFunction[],
 ): Promise<{ declarations: Map<string, string>; failures: { file: string; reason: string }[]; helpers: Map<string, string>; imported: Imported; keptStrings: string[] }> {
   const wanted = new Set<string>();
   for (const p of specPlans) for (const l of p.lines) for (const m of l.matchAll(/\b[\w./-]+\.ts\b/g)) wanted.add(m[0]);
   for (const e of lockedContract?.entries ?? []) wanted.add(e.module);
+  for (const l of linked) wanted.add(l.file);
   // The locked contract's modules are the rules' targets, reviewed and locked: their string values (an `as const` kit's
   // ids) are what the tests check, so they are kept. Files a plan only mentions, harnesses and imported modules stay
   // redacted (a plan names many files, a config with a hardcoded key among them).
@@ -672,7 +676,15 @@ export async function runEvidence(
       try {
         const specPlans = plans.filter((p) => planSpecId(p) === specId);
         const lockedContract = await loadContract(root, specId, 'locked');
-        const { declarations, failures, helpers, imported, keptStrings } = await specDeclarations(root, suite, specId, specPlans, lockedContract, harnesses);
+        // Only main-suite rules have links that are proved.
+        const linked: LinkedFunction[] = [];
+        if (suite.name === MAIN_SUITE) {
+          for (const r of rules) {
+            const fn = await linkedFunction(root, r.id, config);
+            if (fn !== null) linked.push({ ruleId: r.id, ...fn });
+          }
+        }
+        const { declarations, failures, helpers, imported, keptStrings } = await specDeclarations(root, suite, specId, specPlans, lockedContract, harnesses, linked);
         const base: Omit<EvidenceInput, 'rules'> = {
           root,
           specId,
@@ -686,6 +698,7 @@ export async function runEvidence(
           declarations,
           helpers,
           lockedContract,
+          linked,
           wiring,
           guides,
           trial: enabled ? { runner: deps.runner ?? vitestAdapter } : null,

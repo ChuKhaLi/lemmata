@@ -7,7 +7,7 @@ import path from 'node:path';
 import { AdapterError, MutationUnavailableError, StrykerRunError, type FirstRun, type Mutant } from './types.js';
 
 export type { FirstRun } from './types.js';
-import { snapshotSafeEnv, wrapperConfig } from './vitest.js';
+import { snapshotSafeEnv, vitestMajor, wrapperConfig } from './vitest.js';
 
 const HINT = 'pnpm add -D @stryker-mutator/core @stryker-mutator/vitest-runner';
 
@@ -28,6 +28,27 @@ function resolveStryker(root: string): string {
       `@stryker-mutator/core or @stryker-mutator/vitest-runner not found in ${root} (${(e as Error).message}); install them in the target repo (${HINT})`,
     );
   }
+}
+
+/**
+ * vitest 5 joins the names of a test's describes in another way. A runner before 10.1 (10.1.0 was never published) then
+ * finds no test inside a describe, runs none, and reports every mutant as survived: good tests would score 0.
+ */
+function refuseBlindRunner(root: string): void {
+  const vitest = vitestMajor(root);
+  if (vitest === null || vitest < 5) return;
+  let version: string;
+  try {
+    const req = createRequire(path.join(root, 'package.json'));
+    version = String((JSON.parse(readFileSync(req.resolve('@stryker-mutator/vitest-runner/package.json'), 'utf8')) as { version?: unknown }).version);
+  } catch {
+    return;
+  }
+  const [, major, minor] = /^(\d+)\.(\d+)\./.exec(version) ?? [];
+  if (major === undefined || Number(major) > 10 || (Number(major) === 10 && Number(minor) >= 1)) return;
+  throw new AdapterError(
+    `@stryker-mutator/vitest-runner ${version} cannot find tests by name in vitest ${vitest}, so every mutant would count as survived; install 10.1.1 or later in the target repo (pnpm add -D @stryker-mutator/core@^10.1.1 @stryker-mutator/vitest-runner@^10.1.1)`,
+  );
 }
 
 type Report = {
@@ -411,6 +432,7 @@ export async function runStryker(
 ): Promise<Mutant[]> {
   if (opts.mutate.length === 0 || opts.testFiles.length === 0) return [];
   const entry = resolveStryker(root);
+  refuseBlindRunner(root);
   // Stryker (9.6, 10.1) rewrites the repo's tsconfig into its sandbox with ts.parseConfigFileTextToJson, which TS 7
   // removed. A tsconfigFile that does not exist makes it skip that rewrite; vitest does not need the rewritten file.
   const tsMajor = typescriptMajor(root);

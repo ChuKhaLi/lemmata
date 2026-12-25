@@ -33,6 +33,8 @@ repo's vitest setup is not the default (for example the Cloudflare Workers pool)
 
 **TypeScript 7.** Stryker rewrites the repo's tsconfig into its sandbox with an API TypeScript 7 removed, so on TypeScript 7 lemmata has Stryker skip that rewrite. A tsconfig whose `extends` or `references` leave the repo (`../shared/tsconfig.json`) then does not resolve from the sandbox: such a rule gets `mutation-unavailable:stryker-failed`.
 
+**vitest 5.** It needs `@stryker-mutator/core` and `@stryker-mutator/vitest-runner` 10.1.1 or later. Older runners find no test inside a `describe` there and report every mutant as survived, so `verify` stops and says what to install.
+
 **Where a rule's mutation time goes.** As soon as Stryker's first run for a rule finishes, `verify` prints how it split, for example `mutation 3/12 R-x: 56 mutants; first run: tests 8.1s, setup 8.8s (52% setup)`. Setup is everything outside the tests themselves: starting the runner, loading the test files, their imports, `beforeAll` and fixtures. Every mutant pays that setup again for each test file that covers it, so a rule at 50% setup or more gets the hint `each mutant pays the setup again; cheaper fixtures or fewer test files for this rule speed it up`, and the summary lists such rules (`mostly test-file setup (each mutant pays it again): R-x 52%`). Estimates from test time alone miss this (one real repo: 11 min expected, 60 min real). The Timeout re-check prints no split.
 
 `buildOutputs` entries are trusted because `prepare` regenerates those files from repo source before every run, so evidence cannot author them. In an Angular SSR app on the Workers pool, `src/worker.ts` imports `../dist/app/server/server.mjs` (the Angular SSR bundle built by `npm run build`), and `dist/**` keeps that `.mjs` from tainting every rule. Entries use the same path checks as the other verify paths (no absolute path, no `..`). A pattern that could match the evidence dir is rejected at config load, and files under the evidence dir are never skipped.
@@ -140,7 +142,8 @@ implies, not `invert.install`; same timeout and error wording, naming the suite)
 ## What the evidence writer sees
 
 The writer gets declarations without function bodies: of the files the spec's plans name, of the locked contract's
-modules and of the repo's test harnesses. A harness `.d.ts` (e.g. a Workers test env declaring its bindings) is sent
+modules, of the modules whose function a rule's locked link calls (see [Proofs](#proofs); the writer is also told which
+function decides which rule) and of the repo's test harnesses. A harness `.d.ts` (e.g. a Workers test env declaring its bindings) is sent
 as written, under the same comment and string rules below. It also gets the declarations of in-repo modules those files import, one
 level deep and at most 30 per spec, so it can build the types their functions take; the review file lists them
 (and any left out by the limit). Imports whose real path leaves the repo (through a symlink or junction) are not

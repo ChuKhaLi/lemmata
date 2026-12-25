@@ -40,6 +40,8 @@ export type EvidenceInput = {
   /** path → .d.ts of existing helpers */
   helpers: Map<string, string>;
   lockedContract: Contract | null;
+  /** the functions the rules' locked links call (L4) */
+  linked?: EvidencePromptContext['linked'];
   /** composition-root files shown to the writer in full; `[]` sends none */
   wiring: { path: string; text: string; truncated: boolean }[];
   /** maintainer-written guides on how to test this repo (evidence.guides), shown in full; absent = none */
@@ -876,6 +878,7 @@ async function writeChunk(
     // Helpers from earlier chunks are shown in full so this chunk imports them instead of rewriting them.
     helpers: new Map([...input.helpers, ...kept]),
     contract: baseContract,
+    linked: (input.linked ?? []).filter((l) => assigned.has(l.ruleId)),
     ...(input.suite ? { suite: input.suite } : {}),
     ...(input.testSetup ? { testSetup: input.testSetup } : {}),
     ...(input.survivors ? { survivors: input.survivors } : {}),

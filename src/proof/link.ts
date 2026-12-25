@@ -3,7 +3,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import type { Config } from '../config.js';
 import { loadOptions, TEST_FILE } from '../evidence/imports.js';
-import { linkProblems } from './linkRules.js';
+import { callOf, linkProblems } from './linkRules.js';
 import { problemText, readLink } from './read.js';
 import type { Code } from './tree.js';
 
@@ -42,6 +42,15 @@ export type LoadedLink = { code: Code } | { problems: string[]; link: string[] }
 export async function loadLink(root: string, ruleId: string, where: Where, config: Config, opts: { types?: boolean } = {}): Promise<LoadedLink | null> {
   const source = await readLinkText(root, ruleId, where);
   return source === null ? null : checkLink(root, ruleId, source, config, opts);
+}
+
+/** The function a rule's locked link calls, also when that function's own code cannot be followed; null when there is none to tell. */
+export async function linkedFunction(root: string, ruleId: string, config: Config): Promise<{ file: string; name: string } | null> {
+  const source = await readLinkText(root, ruleId, 'locked');
+  if (source === null) return null;
+  const read = readLink(root, linkRel(ruleId, 'locked'), source, { tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs });
+  const code = 'code' in read ? read.code : read.link;
+  return code ? callOf(code) : null;
 }
 
 /** `loadLink` for a text that need not be on disk. */

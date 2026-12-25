@@ -525,6 +525,41 @@ function stubRepo(prefix: string, binJs: string, tsVersion?: string): string {
   return dir;
 }
 
+describe('runStryker on vitest 5', () => {
+  const marker = "require('node:fs').writeFileSync('ran.txt', ''); process.exit(2);\n";
+  const install = (dir: string, vitest: string, runner: string): void => {
+    for (const [pkg, version] of [['vitest', vitest], ['@stryker-mutator/vitest-runner', runner]] as const) {
+      mkdirSync(path.join(dir, 'node_modules', pkg), { recursive: true });
+      writeFileSync(path.join(dir, 'node_modules', pkg, 'package.json'), JSON.stringify({ name: pkg, version }));
+    }
+  };
+  // A runner before 10.1 looks for tests by names vitest 5 no longer gives (live check 2026-12-25: 9.6.1 and vitest 5.0.5
+  // ran no test in a describe, so every mutant survived).
+  it.each([['5.0.5', '9.6.1'], ['5.1.2', '10.0.0'], ['6.0.0', '9.6.1']])('vitest %s with runner %s is refused before it runs, and says what to install', async (vitest, runner) => {
+    const dir = stubRepo('lemmata-st-v5-', marker, '5.9.3');
+    try {
+      install(dir, vitest, runner);
+      const e = (await runStryker(dir, { mutate: ['a.ts'], testFiles: ['a.test.ts'] }).catch((x: unknown) => x)) as Error;
+      expect(e).toBeInstanceOf(AdapterError);
+      expect(e.message).toContain(`@stryker-mutator/vitest-runner ${runner} cannot find tests by name in vitest ${vitest.split('.')[0]}`);
+      expect(e.message).toContain('@stryker-mutator/core@^10.1.1 @stryker-mutator/vitest-runner@^10.1.1');
+      expect(existsSync(path.join(dir, 'ran.txt'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it.each([['5.0.5', '10.1.1'], ['5.1.2', '10.2.0'], ['5.1.2', '11.0.0'], ['4.1.12', '9.6.1'], ['2.1.9', '10.0.0']])('vitest %s with runner %s runs', async (vitest, runner) => {
+    const dir = stubRepo('lemmata-st-v5-', marker, '5.9.3');
+    try {
+      install(dir, vitest, runner);
+      await expect(runStryker(dir, { mutate: ['a.ts'], testFiles: ['a.test.ts'] })).rejects.toThrow(/exit 2/);
+      expect(existsSync(path.join(dir, 'ran.txt'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('runStryker on TypeScript 7', () => {
   // The stub Stryker copies the config it was given into ran.txt, then exits 2.
   const marker = "const fs = require('node:fs'); fs.writeFileSync('ran.txt', fs.readFileSync(process.argv[3], 'utf8')); process.exit(2);\n";

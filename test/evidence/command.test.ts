@@ -131,6 +131,33 @@ describe('runEvidence', () => {
     for (const token of ['secretBodyMarker', '.slice(', 'return ']) expect(user).not.toContain(token);
   }, T);
 
+  it('shows the writer the function a locked link names, without its body or its string values', async () => {
+    await lockRules();
+    writeFileSync(join(root, 'src/money.ts'), "export const NOTE = 'hidden-value';\nexport function capRefund(paid: number, asked: number): number {\n  const hiddenBody = 1;\n  return Math.min(paid, asked) * hiddenBody;\n}\n");
+    mkdirSync(join(root, '.lemmata/conformance'), { recursive: true });
+    const link = (id: string, more = '') => writeFileSync(join(root, `.lemmata/conformance/${id}.link.ts`), `import { capRefund } from '../../src/money.js';\nexport function link(input: { paid: number; asked: number }): { outcome: string; value?: number } {\n  return { outcome: 'value', value: capRefund(input.paid, input.asked) };\n}\n${more}`);
+    link('R-cover-cap-003');
+    const llm = fakeLlm({ [LABEL]: good });
+    await run(llm);
+    const user = llm.calls[0]!.user;
+    expect(user).toContain('export declare function capRefund(paid: number, asked: number): number;');
+    expect(user).toContain('- R-cover-cap-003: src/money.ts#capRefund');
+    expect(user).not.toContain('- R-cover-cap-001: src/');
+    for (const s of ['hiddenBody', 'hidden-value']) expect(user).not.toContain(s);
+  }, T);
+
+  it('a link whose code cannot be followed still names its function; one that cannot be read names none', async () => {
+    await lockRules();
+    writeFileSync(join(root, 'src/money.ts'), 'export function capRefund(xs: number[]): number { return xs.filter((x) => x > 0).length; }\n');
+    mkdirSync(join(root, '.lemmata/conformance'), { recursive: true });
+    writeFileSync(join(root, '.lemmata/conformance/R-cover-cap-003.link.ts'), "import { capRefund } from '../../src/money.js';\nexport function link(input: { xs: number[] }): { outcome: string; value?: number } { return { outcome: 'value', value: capRefund(input.xs) }; }\n");
+    writeFileSync(join(root, '.lemmata/conformance/R-cover-cap-001.link.ts'), 'this is no link (\n');
+    const llm = fakeLlm({ [LABEL]: good });
+    await run(llm);
+    expect(llm.calls[0]!.user).toContain('- R-cover-cap-003: src/money.ts#capRefund');
+    expect(llm.calls[0]!.user).not.toContain('- R-cover-cap-001: src/');
+  }, T);
+
   it('also gives the model the declarations of existing test harnesses in the repo, not of test files', async () => {
     await lockRules();
     writeFileSync(join(root, 'src/covers.test.ts'), 'export const notThisOne = 1;\n');

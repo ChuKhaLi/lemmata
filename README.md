@@ -28,7 +28,7 @@ gets no drafted evidence. With no test and no sites it is ⚪ `assumed`: listed 
 
 - Node >= 20.16
 - vitest in the repository you check (the evidence tests are vitest tests)
-- Stryker, for L3 mutation scores
+- Stryker, for L3 mutation scores (10.1.1 or later with vitest 5)
 - `z3-solver` 5.5, for L4 proofs (optional)
 - An LLM backend for the commands that draft (`lock`, `evidence`, `init`, `seed`, `check-plan`); see [LLM backend](docs/config.md#llm-backend) in docs/config.md
 
