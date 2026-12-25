@@ -51,7 +51,8 @@ describe('grading a proof', () => {
   ])('%s', (_name, over, l3, proof, achieved, color, reasons) => {
     expect(grade(rule(over), l3, with_(proof))).toMatchObject({ achieved, color, reasons });
   });
-  const few = (covered: number, killed: number): GradeInput['mutation'] => new Map([['R-a-001', { covered, killed, score: covered ? killed / covered : 0 }]]) as GradeInput['mutation'];
+  const few = (covered: number, killed: number, more: object = {}): GradeInput['mutation'] =>
+    new Map([['R-a-001', { covered, killed, score: covered ? killed / covered : 0, byFunction: { 'src/refund.ts#refund': { covered, killed } }, ...more }]]) as GradeInput['mutation'];
   const TEN = { ...config, verify: { ...config.verify, mutationMinMutants: 10 } } as Config;
   it.each<[string, Partial<Rule>, number, number, ProofStatus | null, string, string, string[]]>([
     ['proved, all killed', {}, 5, 5, proved, 'L4', 'green', []],
@@ -67,6 +68,22 @@ describe('grading a proof', () => {
     ['proved, enough mutants, one survived', {}, 10, 9, proved, 'L4', 'green', []],
   ])('fewer mutants than the minimum: %s', (_name, over, covered, killed, proof, achieved, color, reasons) => {
     expect(grade(rule(over), true, with_(proof), { config: TEN, mutation: few(covered, killed) })).toMatchObject({ achieved, color, reasons });
+  });
+  it.each<[string, object, string]>([
+    ['the killed mutants are all in another function', { byFunction: { 'src/refund.ts#label': { covered: 5, killed: 5 } } }, "no mutant inside refund was reached by this rule's tests"],
+    ['the same name in another file', { byFunction: { 'src/other.ts#refund': { covered: 5, killed: 5 } } }, "no mutant inside refund was reached by this rule's tests"],
+    ['nothing is known of the functions', { byFunction: undefined }, "no mutant inside refund was reached by this rule's tests"],
+    ['mutants are switched off', { disabled: ['src/refund.ts'] }, 'src/refund.ts switches mutants off with a Stryker disable comment'],
+  ])('fewer mutants: no waiver when %s, and the report says why', (_name, more, why) => {
+    const s = grade(rule(), true, with_(proved), { config: TEN, mutation: few(5, 5, more) });
+    expect(s).toMatchObject({ achieved: 'L2', color: 'red', reasons: ['mutation-too-few-mutants:5'] });
+    const text = renderMarkdown({ spec: 'spec.md', specId: 'pay', rules: [rule()] }, [s]);
+    expect(text).toContain(`The proof does not make up for having 5 mutants (the minimum is 10): ${why}`);
+    expect(text).not.toContain('which the proof makes up for');
+  });
+  it('fewer mutants: a survivor is named as the reason', () => {
+    const text = renderMarkdown({ spec: 'spec.md', specId: 'pay', rules: [rule()] }, [grade(rule(), true, with_(proved), { config: TEN, mutation: few(9, 8) })]);
+    expect(text).toContain('The proof does not make up for having 9 mutants (the minimum is 10): 1 of them survived');
   });
   it('fewer mutants: a proof makes up for nothing else', () => {
     const run = (properties: Map<string, never>) => ({ outcomes: [{ file: FILE, name: 'n', status: 'pass' as const, ruleIds: ['R-a-001'] }], witnessed: new Map([['R-a-001', new Set([FILE])]]), runErrors: [], loadFailures: [], properties });

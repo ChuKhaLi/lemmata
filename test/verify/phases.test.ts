@@ -35,6 +35,30 @@ const adapter = (runMutation: LanguageAdapter['runMutation']): LanguageAdapter =
   runMutation,
 });
 
+describe('mutationPhase: what a proof is held against', () => {
+  const at = (line: number): Mutant => ({ file: 'src/a.ts', line, column: 1, status: 'Killed', coveredBy: ['n [R-1]'], killedBy: ['n [R-1]'] }) as Mutant;
+  const setup = (code: string): string => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'lemmata-ph-'));
+    for (const [f, text] of Object.entries({ 'package.json': '{}', 'src/a.ts': code, 'tests/lemmata/a.test.ts': "import { a } from '../../src/a.js';\na(1);\n" })) {
+      mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true });
+      writeFileSync(path.join(tmp, f), text);
+    }
+    return tmp;
+  };
+  const go = async (code: string) => {
+    const r = { ...run, outcomes: [{ file: 'tests/lemmata/a.test.ts', name: 'n [R-1]', status: 'pass' as const, ruleIds: ['R-1'] }] };
+    const s = { ...status, rule: { ...rule, id: 'R-1' } } as RuleStatus;
+    return (await mutationPhase(setup(code), adapter(async () => [at(2)]), r, [s], config))!.get('R-1')!;
+  };
+  it('counts by function, and names files that switch mutants off', async () => {
+    const body = 'export function a(n: number): number {\n return n + 1;\n}\n';
+    expect(await go(body)).toMatchObject({ byFunction: { 'src/a.ts#a': { covered: 1, killed: 1 } } });
+    expect((await go(body)).disabled).toBeUndefined();
+    for (const c of ['// Stryker disable all', '// Stryker disable next-line all: why', '/* Stryker disable EqualityOperator */', '//Stryker disable all']) expect((await go(`${c}\n${body}`)).disabled, c).toEqual(['src/a.ts']);
+    expect((await go(`// We do not let Stryker disable this\n${body}`)).disabled).toBeUndefined();
+  });
+});
+
 describe('mutationPhase', () => {
   it('mutation unavailable -> every candidate scored as unavailable with the reason', async () => {
     const scores = await mutationPhase(
@@ -196,7 +220,7 @@ describe('mutationPhase', () => {
         const { a } = recheckRun([t1, t2, k], [{ ...t1, status: 'Survived' }, { ...t2 }]);
         const scores = await mutationPhase(tmp, a, runOf('R-1'), [st('R-1')], config);
         // t1 survived the re-check, t2 timed out again, k was killed in the first run.
-        expect(scores?.get('R-1')).toEqual({ covered: 3, killed: 2, score: 2 / 3, targets: 1, survivors: expect.any(Array) });
+        expect(scores?.get('R-1')).toEqual({ covered: 3, killed: 2, score: 2 / 3, targets: 1, survivors: expect.any(Array), byFunction: expect.any(Object) });
         const sv = scores?.get('R-1')?.survivors ?? [];
         expect(sv).toHaveLength(1);
         expect(sv[0]).toMatchObject({ line: 3, why: 'survived' });
@@ -210,7 +234,7 @@ describe('mutationPhase', () => {
       it('a Timeout the re-check did not report again is not counted as killed', async () => {
         const { a } = recheckRun([t1, t2], [{ ...t2 }]);
         const scores = await mutationPhase(tmp, a, runOf('R-1'), [st('R-1')], config);
-        expect(scores?.get('R-1')).toEqual({ covered: 2, killed: 1, score: 0.5, targets: 1, survivors: expect.any(Array) });
+        expect(scores?.get('R-1')).toEqual({ covered: 2, killed: 1, score: 0.5, targets: 1, survivors: expect.any(Array), byFunction: expect.any(Object) });
         const sv = scores?.get('R-1')?.survivors ?? [];
         expect(sv).toHaveLength(1);
         expect(sv[0]).toMatchObject({ line: 3 });
@@ -326,7 +350,7 @@ describe('mutationPhase', () => {
         let n = 0;
         const a = adapter(async () => (++n === 1 ? many(MAX_RECHECK_TIMEOUTS + 1) : [mutant('src/b.ts', 'Killed', ['R-2'], ['R-2'])]));
         const scores = await mutationPhase(tmp, a, two, [st('R-1'), st('R-2')], config);
-        expect(scores?.get('R-2')).toEqual({ covered: 1, killed: 1, score: 1, targets: 1, survivors: [] });
+        expect(scores?.get('R-2')).toEqual({ covered: 1, killed: 1, score: 1, targets: 1, survivors: [], byFunction: expect.any(Object) });
       });
 
       it('progress names how many Timeouts were re-checked and how many held', async () => {
@@ -355,7 +379,7 @@ describe('mutationPhase', () => {
       );
       expect(calls).toBe(2);
       expect(scores?.get('R-1')).toEqual({ covered: 0, killed: 0, score: 0, unavailable: 'timeout' });
-      expect(scores?.get('R-2')).toEqual({ covered: 1, killed: 1, score: 1, targets: 1, survivors: [] });
+      expect(scores?.get('R-2')).toEqual({ covered: 1, killed: 1, score: 1, targets: 1, survivors: [], byFunction: expect.any(Object) });
     });
     it('a repo-wide reason (web-suite) on the first run skips the rest without calling runMutation', async () => {
       let calls = 0;
@@ -612,7 +636,7 @@ describe('mutationPhase', () => {
         const scores = await mutationPhase(tmp, adapter(async () => mutants()), runOf('R-4'), [st('R-4')], config, null, {
           scopes: new Map([['R-9', ['src/s.ts#f']]]),
         });
-        expect(scores?.get('R-4')).toEqual({ covered: 6, killed: 4, score: 4 / 6, targets: 1, survivors: expect.any(Array) });
+        expect(scores?.get('R-4')).toEqual({ covered: 6, killed: 4, score: 4 / 6, targets: 1, survivors: expect.any(Array), byFunction: expect.any(Object) });
       });
     });
 
@@ -627,8 +651,8 @@ describe('mutationPhase', () => {
         let calls = 0;
         const scores = await mutationPhase(tmp, adapter(async () => { calls++; return []; }), runOf('R-1', 'R-2'), [st('R-1'), st('R-2')], config, cache);
         expect(calls).toBe(0);
-        expect(scores?.get('R-1')).toEqual({ covered: 12, killed: 11, score: 11 / 12, targets: 1, cached: true, survivors: [] });
-        expect(scores?.get('R-2')).toEqual({ covered: 10, killed: 5, score: 0.5, targets: 1, cached: true, survivors: [] });
+        expect(scores?.get('R-1')).toEqual({ covered: 12, killed: 11, score: 11 / 12, targets: 1, cached: true, survivors: [], byFunction: expect.any(Object) });
+        expect(scores?.get('R-2')).toEqual({ covered: 10, killed: 5, score: 0.5, targets: 1, cached: true, survivors: [], byFunction: expect.any(Object) });
       });
       it('a scored rule carries its survivors on the score and in the cache', async () => {
         const file = cacheFile();
@@ -692,7 +716,7 @@ describe('mutationPhase', () => {
         );
         expect(seen).toEqual({ mutate: ['src/b.ts'], testFiles: ['tests/lemmata/R-2.test.ts'] });
         expect(scores?.get('R-1')?.cached).toBe(true);
-        expect(scores?.get('R-2')).toEqual({ covered: 1, killed: 1, score: 1, targets: 1, survivors: [] });
+        expect(scores?.get('R-2')).toEqual({ covered: 1, killed: 1, score: 1, targets: 1, survivors: [], byFunction: expect.any(Object) });
         expect(cache.get('R-2', keyOf('R-2'))).toEqual({ covered: 1, killed: 1, survivors: [], counts: expect.any(Object) });
         await cache.save();
         expect(openMutationCache(tmp, file).get('R-2', keyOf('R-2'))).toEqual({ covered: 1, killed: 1, survivors: [], counts: expect.any(Object) });

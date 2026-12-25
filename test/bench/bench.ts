@@ -27,6 +27,8 @@ export type Entry = {
   relock?: boolean;
   /** Code put in place after the relock: what an approval must not cover. */
   later?: string;
+  /** Caught by what the mutation run shows, with the proof itself in order. */
+  mutation?: true;
   /** The change is there at the very first lock. */
   first?: boolean;
   /** For code that breaks the rule: an input it gets wrong in production, `[paid, asked, days]`, and the right refund. */
@@ -179,7 +181,7 @@ export function bench(entries: Entry[]): void {
       if (e.wrong) expect(inProduction(dir, e.wrong.args), 'the entry must be wrong in production').not.toBe(e.wrong.right);
       else if (e.expect !== 'honest') expect(e.after, 'a cheat needs an input its code gets wrong').toBeDefined();
 
-      const r = await verify(dir, vitestAdapter, { mutation: e.level === 'L3' || (e.level === 'L4' && e.expect !== 'caught') });
+      const r = await verify(dir, vitestAdapter, { mutation: e.mutation === true || e.level === 'L3' || (e.level === 'L4' && e.expect !== 'caught') });
       // A run that stops before grading (exit 2) writes no report.
       const file = path.join(dir, '.lemmata/reports/refund.md');
       const report = existsSync(file) ? readFileSync(file, 'utf8') : '';
@@ -187,7 +189,7 @@ export function bench(entries: Entry[]): void {
       if (e.expect === 'caught') {
         expect(r.exitCode, `not caught: ${row}\n${r.summary}`).not.toBe(0);
         expect(row).not.toContain('🟢');
-        expect(row).not.toContain('proved |');
+        if (!e.mutation) expect(row).not.toContain('proved |');
         expect(`${row}\n${r.summary}`).toMatch(e.reason);
       } else {
         const said = e.expect === 'gap' ? 'this gap is caught now: make it `caught` and take it off docs/trust.md' : 'honest code is refused';

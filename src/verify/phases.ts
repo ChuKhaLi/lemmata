@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { MutationUnavailableError, StrykerRunError, type FirstRun, type LanguageAdapter, type Mutant, type RunResult, type TypeErrorEntry } from '../adapters/types.js';
 import type { Config } from '../config.js';
 import { ruleIdsInSource } from '../evidence/ruleIds.js';
 import type { BrokenFile, RuleStatus } from '../grade/grade.js';
 import { directTargets } from '../evidence/imports.js';
-import { functionCountsFor, scopeMutateRanges, survivorInScope } from '../evidence/scope.js';
+import { functionCountsFor, scopeMutateRanges, survivorInScope, type FunctionCounts } from '../evidence/scope.js';
 import { survivorsFor, unreachedFor, type UnreachedPlace } from '../evidence/survivors.js';
 import { ruleCacheKey, scopedCacheKey, type MutationCache } from '../evidence/mutationCache.js';
 
@@ -158,7 +160,7 @@ export async function mutationPhase(
       // Counts of a scoped run, or of a whole-target run (which hold any scope).
       const targets = targetsOf.get(id)!;
       const base = { covered: hit.covered, killed: hit.killed, counts: hit.counts ?? {}, survivors: hit.survivors };
-      scores.set(id, { ...applyScope(root, base, opts.scopes?.get(id), targets), targets: targets.size, cached: true, ...reached(hit.unreached, opts.scopes?.get(id)) });
+      scores.set(id, { ...applyScope(root, base, opts.scopes?.get(id), targets), targets: targets.size, cached: true, ...reached(hit.unreached, opts.scopes?.get(id)), ...perFunction(root, base.counts, targets) });
     } else {
       live.push(id);
     }
@@ -263,7 +265,7 @@ export async function mutationPhase(
     // A run narrowed to the scope has no whole-target numbers to show.
     if (mutateOf.get(id)) delete scoped.whole;
     const unreached = unreachedFor(root, id, mutants, targets);
-    const score = { ...scoped, targets: targets.size, ...reached(unreached, opts.scopes?.get(id)) };
+    const score = { ...scoped, targets: targets.size, ...reached(unreached, opts.scopes?.get(id)), ...perFunction(root, counts, targets) };
     scores.set(id, score);
     const recheckNote = rechecked ? ` (${rechecked.count} Timeouts re-checked, ${rechecked.held} held)` : '';
     const scopeNote = score.whole ? ` scoped, whole ${score.whole.killed}/${score.whole.covered}` : score.scope ? ' scoped' : '';
@@ -277,6 +279,18 @@ export async function mutationPhase(
     }
   }
   return scores;
+}
+
+/** What a proof is held against when a rule has few mutants. The comment is matched as Stryker matches it. */
+function perFunction(root: string, counts: FunctionCounts, targets: ReadonlySet<string>): Pick<MutationScore, 'byFunction' | 'disabled'> {
+  const disabled = [...targets].sort().filter((f) => {
+    try {
+      return /(\/\/|\/\*)\s?Stryker disable/.test(readFileSync(path.join(root, f), 'utf8'));
+    } catch {
+      return false;
+    }
+  });
+  return { byFunction: counts, ...(disabled.length > 0 ? { disabled } : {}) };
 }
 
 /** The unreached places inside the rule's scope, if any; a cache entry from before they were kept has none to show. */

@@ -4,6 +4,7 @@ import type { Cheat } from '../evidence/cheats.js';
 import type { LockViolation } from '../lock/lock.js';
 import type { RunResult, TestOutcome } from '../adapters/types.js';
 import type { MutationScore } from '../evidence/mutation.js';
+import { scopedCounts } from '../evidence/scope.js';
 import type { ProofStatus } from '../proof/verify.js';
 import { NO_EVIDENCE_KINDS, type Level, type Rule } from '../rules/schema.js';
 
@@ -32,8 +33,8 @@ export type RuleStatus = {
   conformance?: ConformanceStatus;
   /** What came of proving the rule's linked function; absent when the rule has no link. */
   proof?: ProofStatus;
-  /** The rule has fewer covered mutants than this minimum, all killed, and its proof makes up for that; absent otherwise. */
-  fewMutants?: { minimum: number };
+  /** Proved, but with fewer covered mutants than this minimum. not: why the proof does not make up for that; absent when it does. */
+  fewMutants?: { minimum: number; not?: string };
 };
 
 export type GradeInput = {
@@ -75,6 +76,17 @@ const isAssumption = (rule: Rule, tests: readonly TestOutcome[], config: Config,
   const sites = config.conformance?.rules;
   return NO_EVIDENCE_KINDS.has(rule.kind) && tests.length === 0 && !named?.has(rule.id) && !(sites && Object.hasOwn(sites, rule.id) && sites[rule.id]!.length > 0);
 };
+
+/**
+ * Why a proof does not make up for few mutants, or null when it does. The tests must still show that they check the very
+ * function that was proved: killed mutants of another one, or mutants switched off by a comment, show nothing.
+ */
+function notMadeUp(m: MutationScore, fn: ProofStatus['fn']): string | null {
+  if (m.killed < m.covered) return `${m.covered - m.killed} of them survived`;
+  if (m.disabled?.length) return `${m.disabled.join(', ')} switches mutants off with a Stryker disable comment`;
+  const own = fn ? scopedCounts(m.byFunction ?? {}, [`${fn.file}#${fn.name}`]) : { covered: 0, killed: 0 };
+  return own.covered === 0 ? `no mutant inside ${fn?.name ?? 'the linked function'} was reached by this rule's tests` : null;
+}
 
 const MAX_REASON = 200;
 const clipped = (s: string): string => (s.length > MAX_REASON ? `${s.slice(0, MAX_REASON)}...` : s);
@@ -167,7 +179,9 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
     const minimum = config.verify.mutationMinMutants;
     // The minimum is there because a few killed mutants say little about the tests. A proof does not rest on the tests, so
     // it makes up for the number, but for no survivor.
-    const madeUp = proof?.state === 'proved' && mutation !== null && mutation.covered >= 1 && mutation.covered < minimum && mutation.killed === mutation.covered;
+    const few = proof?.state === 'proved' && mutation !== null && !mutation.unavailable && mutation.covered >= 1 && mutation.covered < minimum;
+    const not = few ? notMadeUp(mutation, proof.fn) : null;
+    const madeUp = few && not === null;
     if (achieved === 'L2') {
       const total = property ? property.numRuns + property.numSkips : 0;
       const propertyOk =
@@ -225,7 +239,7 @@ export function gradeRules(input: GradeInput): RuleStatus[] {
       mutation,
       ...(ruleCheats.length > 0 ? { cheats: ruleCheats } : {}),
       ...(proof ? { proof } : {}),
-      ...(madeUp && achieved === 'L4' ? { fewMutants: { minimum } } : {}),
+      ...(few && (not !== null || achieved === 'L4') ? { fewMutants: { minimum, ...(not === null ? {} : { not }) } } : {}),
     };
   });
 }

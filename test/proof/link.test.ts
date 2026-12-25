@@ -8,16 +8,26 @@ import { problemText } from '../../src/proof/read.js';
 import { codeOf, LINK, LINK_REL, readFrom, repo } from './helpers.js';
 
 it('linkedFunction: the function called, even where its code cannot be followed; none for a link that is not fine', async () => {
-  const dir = repo({ 'src/f.ts': 'export function f(xs: number[]): number { return xs.filter((x) => x > 0).length; }\nexport const g = (n: number): number => n;\n' });
+  const dir = repo({
+    'src/f.ts': 'export function f(xs: number[]): number { return xs.filter((x) => x > 0).length; }\nexport const g = (n: number): number => n;\n',
+    'src/named.ts': 'function impl(n: number): number { return n; }\nexport { impl as refund };\n', 'src/index.ts': "export { refund } from './named.js';\n",
+    'src/def.ts': 'export default function capRefund(n: number): number { return n; }\n', 'src/f.test.ts': 'export const t = (n: number): number => n;\n',
+  });
   const config = await loadConfig(dir);
-  const at = async (body: string): Promise<unknown> => {
+  const at = async (body: string, top = "import { f, g } from '../../src/f.js';"): Promise<unknown> => {
     mkdirSync(path.join(dir, '.lemmata/conformance'), { recursive: true });
-    writeFileSync(path.join(dir, LINK_REL), `import { f, g } from '../../src/f.js';\nexport function link(input: any): any { ${body} }\n`);
+    writeFileSync(path.join(dir, LINK_REL), `${top}\nexport function link(input: any): any { ${body} }\n`);
     return linkedFunction(dir, 'R-x-001', config);
   };
   expect(await linkedFunction(dir, 'R-x-001', config)).toBeNull();
-  expect(await at("return { outcome: 'value', value: f(input.xs) };")).toEqual({ file: 'src/f.ts', name: 'f' });
-  expect(await at("return { outcome: 'value', value: g(input.n) };")).toEqual({ file: 'src/f.ts', name: 'g' });
+  expect(await at("return { outcome: 'value', value: f(input.xs) };")).toEqual({ file: 'src/f.ts', name: 'f', definedIn: 'src/f.ts' });
+  expect(await at("return { outcome: 'value', value: g(input.n) };")).toEqual({ file: 'src/f.ts', name: 'g', definedIn: 'src/f.ts' });
+  // The name a test can import, not the one the function has inside its file.
+  const call = (as: string): string => `return { outcome: 'value', value: ${as}(input.n) };`;
+  expect(await at(call('refund'), "import { refund } from '../../src/named.js';")).toEqual({ file: 'src/named.ts', name: 'refund', definedIn: 'src/named.ts' });
+  expect(await at(call('r'), "import { refund as r } from '../../src/index.js';")).toEqual({ file: 'src/index.ts', name: 'refund', definedIn: 'src/named.ts' });
+  expect(await at(call('cap'), "import cap from '../../src/def.js';")).toEqual({ file: 'src/def.ts', name: 'default', definedIn: 'src/def.ts' });
+  expect(await at(call('t'), "import { t } from '../../src/f.test.js';")).toBeNull();
   expect(await at("return { outcome: 'value', value: g(input.n + 1) };")).toBeNull();
   expect(await at("return { outcome: 'value', value: [1].map(g) };")).toBeNull();
   expect(await at('this is no link (')).toBeNull();

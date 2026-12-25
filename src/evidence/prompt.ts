@@ -89,15 +89,15 @@ const contractText = (c: Contract | null): string =>
 const mapText = (m: Map<string, string>): string =>
   m.size > 0 ? [...m].map(([p, t]) => `--- ${p}\n${t.trimEnd()}`).join('\n\n') : '(none)';
 
-/** The function a rule's locked link calls. file: repo-relative. */
-export type LinkedFunction = { ruleId: string; file: string; name: string };
+/** The function a rule's locked link calls, by the import that gives it (`default`: a default export). file: repo-relative. */
+export type LinkedFunction = { ruleId: string; file: string; name: string; definedIn: string };
 
 const linkedText = (linked: LinkedFunction[] | undefined): string =>
   linked === undefined || linked.length === 0
     ? ''
     : `
 Functions that decide a rule (a person reviewed and locked this; the function exists in the code). Test the rule through the function given here, with an "existing" contract entry, besides any entry point that uses it; never propose another function for the same decision:
-${linked.map((l) => `- ${l.ruleId}: ${l.file}#${l.name}`).join('\n')}
+${linked.map((l) => `- ${l.ruleId}: ${l.file}#${l.name}${l.name === 'default' ? ' (its default export)' : ''}`).join('\n')}
 `;
 
 export type EvidencePromptContext = {

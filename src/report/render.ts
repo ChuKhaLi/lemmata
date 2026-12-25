@@ -259,7 +259,8 @@ export function renderMarkdown(
     if (s.proof) lines.push(...proofLines(s.rule.id, s.proof));
     if (s.fewMutants && s.mutation) {
       const n = s.mutation.covered;
-      lines.push('', `${n} mutant${n === 1 ? ', killed' : 's, all killed'}: fewer than ${s.fewMutants.minimum}, which the proof makes up for`);
+      const { minimum, not } = s.fewMutants;
+      lines.push('', esc(not === undefined ? `${n} mutant${n === 1 ? ', killed' : 's, all killed'}: fewer than ${minimum}, which the proof makes up for` : `The proof does not make up for having ${n} mutant${n === 1 ? '' : 's'} (the minimum is ${minimum}): ${not}`));
     }
     if (s.conformance) lines.push(...conformanceLines(s.conformance));
     if (unreached.length > 0) lines.push('', esc(`Not reached by this rule's tests: ${unreachedText(unreached)}`));

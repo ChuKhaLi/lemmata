@@ -44,17 +44,52 @@ export async function loadLink(root: string, ruleId: string, where: Where, confi
   return source === null ? null : checkLink(root, ruleId, source, config, opts);
 }
 
+/** file, name: what an import of the function says (`default` for a default export). definedIn: where its code is. */
+export type Linked = { file: string; name: string; definedIn: string };
+
 /**
  * The function a rule's locked link calls, also when that function's own code cannot be followed; null when there is no link
  * or the link itself is not fine. The caller has checked the lock.
  */
-export async function linkedFunction(root: string, ruleId: string, config: Config): Promise<{ file: string; name: string } | null> {
+export async function linkedFunction(root: string, ruleId: string, config: Config): Promise<Linked | null> {
   const source = await readLinkText(root, ruleId, 'locked');
   if (source === null) return null;
-  const read = readLink(root, linkRel(ruleId, 'locked'), source, { tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs });
+  const rel = linkRel(ruleId, 'locked');
+  const read = readLink(root, rel, source, { tsconfig: config.verify.tsconfig, buildOutputs: config.verify.buildOutputs });
   const code = 'code' in read ? read.code : read.link;
-  if (!code || ('problems' in read && read.problems.some((p) => p.file === linkRel(ruleId, 'locked'))) || linkProblems(code).length > 0) return null;
-  return callOf(code);
+  if (!code || ('problems' in read && read.problems.some((p) => p.file === rel)) || notShipped(code, rel, config).length > 0 || linkProblems(code).length > 0) return null;
+  const fn = callOf(code);
+  if (!fn) return null;
+  const as = importedCallee(rel, source);
+  const file = as && code.imports.find((i) => i.from === rel && i.spec === as.spec)?.to;
+  return as && file ? { file, name: as.name, definedIn: fn.file } : { ...fn, definedIn: fn.file };
+}
+
+/** How the link imports the one function it calls. */
+function importedCallee(rel: string, source: string): { spec: string; name: string } | null {
+  const sf = ts.createSourceFile(rel, source, ts.ScriptTarget.ES2022, true);
+  const names = new Map<string, { spec: string; name: string | null }>();
+  for (const s of sf.statements) {
+    if (!ts.isImportDeclaration(s) || !s.importClause || !ts.isStringLiteral(s.moduleSpecifier)) continue;
+    const spec = s.moduleSpecifier.text;
+    const { name, namedBindings: b } = s.importClause;
+    if (name) names.set(name.text, { spec, name: 'default' });
+    if (b && ts.isNamespaceImport(b)) names.set(b.name.text, { spec, name: null });
+    else if (b) for (const e of b.elements) names.set(e.name.text, { spec, name: (e.propertyName ?? e.name).text });
+  }
+  let found: { spec: string; name: string } | null = null;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isCallExpression(n)) {
+      const f = n.expression;
+      const by = ts.isIdentifier(f) ? names.get(f.text) : ts.isPropertyAccessExpression(f) && ts.isIdentifier(f.expression) ? names.get(f.expression.text) : undefined;
+      const name = by?.name ?? (ts.isPropertyAccessExpression(f) ? f.name.text : null);
+      if (by && name !== null) found = { spec: by.spec, name };
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return found;
 }
 
 /** `loadLink` for a text that need not be on disk. */

@@ -13,7 +13,7 @@ spec, or the spec is wrong, code that follows the rule passes. Reading the rules
 |---|---|
 | `L2` | Every test tagged with the rule passed, and one of them reached the situation the rule is about. |
 | `L3` | `L2`, plus a property test ran on generated inputs, and the tests caught enough of the faults Stryker planted in the code. |
-| `L4` | `L3`, plus a proof: for every input in the range the report names, the function the rule is linked to answers like the rule's reference function. A small function may have fewer planted faults than `L3` asks for; then every one the tests reached was caught, and the report says so. |
+| `L4` | `L3`, plus a proof: for every input in the range the report names, the function the rule is linked to answers like the rule's reference function. A small function may have fewer planted faults than `L3` asks for; then every one the tests reached was caught, some of them in that function, and the report says so. |
 | `conformance`, `sites n/m` | Each site gave the expected outcome on every example that applies to it, and on every probe if the rule has a reference function; otherwise the sites agree on every probe. |
 | ⚪ `assumed` | Nothing. The rule is about something outside the repository (`external-contract`) or is a project-wide principle (`global`), and nothing checks it. |
 

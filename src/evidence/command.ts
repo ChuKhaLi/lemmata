@@ -398,7 +398,7 @@ async function specDeclarations(
   const wanted = new Set<string>();
   for (const p of specPlans) for (const l of p.lines) for (const m of l.matchAll(/\b[\w./-]+\.ts\b/g)) wanted.add(m[0]);
   for (const e of lockedContract?.entries ?? []) wanted.add(e.module);
-  for (const l of linked) wanted.add(l.file);
+  for (const l of linked) wanted.add(l.file).add(l.definedIn);
   // The locked contract's modules are the rules' targets, reviewed and locked: their string values (an `as const` kit's
   // ids) are what the tests check, so they are kept. Files a plan only mentions, harnesses and imported modules stay
   // redacted (a plan names many files, a config with a hardcoded key among them).
@@ -574,7 +574,9 @@ export async function runEvidence(
           const counts = scope ? scopedCounts(cur.counts, scope) : cur.score;
           const list = scope ? cur.survivors.filter((s) => survivorInScope(s, scope)) : cur.survivors;
           const score = counts.covered ? counts.killed / counts.covered : 0;
-          if (score >= config.mutationThreshold) {
+          // With few mutants a proof counts only when none survives, so the last ones are worth a test above the threshold too.
+          const forProof = counts.covered < config.verify.mutationMinMutants && list.length > 0 && (await linkedFunction(root, r.id, config)) !== null;
+          if (score >= config.mutationThreshold && !forProof) {
             survivorNotes.push(
               `${r.id}: mutation score ${(Math.floor(score * 100) / 100).toFixed(2)} is at or above the threshold ${config.mutationThreshold.toFixed(2)}; nothing to draft`,
             );

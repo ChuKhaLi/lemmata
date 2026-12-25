@@ -22,6 +22,10 @@ export type MutationScore = {
   outOfScope?: number;
   /** Places in the functions the rule's tests run that they never reached; never part of the score. */
   unreached?: UnreachedPlace[];
+  /** Whole-target counts per function, whatever the scope. */
+  byFunction?: FunctionCounts;
+  /** Target files with a `Stryker disable` comment: what it hides is in no count. */
+  disabled?: string[];
 };
 
 const ratio = (killed: number, covered: number) => (covered ? killed / covered : 0);

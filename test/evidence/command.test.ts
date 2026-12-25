@@ -66,6 +66,20 @@ async function lockRules(rules: Rule[] = RULES): Promise<void> {
   expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
 }
 
+/** A locked case set, reference and link of a rule. */
+async function lockLink(id = 'R-cover-cap-003'): Promise<string> {
+  writeFileSync(join(root, 'src/money.ts'), "export const NOTE = 'hidden-value';\nexport function capRefund(paid: number, asked: number): number {\n  const hiddenBody = 1;\n  return Math.min(paid, asked) * hiddenBody;\n}\n");
+  const at = (kind: string): string => join(root, `.lemmata/conformance/${id}.${kind}`);
+  mkdirSync(join(root, '.lemmata/conformance'), { recursive: true });
+  const int = { type: 'integer', min: 0, max: 9 };
+  writeFileSync(at('cases.json'), JSON.stringify({ protocol: 1, rule: id, outcomes: ['value'], examples: [{ id: 'a', input: { paid: 1, asked: 2 }, expect: { value: 1 } }], probes: { seed: 1, count: 2, generators: { paid: int, asked: int } } }));
+  writeFileSync(at('reference.ts'), "type Input = { asked: number; paid: number };\ntype Outcome = { outcome: 'value'; value: number };\nexport function reference(input: Input): Outcome { return { outcome: 'value', value: Math.min(input.asked, input.paid) }; }\n");
+  writeFileSync(at('link.ts'), "import { capRefund } from '../../src/money.js';\nexport function link(input: { paid: number; asked: number }): { outcome: string; value?: number } {\n  return { outcome: 'value', value: capRefund(input.paid, input.asked) };\n}\n");
+  const r = await lockAccept(root, { allowChanges: true });
+  expect(r.exitCode, r.summary).toBe(0);
+  return at('link.ts');
+}
+
 const TEST_001 = `import { describe, expect, it } from 'vitest';
 import { witness } from 'lemmata/witness';
 import { pickCovers } from '../../../src/covers.js';
@@ -131,20 +145,6 @@ describe('runEvidence', () => {
     expect(user).toContain('export declare function pickCovers(clips: string[]): string[];');
     for (const token of ['secretBodyMarker', '.slice(', 'return ']) expect(user).not.toContain(token);
   }, T);
-
-  /** A locked case set, reference and link of R-cover-cap-003. */
-  async function lockLink(): Promise<string> {
-    writeFileSync(join(root, 'src/money.ts'), "export const NOTE = 'hidden-value';\nexport function capRefund(paid: number, asked: number): number {\n  const hiddenBody = 1;\n  return Math.min(paid, asked) * hiddenBody;\n}\n");
-    const at = (kind: string): string => join(root, `.lemmata/conformance/R-cover-cap-003.${kind}`);
-    mkdirSync(join(root, '.lemmata/conformance'), { recursive: true });
-    const int = { type: 'integer', min: 0, max: 9 };
-    writeFileSync(at('cases.json'), JSON.stringify({ protocol: 1, rule: 'R-cover-cap-003', outcomes: ['value'], examples: [{ id: 'a', input: { paid: 1, asked: 2 }, expect: { value: 1 } }], probes: { seed: 1, count: 2, generators: { paid: int, asked: int } } }));
-    writeFileSync(at('reference.ts'), "type Input = { asked: number; paid: number };\ntype Outcome = { outcome: 'value'; value: number };\nexport function reference(input: Input): Outcome { return { outcome: 'value', value: Math.min(input.asked, input.paid) }; }\n");
-    writeFileSync(at('link.ts'), "import { capRefund } from '../../src/money.js';\nexport function link(input: { paid: number; asked: number }): { outcome: string; value?: number } {\n  return { outcome: 'value', value: capRefund(input.paid, input.asked) };\n}\n");
-    const r = await lockAccept(root, { allowChanges: true });
-    expect(r.exitCode, r.summary).toBe(0);
-    return at('link.ts');
-  }
 
   it('shows the writer the function a locked link names, without its body or its string values', async () => {
     await lockRules();
@@ -1192,6 +1192,16 @@ describe('runEvidence --survivors', () => {
     expect(llm.calls).toHaveLength(1);
     expect(llm.calls[0]!.user).toContain(`Surviving mutants of ${ID}`);
     expect(existsSync(draft(`evidence/cover-cap/${ID}.mutants.test.ts`))).toBe(true);
+  }, T);
+
+  it('a linked rule with too few mutants is drafted for above the threshold too: killing the last survivor lets its proof count', async () => {
+    await setup();
+    await lockLink(ID);
+    await store(ID, [rec(2)], { covered: 9, killed: 8 });
+    const llm = fakeLlm({ [LABEL]: answer() });
+    const r = await exec(llm);
+    expect(llm.calls, r.summary).toHaveLength(1);
+    expect(llm.calls[0]!.user).toContain(`Surviving mutants of ${ID}`);
   }, T);
 
   it('a rule at or above threshold, or with no survivors, is skipped without a call', async () => {
