@@ -6,7 +6,7 @@ import { loadCases } from '../conformance/store.js';
 import type { RuleSet } from '../rules/schema.js';
 import { activeRules, type SupersedeState } from '../rules/supersede.js';
 import { MAIN_SUITE, suiteOfRule } from '../suites.js';
-import { castsIn } from './casts.js';
+import { castsIn, sharedNames } from './casts.js';
 import { checkProofs, type CheckItem, type Checked } from './check.js';
 import { linkedRules, loadLink, readLinkText } from './link.js';
 import { callOf } from './linkRules.js';
@@ -35,10 +35,12 @@ export type ProofStatus = {
   followed: string[];
   /** Where those have code Stryker cannot change, as `file:line` (see `castsIn`). */
   casts: string[];
+  /** Those whose name is not theirs alone in their file (see `sharedNames`). */
+  twice: string[];
 };
 
 type Item = CheckItem & { unavailable?: string };
-const bare = { fn: null, range: [], missingFields: [], missingNulls: [], example: null, proof: null, followed: [], casts: [] };
+const bare = { fn: null, range: [], missingFields: [], missingNulls: [], example: null, proof: null, followed: [], casts: [], twice: [] };
 
 /** Proves every active rule that has a locked link. A broken case file or reference stops the run, as it does for sites. */
 export async function proveRules(
@@ -85,7 +87,7 @@ export async function proveRules(
   const checked = await checkProofs(root, config, opts.adapter, items);
   for (const i of items) {
     const status = statusOf(i.cases, i.code, checked.get(i.ruleId)!, i.unavailable);
-    out.set(i.ruleId, { ...status, casts: castsIn(root, status.followed) });
+    out.set(i.ruleId, { ...status, casts: castsIn(root, status.followed), twice: sharedNames(root, status.followed) });
   }
   return out;
 }
@@ -104,6 +106,7 @@ export function statusOf(cases: CaseFile, code: Code | null, proof: Checked, una
     proof,
     followed: code ? [...code.functions.keys()].filter((id) => !id.startsWith(code.entry.slice(0, code.entry.lastIndexOf('#') + 1))).sort() : [],
     casts: [],
+    twice: [],
   };
 }
 

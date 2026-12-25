@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
 import { linkedFunction, linkedRules, linkRel, loadLink, readLinkText } from '../../src/proof/link.js';
-import { castsIn } from '../../src/proof/casts.js';
+import { castsIn, sharedNames } from '../../src/proof/casts.js';
 import { linkProblems } from '../../src/proof/linkRules.js';
 import { problemText } from '../../src/proof/read.js';
 import { codeOf, LINK, LINK_REL, readFrom, repo } from './helpers.js';
@@ -35,21 +35,40 @@ it('linkedFunction: the function called, even where its code cannot be followed;
   expect(await at('this is no link (')).toBeNull();
 });
 
+it('sharedNames: functions whose name something else at the top of the file has too', () => {
+  const dir = repo({ 'src/f.ts': [
+    'export function plain(n: number): number { const inner = (): number => n; return inner(); }',
+    'export function member(n: number): number { return n; }',
+    'export const map = { member: (n: number): number => n + 1, only: 1 };',
+    'export function method(n: number): number { return n; }',
+    'export const o = { method(n: number): number { return n + 1; } };',
+    'export const field = (n: number): number => n;',
+    'export default class { field = (n: number): number => n + 1; }',
+    'export function over(n: number): number; export function over(n: string): number; export function over(n: any): number { return 1; }',
+    'export function around(): number { const plain = (): number => 2; return plain(); }',
+    'export const alone = (n: number): number => n;',
+  ].join('\n') });
+  const all = ['plain', 'member', 'method', 'field', 'over', 'around', 'alone'].map((n) => `src/f.ts#${n}`);
+  expect(sharedNames(dir, all)).toEqual(['src/f.ts#member', 'src/f.ts#method', 'src/f.ts#field']);
+  expect(sharedNames(dir, ['src/gone.ts#f'])).toEqual([]);
+});
+
 it('castsIn: code a type assertion hides from Stryker, in the functions given only', () => {
   const dir = repo({ 'src/f.ts': [
     'export function f(a: number, o: any): boolean {',
     '  if ((a < 1) as boolean) return false;',
     '  const plain = a as number; const field = o.x as number; const called = g(a) as number;',
-    '  const text = (<string>("x" + a)); const flag = (!o.y) satisfies boolean; const maybe = o?.z as number; const starts = o.s.startsWith("a") as boolean;',
+    '  const text = (<string>("x" + a)); const flag = (!o.y) satisfies boolean;',
+    '  const maybe = o?.z as number; const starts = o.s.startsWith("a") as boolean;',
     '  return plain + field + called > 1;',
     '}',
     'export const g = (n: number): number => (n > 1 ? 1 : 0) as number;',
     'export function other(n: number): number { return (n + 1) as number; }',
     'export default (n: number): number => (n + 2) as number;',
   ].join('\n') });
-  expect(castsIn(dir, ['src/f.ts#f'])).toEqual(['src/f.ts:2', 'src/f.ts:4']);
-  expect(castsIn(dir, ['src/f.ts#f', 'src/f.ts#g'])).toEqual(['src/f.ts:2', 'src/f.ts:4', 'src/f.ts:7']);
-  expect(castsIn(dir, ['src/f.ts#default'])).toEqual(['src/f.ts:9']);
+  expect(castsIn(dir, ['src/f.ts#f'])).toEqual(['src/f.ts:2', 'src/f.ts:5']);
+  expect(castsIn(dir, ['src/f.ts#f', 'src/f.ts#g'])).toEqual(['src/f.ts:2', 'src/f.ts:5', 'src/f.ts:8']);
+  expect(castsIn(dir, ['src/f.ts#default'])).toEqual(['src/f.ts:10']);
   expect(castsIn(dir, ['src/gone.ts#f'])).toEqual([]);
 });
 

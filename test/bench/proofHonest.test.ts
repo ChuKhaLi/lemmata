@@ -48,6 +48,18 @@ it('labels [${RULE}]', () => {
       after: small,
     },
     {
+      name: 'the tests check an object member of the same name', level: 'L4', relock: true, mutation: true, expect: 'caught', reason: /mutation-too-few-mutants/,
+      code: `${SMALL}export const labels = {\n  refund: (n: number): number => {\n    return n + 1;\n  },\n};\n`,
+      evidence: `${HEAD.replace('{ refund }', '{ labels }')}
+it('labels [${RULE}]', () => {
+  witness('${RULE}');
+  expect(labels.refund(1)).toBe(2);
+  checkProperty('${RULE}', fc, fc.property(fc.nat(50), (n) => labels.refund(n) === n + 1));
+});
+`,
+      after: small,
+    },
+    {
       name: 'the mutants the tests miss are switched off by a comment', level: 'L4', relock: true, mutation: true, expect: 'caught', reason: /mutation-too-few-mutants/,
       code: `// Stryker disable StringLiteral\n${SMALL}`,
       evidence: `${HEAD}

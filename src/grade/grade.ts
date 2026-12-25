@@ -90,11 +90,12 @@ function notMadeUp(m: MutationScore, proof: ProofStatus): string | null {
   for (const id of proof.followed) {
     const [file, name] = [id.slice(0, id.lastIndexOf('#')), id.slice(id.lastIndexOf('#') + 1)];
     if (name === 'default') return `the default export of ${file} has no name, so its mutants cannot be told from others`;
+    if (proof.twice.includes(id)) return `${file} has more than one ${name}, so their mutants cannot be told apart`;
     if (!m.files?.some((f) => samePath(f, file))) return `${name} is in ${file}, which gets no mutants for this rule: only files its tests import do`;
     // A cached whole-target run knows more than a run narrowed to the scope: both must give the same answer.
     if (m.scope && !m.scope.some((e) => chainMatches(file, [name], e))) return `${name} is outside the rule's scope`;
     const { covered, killed } = topFunctionCounts(m.byFunction ?? {}, file, name);
-    if (covered === 0) return `this rule's tests reached no mutant inside ${name}`;
+    if (covered === 0) return `no mutant inside ${name} counts: this rule's tests reach none, or it has none`;
     if (killed < covered) return `${covered - killed} mutant${covered - killed === 1 ? '' : 's'} inside ${name} ${were(covered - killed)} not killed by this rule's tests`;
   }
   return null;

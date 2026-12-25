@@ -10,7 +10,7 @@ import type { Rule } from '../../src/rules/schema.js';
 const config = { blockOn: ['money'], maxPropertySkipRatio: 0.5, mutationThreshold: 0.8, verify: { mutationMinMutants: 1 } } as unknown as Config;
 const rule = (over: Partial<Rule> = {}): Rule => ({ id: 'R-a-001', statement: 'Pay at most what was paid', source: { file: 'spec.md', line: 1 }, kind: 'limit', criticality: 'money', pinned: {}, target_level: 'L4', witness: null, ...over });
 const FN = { file: 'src/refund.ts', name: 'refund' };
-const base = { fn: FN, range: ['paid: whole numbers 0 to 1,000,000', 'asked: whole numbers -1,000 to 1,000,000'], missingFields: [], missingNulls: [], example: null, followed: ['src/refund.ts#refund'], casts: [] };
+const base = { fn: FN, range: ['paid: whole numbers 0 to 1,000,000', 'asked: whole numbers -1,000 to 1,000,000'], missingFields: [], missingNulls: [], example: null, followed: ['src/refund.ts#refund'], casts: [], twice: [] };
 const proved: ProofStatus = { ...base, state: 'proved', proof: { result: 'proved', paths: 5, outcomes: ['value', 'reject:negative'], samples: [], failedCases: [] } };
 const wrong: ProofStatus = {
   ...base, state: 'wrong', example: { id: 'proof-1', input: { paid: 0, asked: 0 }, expect: { value: 0 } },
@@ -70,22 +70,24 @@ describe('grading a proof', () => {
     expect(grade(rule(over), true, with_(proof), { config: TEN, mutation: few(covered, killed) })).toMatchObject({ achieved, color, reasons });
   });
   const five = { covered: 5, killed: 5 };
+  const NONE = (f: string): string => `no mutant inside ${f} counts: this rule's tests reach none, or it has none`;
   const HELPED = { followed: ['src/refund.ts#refund', 'src/fee.ts#fee'] };
   const TWO = ['src/fee.ts', 'src/refund.ts'];
   it.each<[string, object, Partial<ProofStatus>, string]>([
-    ['the killed mutants are all in another function', { byFunction: { 'src/refund.ts#label': five } }, {}, "this rule's tests reached no mutant inside refund"],
-    ['the same name in another file', { byFunction: { 'src/other.ts#refund': five } }, {}, "this rule's tests reached no mutant inside refund"],
-    ['only an inner function of the same name was reached', { byFunction: { 'src/refund.ts#label/refund': five } }, {}, "this rule's tests reached no mutant inside refund"],
-    ['nothing is known of the functions', { byFunction: undefined }, {}, "this rule's tests reached no mutant inside refund"],
+    ['the killed mutants are all in another function', { byFunction: { 'src/refund.ts#label': five } }, {}, NONE('refund')],
+    ['the same name in another file', { byFunction: { 'src/other.ts#refund': five } }, {}, NONE('refund')],
+    ['only an inner function of the same name was reached', { byFunction: { 'src/refund.ts#label/refund': five } }, {}, NONE('refund')],
+    ['nothing is known of the functions', { byFunction: undefined }, {}, NONE('refund')],
     ['a mutant inside it survived where the scope does not count it', { byFunction: { 'src/refund.ts#label': five, 'src/refund.ts#refund': { covered: 3, killed: 1 } } }, {}, "2 mutants inside refund were not killed by this rule's tests"],
     ['a mutant in a function inside it survived', { byFunction: { 'src/refund.ts#refund': { covered: 4, killed: 4 }, 'src/refund.ts#refund/fee': { covered: 1, killed: 0 } } }, {}, "1 mutant inside refund was not killed by this rule's tests"],
     ['the scope leaves it out', { scope: ['src/refund.ts#label'] }, {}, "refund is outside the rule's scope"],
     ['mutants are switched off', { disabled: ['src/refund.ts'] }, {}, 'src/refund.ts switches mutants off with a Stryker disable comment'],
     ['code stands inside a type assertion', {}, { casts: ['src/refund.ts:2'] }, 'src/refund.ts:2 has code inside a type assertion, where no faults are planted'],
     ['a function it calls is in a file without mutants', {}, HELPED, "fee is in src/fee.ts, which gets no mutants for this rule: only files its tests import do"],
-    ['a function it calls was not reached', { files: TWO }, HELPED, "this rule's tests reached no mutant inside fee"],
+    ['a function it calls was not reached', { files: TWO }, HELPED, NONE('fee')],
     ['a mutant in a function it calls survived', { files: TWO, byFunction: { 'src/refund.ts#refund': five, 'src/fee.ts#fee': { covered: 2, killed: 1 } } }, HELPED, "1 mutant inside fee was not killed by this rule's tests"],
     ['the function has no name', {}, { fn: { file: 'src/refund.ts', name: 'default' }, followed: ['src/refund.ts#default'] }, 'the default export of src/refund.ts has no name, so its mutants cannot be told from others'],
+    ['another function of the file has its name', {}, { twice: ['src/refund.ts#refund'] }, 'src/refund.ts has more than one refund, so their mutants cannot be told apart'],
   ])('fewer mutants: no waiver when %s, and the report says why', (_name, more, proof, why) => {
     const s = grade(rule(), true, with_({ ...proved, ...proof }), { config: TEN, mutation: few(5, 5, more) });
     expect(s).toMatchObject({ achieved: 'L2', color: 'red', reasons: ['mutation-too-few-mutants:5'] });

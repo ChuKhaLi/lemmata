@@ -905,7 +905,9 @@ One thing is different: small functions often have fewer mutants than `verify.mu
 enough as long as every covered mutant is killed and the tests show that they check what was proved: they reach a mutant
 inside every function the proof followed (so each is in a file the tests import, and in the rule's scope if it has one),
 and nothing is hidden from Stryker there, neither by a `// Stryker disable` comment nor inside a type assertion
-(`(a < b) as boolean`), where it plants no faults. The report then says
+(`(a < b) as boolean`), where it plants no faults. A function with nothing to mutate, or whose name an object member in its
+file has too, cannot show that. Constants and the constructors of error classes are not asked for: their mutants may be
+missing, but the proof covers their values. The report then says
 `5 mutants, all killed: fewer than 10, which the proof makes up for`, or why the proof does not.
 `lemmata evidence --rule <id> --survivors` drafts tests for the last survivors of such a rule, above `mutationThreshold` too.
 `--no-mutation` runs the proofs but leaves the level below `L3`. The last three reasons matter only for target `L4`; for
