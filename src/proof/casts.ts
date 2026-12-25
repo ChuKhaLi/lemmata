@@ -30,7 +30,8 @@ export function sharedNames(root: string, functions: readonly string[]): string[
       const own = scopeName(node);
       if (own === null) return ts.forEachChild(node, visit);
       // An overload has no code. What is inside a named scope is counted under that scope.
-      if (own === name && !(ts.isFunctionDeclaration(node) && !node.body)) n++;
+      // Counts join the names of a chain with `/`, so a member called `f/x` is counted under `f` too.
+      if (own.split('/')[0] === name && !(ts.isFunctionDeclaration(node) && !node.body)) n++;
     };
     if (sf) visit(sf);
     return n > 1;

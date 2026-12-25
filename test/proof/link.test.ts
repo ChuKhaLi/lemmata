@@ -47,9 +47,11 @@ it('sharedNames: functions whose name something else at the top of the file has 
     'export function over(n: number): number; export function over(n: string): number; export function over(n: any): number { return 1; }',
     'export function around(): number { const plain = (): number => 2; return plain(); }',
     'export const alone = (n: number): number => n;',
+    'export function slash(n: number): number { return n; }',
+    "export const odd = { 'slash/x': (n: number): number => n + 1 };",
   ].join('\n') });
-  const all = ['plain', 'member', 'method', 'field', 'over', 'around', 'alone'].map((n) => `src/f.ts#${n}`);
-  expect(sharedNames(dir, all)).toEqual(['src/f.ts#member', 'src/f.ts#method', 'src/f.ts#field']);
+  const all = ['slash', 'plain', 'member', 'method', 'field', 'over', 'around', 'alone'].map((n) => `src/f.ts#${n}`);
+  expect(sharedNames(dir, all)).toEqual(['src/f.ts#slash', 'src/f.ts#member', 'src/f.ts#method', 'src/f.ts#field']);
   expect(sharedNames(dir, ['src/gone.ts#f'])).toEqual([]);
 });
 
