@@ -4,6 +4,7 @@ import type { SiteResult } from './collect.js';
 import { normaliseOutcome, ranAtMs, type ResultFile } from './results.js';
 import type { FreshInput, Strength } from './reference.js';
 import type { CaseFile, Expected } from './schema.js';
+import { firstDifference, sameSequence, type FirstDifference } from './sequence.js';
 import { canonicalJson } from './store.js';
 
 export type SiteState = {
@@ -19,7 +20,7 @@ export type SiteState = {
 };
 /** bySite: what each applicable site returned (its result line without the case id; null when it gave none). */
 /** fresh: an input drawn for this run only. */
-export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown>; fresh?: true };
+export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown>; fresh?: true; /** For a sequence: where the first of these sites goes another way. */ sequence?: FirstDifference };
 /** differ: `run` sites left out, since some example says they are meant to differ. dropped: see `freshInputs`. */
 export type FreshStatus = { seed: number; count: number; sites: string[]; differ: string[]; dropped: string[] };
 /** conformanceOnly: the rule has no TypeScript evidence, so its sites alone decide its color. */
@@ -179,14 +180,19 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
         return got !== want && (finer === undefined || got !== normaliseOutcome(finer, sites[site]?.outcomeMap));
       }
       // A `value` outcome with no value key returned nothing: it matches no expected value, not even null.
-      return got !== 'value' || !('value' in line) || !sameValue(line.value, ex.expect.value, ex.expect.tolerance);
+      if (got !== 'value' || !('value' in line)) return true;
+      const { value, tolerance } = ex.expect;
+      const same = (a: unknown, b: unknown): boolean => sameValue(a, b, tolerance);
+      return !(cases.stepOutcomes ? sameSequence(line.value, value, [sites[site]?.outcomeMap], same) : same(line.value, value));
     });
     if (wrongAt.length === 0) continue;
     for (const site of wrongAt) {
       caseReasons.push(`conformance-${ex.fresh ? 'fresh' : 'wrong'}:${site}:${ex.id}`);
       failing.add(site);
     }
-    failures.push({ caseId: ex.id, input: ex.input, expected: ex.expect, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, ex.id))])), ...(ex.fresh ? { fresh: true as const } : {}) });
+    const { expect } = ex;
+    const parted = cases.stepOutcomes && typeof expect === 'object' ? earliest(wrongAt.map((s) => firstDifference(lineOf(s, ex.id)?.value, expect.value, [sites[s]?.outcomeMap], (a, b) => sameValue(a, b, expect.tolerance)))) : null;
+    failures.push({ caseId: ex.id, input: ex.input, expected: ex.expect, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, ex.id))])), ...(ex.fresh ? { fresh: true as const } : {}), ...(parted ? { sequence: parted } : {}) });
   }
 
   for (const probe of cases.probeInputs ?? []) {
@@ -198,13 +204,14 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       failing.add(site);
     }
     const answered = at.filter((s) => !missing.includes(s)).sort();
-    const pair = firstDivergence(answered, (s) => lineOf(s, probe.id)!, sites);
+    const pair = firstDivergence(answered, (s) => lineOf(s, probe.id)!, sites, cases.stepOutcomes !== undefined);
     if (pair !== undefined) {
       caseReasons.push(`conformance-diverge:${pair[0]}/${pair[1]}:${probe.id}`);
       failing.add(pair[0]).add(pair[1]);
     }
     if (missing.length > 0 || pair !== undefined) {
-      failures.push({ caseId: probe.id, input: probe.input, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, probe.id))])) });
+      const parted = cases.stepOutcomes && pair ? firstDifference(lineOf(pair[0], probe.id)?.value, lineOf(pair[1], probe.id)?.value, [sites[pair[0]]?.outcomeMap, sites[pair[1]]?.outcomeMap], (a, b) => canonicalJson(a) === canonicalJson(b)) : null;
+      failures.push({ caseId: probe.id, input: probe.input, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, probe.id))])), ...(parted ? { sequence: parted } : {}) });
     }
   }
 
@@ -221,12 +228,18 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   };
 }
 
+/** The one that comes first: an earlier step before a later one, a step before the end, the end before no answer at all. */
+function earliest(all: FirstDifference[]): FirstDifference {
+  const rank = (d: FirstDifference): number => d.step ?? (d.end.length > 0 ? Number.MAX_SAFE_INTEGER - 1 : Number.MAX_SAFE_INTEGER);
+  return all.reduce((a, b) => (rank(b) < rank(a) ? b : a));
+}
+
 /**
  * Probes have no oracle: two sites agree when their outcomes match after either site's outcomeMap (a site that coarsens
  * `reject:*` to `reject` cannot say more) and values match as canonical JSON, or when both errored (messages differ by
  * stack).
  */
-function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record<string, Site>): [string, string] | undefined {
+function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record<string, Site>, sequences: boolean): [string, string] | undefined {
   const agree = (a: string, b: string): boolean => {
     const la = line(a);
     const lb = line(b);
@@ -239,7 +252,10 @@ function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record
       coarse(la.outcome!, sites[a], sites[b]) === coarse(lb.outcome!, sites[a], sites[b]) ||
       coarse(la.outcome!, sites[b], sites[a]) === coarse(lb.outcome!, sites[b], sites[a]);
     if (!sameOutcome) return false;
-    return la.outcome !== 'value' || lb.outcome !== 'value' || canonicalJson(la.value) === canonicalJson(lb.value);
+    if (la.outcome !== 'value' || lb.outcome !== 'value') return !sequences;
+    const same = (x: unknown, y: unknown): boolean => canonicalJson(x) === canonicalJson(y);
+    const [ma, mb] = [sites[a]?.outcomeMap, sites[b]?.outcomeMap];
+    return sequences ? sameSequence(la.value, lb.value, [ma, mb], same) || sameSequence(la.value, lb.value, [mb, ma], same) : same(la.value, lb.value);
   };
   for (let i = 0; i < ids.length; i++) {
     for (let j = i + 1; j < ids.length; j++) if (!agree(ids[i]!, ids[j]!)) return [ids[i]!, ids[j]!];

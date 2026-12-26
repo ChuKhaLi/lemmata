@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RULE_ID_PATTERN } from '../rules/schema.js';
+import { answerProblem, generatorProblem, inputProblem } from './sequence.js';
 
 /** Site ids go into result file names and reasons (`conformance-wrong:<site>:<case>`). */
 export const SITE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -84,6 +85,8 @@ export const CaseFileSchema = z
     outcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'outcome must be accept, reject, reject:<code> or value')).min(1),
     /** What the value of a `value` outcome is, never which one an input gets: the calls for the reference and the link see it. */
     valueMeaning: z.string().max(MAX_MEANING).regex(/^\S[^\r\n]*$/, 'valueMeaning must be one line of text').optional(),
+    /** What a step can answer; its presence makes this a set of sequences (see sequence.ts). */
+    stepOutcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'a step outcome must be accept, reject or reject:<code>').refine((o) => o !== 'value', 'a step cannot answer a value; put it into end')).min(1).optional(),
     examples: z.array(ExampleSchema),
     probes: z
       .object({ seed: z.number().int().min(0).max(4294967295), count: count.max(MAX_PROBES, `probes.count must be at most ${MAX_PROBES}`), generators: z.record(GenSchema) })
@@ -109,6 +112,21 @@ export const CaseFileSchema = z
     for (const [id, path] of ids) {
       if (seen.has(id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path, message: `duplicate case id "${id}"` });
       seen.add(id);
+    }
+    if (f.stepOutcomes !== undefined) {
+      const add = (path: (string | number)[], message: string): void => ctx.addIssue({ code: z.ZodIssueCode.custom, path, message });
+      if (f.outcomes.length !== 1 || f.outcomes[0] !== 'value') add(['outcomes'], 'with stepOutcomes, outcomes must be ["value"]');
+      const generators = f.probes ? generatorProblem(f.probes.generators) : null;
+      if (generators !== null) add(['probes', 'generators'], generators);
+      for (const [list, name] of [[f.examples, 'examples'], [f.probeInputs ?? [], 'probeInputs']] as const) {
+        list.forEach((c, i) => {
+          const input = inputProblem(c.input);
+          if (input !== null) return add([name, i, 'input'], `case "${c.id}": ${input}`);
+          if (typeof c.expect !== 'object') return;
+          const answer = answerProblem(c.expect.value, (c.input as { steps: unknown[] }).steps.length, f.stepOutcomes!);
+          if (answer !== null) add([name, i, 'expect'], `case "${c.id}": ${answer}`);
+        });
+      }
     }
     f.examples.forEach((e, i) => {
       // Without sites one line would overrule the reference everywhere.

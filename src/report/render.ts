@@ -1,5 +1,6 @@
 import type { CaseFailure, ConformanceStatus, FreshStatus, SiteState } from '../conformance/grade.js';
 import { strengthLine } from '../conformance/reference.js';
+import type { FirstDifference, Sequence } from '../conformance/sequence.js';
 import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
 import type { UnreachedPlace } from '../evidence/survivors.js';
@@ -111,6 +112,37 @@ const gotText = (line: unknown): string => {
   return l.outcome === 'value' ? ('value' in l ? `value ${json(l.value)}` : 'value (none)') : String(l.outcome);
 };
 
+/** What a site said at a step; null: its answer has no such step. */
+const saidAt = (line: unknown, i: number): string | null => {
+  const steps = (line as { value?: { steps?: unknown } } | null)?.value?.steps;
+  return Array.isArray(steps) && typeof steps[i] === 'string' ? (steps[i] as string) : null;
+};
+const endOf = (line: unknown): unknown => (line as { value?: { end?: unknown } } | null)?.value?.end;
+const KEEP_IT = 'new input; add it as an example to keep it';
+
+/** A failing sequence, told step by step up to where the first site went another way: what comes after follows from it. */
+function sequenceLines(f: CaseFailure, d: FirstDifference): string[] {
+  const { start, steps } = f.input as Sequence;
+  const sites = Object.entries(f.bySite);
+  const head = (what: string): string => `- ${esc(`${f.caseId} — ${what} — start ${json(start)}`)}`;
+  const keep = f.fresh ? [`  (${KEEP_IT})`] : [];
+  if (d.step === null && d.end.length === 0 && !sites.some(([, l]) => endOf(l) !== undefined)) {
+    return [`${head('no answer to compare')} — ${esc(sites.map(([s, l]) => `${s}: ${gotText(l)}`).join('; '))}`, ...keep];
+  }
+  const shown = d.step === null ? steps.length : d.step;
+  const line = (i: number, rest: string): string => `  ${i + 1}. ${esc(`${i < steps.length ? json(steps[i]) : '(no such step)'}${rest}`)}`;
+  const out = [head(d.step === null ? `only the end differs${d.end.length > 0 ? ` (${d.end.join(', ')})` : ''}` : `differs at step ${d.step + 1} of ${steps.length}`)];
+  for (let i = 0; i < shown; i++) {
+    const want = saidAt(f.expected, i);
+    out.push(line(i, want === null ? '' : ` — ${want}`));
+  }
+  if (d.step !== null) {
+    const want = f.expected === undefined ? '' : ` — expected ${saidAt(f.expected, d.step) ?? 'nothing more'}`;
+    out.push(line(d.step, `${want} — ${sites.map(([s, l]) => `${s}: ${saidAt(l, d.step!) ?? (l !== null && (l as { error?: string }).error !== undefined ? gotText(l) : 'no answer')}`).join('; ')}`));
+  } else out.push(`  - ${esc(`end:${f.expected === undefined ? '' : ` expected ${json(endOf(f.expected))} —`} ${sites.map(([s, l]) => `${s}: ${endOf(l) === undefined ? gotText(l) : json(endOf(l))}`).join('; ')}`)}`);
+  return [...out, ...keep];
+}
+
 /** `Fresh inputs: 20 at api (seed 7); none at web, which is meant to differ from the rule` */
 function freshLine(f: FreshStatus): string {
   const some = f.sites.length > 0 ? [`${f.count} at ${f.sites.join(', ')} (seed ${f.seed})`] : [];
@@ -131,8 +163,12 @@ function conformanceLines(c: ConformanceStatus): string[] {
   if (c.fresh) lines.push('', esc(freshLine(c.fresh)));
   if (c.failures.length > 0) lines.push('');
   for (const f of c.failures.slice(0, MAX_CONFORMANCE_FAILURES)) {
+    if (f.sequence) {
+      lines.push(...sequenceLines(f, f.sequence));
+      continue;
+    }
     const got = Object.entries(f.bySite).map(([site, line]) => `${site}: ${gotText(line)}`);
-    lines.push(`- ${esc(`${f.caseId} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}${f.fresh ? ' (new input; add it as an example to keep it)' : ''}`)}`);
+    lines.push(`- ${esc(`${f.caseId} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}${f.fresh ? ` (${KEEP_IT})` : ''}`)}`);
   }
   if (c.failures.length > MAX_CONFORMANCE_FAILURES) lines.push(`… and ${c.failures.length - MAX_CONFORMANCE_FAILURES} more failing cases`);
   return lines;

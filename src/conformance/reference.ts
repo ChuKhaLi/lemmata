@@ -9,6 +9,7 @@ import { sameValue } from './grade.js';
 import { expandProbes, probeStream } from './probes.js';
 import { normaliseOutcome } from './results.js';
 import type { CaseFile, Expected, Gen } from './schema.js';
+import { answerProblem, inputProblem, otherHistories, sameSequence, stepKinds, type Sequence } from './sequence.js';
 import { canonicalJson, casesPath } from './store.js';
 
 export const REFERENCE_SUFFIX = '.reference.ts';
@@ -35,13 +36,23 @@ function answer(program: Program, file: CaseFile, input: unknown, spent?: { step
   const a = run(program, input, spent);
   // Answers are compared and written out: a long one costs time that no step of the reference pays for.
   if (spent && 'value' in a) spent.steps += 4 * weight(a.value);
-  return 'outcome' in a && !file.outcomes.includes(a.outcome) ? { error: `the outcome ${a.outcome} is not in outcomes` } : a;
+  if ('error' in a) return a;
+  if (!file.outcomes.includes(a.outcome)) return { error: `the outcome ${a.outcome} is not in outcomes` };
+  // An input that is no sequence comes only from the search for differences.
+  const wrong = file.stepOutcomes ? (inputProblem(input) ?? answerProblem(a.value, (input as Sequence).steps.length, file.stepOutcomes)) : null;
+  return wrong === null ? a : { error: wrong };
 }
 
-/** Whether an answer satisfies an expected outcome that may be coarser than it: `reject:late` satisfies `reject`. */
-export function satisfies(a: Answer, expect: Expected, map?: Site['outcomeMap']): boolean {
+/**
+ * Whether an answer satisfies an expected outcome that may be coarser than it: `reject:late` satisfies `reject`.
+ * sequences: the values are answers to sequences, whose step texts must be the same after the map.
+ */
+export function satisfies(a: Answer, expect: Expected, map?: Site['outcomeMap'], sequences = false): boolean {
   if ('error' in a) return false;
-  if (typeof expect !== 'string') return a.outcome === 'value' && sameValue(a.value, expect.value, expect.tolerance);
+  if (typeof expect !== 'string') {
+    const same = (x: unknown, y: unknown): boolean => sameValue(x, y, expect.tolerance);
+    return a.outcome === 'value' && (sequences ? sameSequence(a.value, expect.value, [map], same) : same(a.value, expect.value));
+  }
   const [got, want] = [normaliseOutcome(a.outcome, map), normaliseOutcome(expect, map)];
   return got === want || got.startsWith(`${want}:`);
 }
@@ -131,7 +142,10 @@ export function meantToDiffer(file: CaseFile): Set<string> {
   return new Set(file.examples.flatMap((e) => [...(e.offReference === undefined ? [] : (e.sites ?? [])), ...Object.keys(e.notApplicable ?? {})]));
 }
 
-/** Up to `count` different inputs: the edge inputs first (unless left out), then those whose outcome has the fewest. */
+/** What an input is counted under when probes are shared out: its outcome, or each kind of step in it with what it got. */
+const kindsOf = (file: CaseFile, input: unknown, a: { outcome: string; value?: unknown }): string[] => (file.stepOutcomes ? stepKinds(input, a.value) : [a.outcome]);
+
+/** Up to `count` different inputs: the edge inputs first (unless left out), then those of the kind that has the fewest. */
 function draw(
   program: Program,
   file: CaseFile,
@@ -142,11 +156,18 @@ function draw(
   const spent = { steps: 0 };
   const known = new Set(opts.known.map(canonicalJson));
   const seen = new Set<string>();
-  /** taken: how many chosen probes reach the outcome; rest: inputs that also would, in the order drawn. */
-  const byOutcome = new Map<string, { taken: number; rest: unknown[]; next: number }>();
+  /** taken: how many chosen probes are of the kind; rest: inputs that also would be, in the order drawn. */
+  type Group = { taken: number; rest: Drawn[]; next: number };
+  type Drawn = { input: unknown; groups: Group[]; chosen: boolean };
+  const byKind = new Map<string, Group>();
   const chosen: unknown[] = [];
   const repeats: unknown[] = [];
   const problems: string[] = [];
+  const take = (one: Drawn): void => {
+    one.chosen = true;
+    chosen.push(one.input);
+    for (const g of one.groups) g.taken++;
+  };
   let drawn = 0;
   let text = 0;
   for (const { input, edge } of probeStream(probes)) {
@@ -165,25 +186,45 @@ function draw(
       problems.push(`the reference gives no outcome for the generated input ${JSON.stringify(input)}: ${a.error}`);
       continue;
     }
-    let group = byOutcome.get(a.outcome);
-    if (!group) byOutcome.set(a.outcome, (group = { taken: 0, rest: [], next: 0 }));
-    if (edge && chosen.length < count) {
-      chosen.push(input);
-      group.taken++;
-    } else group.rest.push(input);
+    const one: Drawn = { input, groups: [], chosen: false };
+    for (const kind of kindsOf(file, input, a)) {
+      let group = byKind.get(kind);
+      if (!group) byKind.set(kind, (group = { taken: 0, rest: [], next: 0 }));
+      one.groups.push(group);
+    }
+    if (edge && chosen.length < count) take(one);
+    else for (const g of one.groups) g.rest.push(one);
   }
   while (chosen.length < count) {
-    const open = [...byOutcome.values()].filter((g) => g.next < g.rest.length);
+    // An input of several kinds may have been taken for another of them.
+    for (const g of byKind.values()) while (g.next < g.rest.length && g.rest[g.next]!.chosen) g.next++;
+    const open = [...byKind.values()].filter((g) => g.next < g.rest.length);
     if (open.length === 0) break;
     const fewest = open.reduce((x, g) => (g.taken < x.taken ? g : x));
-    chosen.push(fewest.rest[fewest.next++]);
-    fewest.taken++;
+    take(fewest.rest[fewest.next]!);
   }
   return { chosen, repeats, problems };
 }
 
+const MAX_KINDS = 30;
+/** `probes by step: edit → accept 21, edit → reject:closed 8; none reaches reject:odd`: how many probes have such a step. */
+function stepsLine(file: CaseFile, stepOutcomes: string[]): string | null {
+  const counts = new Map<string, number>();
+  const reached = new Set<string>();
+  for (const p of file.probeInputs ?? []) {
+    if (typeof p.expect !== 'object') continue;
+    for (const s of (p.expect.value as { steps: string[] }).steps) reached.add(s);
+    for (const k of stepKinds(p.input, p.expect.value)) counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  if (counts.size === 0) return null;
+  const kinds = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, n]) => `${k} ${n}`);
+  const never = stepOutcomes.filter((o) => !reached.has(o) && !stepOutcomes.some((x) => x.startsWith(`${o}:`)));
+  return `probes by step: ${kinds.slice(0, MAX_KINDS).join(', ')}${kinds.length > MAX_KINDS ? ` and ${kinds.length - MAX_KINDS} more` : ''}${never.length > 0 ? `; none reaches ${never.join(', ')}` : ''}`;
+}
+
 /** `probes by outcome: value 21, reject:late 22; none reaches reject:odd`; null when no probe has an outcome. */
 export function probesLine(file: CaseFile): string | null {
+  if (file.stepOutcomes) return stepsLine(file, file.stepOutcomes);
   const counts = new Map(file.outcomes.map((o) => [o, 0]));
   let any = false;
   for (const p of file.probeInputs ?? []) {
@@ -241,7 +282,8 @@ export function measureStrength(
   const probes: Case[] = (file.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect }]));
   const pool = searchPool(program, file, spent);
   const out: Strength = { total: 0, caught: 0, byExamples: 0, same: [], untried: 0, sites: conformance.siteIds.map((site) => ({ site, caught: 0, of: 0 })), missed: [], probes: probesLine(file) };
-  const mistakes = plantMistakes(program, file.outcomes);
+  const mistakes = plantMistakes(program, file.outcomes, file.stepOutcomes);
+  const right = (a: Answer, expect: Expected, map?: Site['outcomeMap']): boolean => satisfies(a, expect, map, file.stepOutcomes !== undefined);
 
   for (const [i, m] of mistakes.entries()) {
     if (spent.steps > MAX_STRENGTH_STEPS) {
@@ -254,8 +296,8 @@ export function measureStrength(
       if (a === undefined) memo.set(c, (a = answer(m.program, file, c.input, spent)));
       return a;
     };
-    const byExamples = examples.some((c) => !satisfies(says(c), c.expect));
-    const caught = byExamples || probes.some((c) => !satisfies(says(c), c.expect));
+    const byExamples = examples.some((c) => !right(says(c), c.expect));
+    const caught = byExamples || probes.some((c) => !right(says(c), c.expect));
     if (!caught || (opts.suggest === true && !byExamples)) {
       const shown = findDifference(m, file, pool, spent);
       if (shown !== null) out.missed.push({ line: m.line, from: m.from, to: m.to, ...shown, caughtByProbes: caught });
@@ -276,10 +318,10 @@ export function measureStrength(
       const map = conformance.sites[s.site]?.outcomeMap;
       const applies = (c: Case): boolean => (c.sites === undefined || c.sites.includes(s.site)) && !(c.notApplicable && Object.hasOwn(c.notApplicable, s.site));
       const own = [...examples, ...probes].filter(applies);
-      if (own.some((c) => !satisfies(says(c), c.expect, map))) {
+      if (own.some((c) => !right(says(c), c.expect, map))) {
         s.caught++;
         s.of++;
-      } else if (!own.some((c) => !satisfies(says(c), c.expect))) s.of++;
+      } else if (!own.some((c) => !right(says(c), c.expect))) s.of++;
     }
   }
   return out;
@@ -313,8 +355,10 @@ function searchPool(program: Program, file: CaseFile, spent: { steps: number }):
     const probes = (file.probeInputs ?? []).map((p) => p.input);
     const changed = (inputs: unknown[]): Generator<unknown> => inTurn(inputs.map((x) => variations(x, constants, numbersIn(x))), MAX_CHANGED);
     yield* file.examples.map((e) => e.input);
+    if (file.stepOutcomes) yield* inTurn(file.examples.map((e) => otherHistories(e.input)), MAX_CHANGED);
     yield* changed(file.examples.map((e) => e.input));
     yield* probes;
+    if (file.stepOutcomes) yield* inTurn(probes.map(otherHistories), MAX_CHANGED);
     if (file.probes) {
       let n = 0;
       for (const { input } of probeStream({ ...file.probes, seed: (file.probes.seed ^ 0x9e3779b9) >>> 0 })) {

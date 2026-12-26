@@ -23,6 +23,7 @@ const fraction = (v: unknown): boolean => (typeof v === 'number' ? !Number.isSaf
 
 /** Why nothing can be proved over these cases, or null. It looks at every field, since a proof looks only at those read. */
 export function rangeProblem(file: CaseFile, maxItems: number | null = null): string | null {
+  if (file.stepOutcomes !== undefined) return 'the case set holds sequences of steps, which cannot be proved yet';
   if (file.probes === undefined) return 'the case set has no probe generators, so no range to prove anything over';
   const look = (g: Gen, at: string): string | null => {
     switch (g.type) {

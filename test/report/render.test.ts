@@ -465,6 +465,32 @@ describe('conformance in the report', () => {
   it('no Conformance block for a rule without sites', () => {
     expect(renderMarkdown(set(), [st('R-a-001', 'red')])).not.toContain('Conformance:');
   });
+  describe('a failing sequence', () => {
+    const input = { start: { open: true }, steps: [{ do: 'edit', qty: 3 }, { do: 'cancel' }, { do: 'sync' }] };
+    const got = (steps: string[], end: unknown) => ({ outcome: 'value', value: { steps, end } });
+    const text = (over: object): string => {
+      const failure = { caseId: 'p7', input, expected: got(['accept', 'accept', 'reject:closed'], { open: false }), ...over };
+      return renderMarkdown(set(), [{ ...st('R-a-001', 'red'), conformance: { sites: [], failures: [failure], conformanceOnly: true } } as never]);
+    };
+    it('is told step by step, up to the first one a site answered otherwise', () => {
+      expect(text({ bySite: { ios: got(['accept', 'accept', 'accept'], { open: true }), web: got(['accept', 'accept', 'reject:closed'], { open: false }) }, sequence: { step: 2, end: [] } })).toContain([
+        '- p7 — differs at step 3 of 3 — start {"open":true}',
+        '  1. {"do":"edit","qty":3} — accept',
+        '  2. {"do":"cancel"} — accept',
+        '  3. {"do":"sync"} — expected reject:closed — ios: accept; web: reject:closed',
+      ].join('\n'));
+    });
+    it('says so when a site gave no answer for the step, or only the end differs', () => {
+      expect(text({ bySite: { ios: got(['accept'], {}) }, sequence: { step: 1, end: [] }, fresh: true })).toContain('  2. {"do":"cancel"} — expected accept — ios: no answer\n  (new input; add it as an example to keep it)');
+      const end = text({ bySite: { ios: got(['accept', 'accept', 'reject:closed'], { open: true, by: 'x' }) }, sequence: { step: null, end: ['open', 'by'] } });
+      expect(end).toContain('- p7 — only the end differs (open, by) — start {"open":true}');
+      expect(end).toContain('  3. {"do":"sync"} — reject:closed\n  - end: expected {"open":false} — ios: {"open":true,"by":"x"}');
+    });
+    it('without an expected answer shows what each site said, and errors as they are', () => {
+      expect(text({ expected: undefined, bySite: { ios: got(['accept', 'accept'], {}), web: got(['accept', 'reject'], {}) }, sequence: { step: 1, end: [] } })).toContain('  1. {"do":"edit","qty":3}\n  2. {"do":"cancel"} — ios: accept; web: reject');
+      expect(text({ bySite: { ios: { error: 'step 2: boom' }, web: null, api: { outcome: 'value', value: 7 } }, sequence: { step: null, end: [] } })).toContain('- p7 — no answer to compare — start {"open":true} — ios: error step 2: boom; web: no result; api: value 7');
+    });
+  });
 });
 
 describe('renderSummary conformance line', () => {
