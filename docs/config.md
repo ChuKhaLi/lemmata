@@ -754,8 +754,8 @@ to start from and a list of steps, and a site answers with what every step gave 
 - **Expected answer:** exactly `steps`, one text of `stepOutcomes` per step, and `end` (any JSON; `tolerance` is for its
   numbers). Give the finest code: a site that says less has an `outcomeMap`, which is applied to every step.
 - **Generators:** exactly `start` and `steps`, an `array` of objects whose `do` is a `const`, usually a `oneOf` with one member
-  per kind of step. Use small enums for ids, or random steps never meet the same thing twice. Inside a `oneOf` an `edge` value
-  comes up a quarter of the time; steps get no probes of their own for edges. Edges of `start` come with random steps and take at
+  per kind of step. Use small enums for ids, or random steps never meet the same thing twice. In steps, and inside any
+  `oneOf`, an `edge` value comes up a quarter of the time; they get no probes of their own for edges. Edges of `start` come with random steps and take at
   most half of the probes.
 - **Reference function:** walks over `input.steps` with the state in `let` variables and returns
   `{ outcome: 'value', value: { steps, end } }`. Probes are then shared out by what a step does and what it gets

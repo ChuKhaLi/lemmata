@@ -56,7 +56,7 @@ function randomString(g: Extract<Gen, { type: 'string' }>, rnd: () => number): s
   return out;
 }
 
-/** edgy: inside a `oneOf`, whose steps get no edge probes, a listed edge comes up a quarter of the time instead. */
+/** edgy: in the steps of a sequence and inside a `oneOf`, which get no edge probes, a listed edge comes up a quarter of the time instead. */
 function randomValue(g: Gen, rnd: () => number, edgy = false): unknown {
   if (edgy && 'edge' in g && g.edge && g.edge.length > 0 && rnd() < 0.25) return g.edge[Math.floor(rnd() * g.edge.length)];
   switch (g.type) {
@@ -176,11 +176,14 @@ export function* probeStream(p: Drawing): Generator<{ input: unknown; edge: bool
     // An edge of the start says something only with steps after it, and must not take the place of all other histories.
     const steps = (): unknown[] => {
       let out: unknown[] = [];
-      for (let i = 0; i < 20 && out.length === 0; i++) out = randomValue(p.generators.steps!, rnd) as unknown[];
+      for (let i = 0; i < 20 && out.length === 0; i++) out = randomValue(p.generators.steps!, rnd, true) as unknown[];
       return out;
     };
-    for (const start of edgeValues(p.generators.start!).slice(0, Math.ceil(p.count / 2))) yield { input: { start, steps: steps() }, edge: true };
-  } else for (const input of edgeValues(root)) yield { input, edge: true };
+    for (const start of edgeValues(p.generators.start!).slice(0, Math.floor(p.count / 2))) yield { input: { start, steps: steps() }, edge: true };
+    // Steps have no edge probes, so their edges come up by chance, inside a `oneOf` or not.
+    for (;;) yield { input: { start: randomValue(p.generators.start!, rnd), steps: randomValue(p.generators.steps!, rnd, true) }, edge: false };
+  }
+  for (const input of edgeValues(root)) yield { input, edge: true };
   for (;;) yield { input: randomObject(root, rnd), edge: false };
 }
 

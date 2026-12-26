@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { CasesAnswerSchema, draftCases } from '../../src/conformance/draft.js';
-import { expandProbes } from '../../src/conformance/probes.js';
+import { drawnFrom, expandProbes } from '../../src/conformance/probes.js';
 import { CaseFileSchema } from '../../src/conformance/schema.js';
 import { CostMeter } from '../../src/llm/meter.js';
 import type { Rule } from '../../src/rules/schema.js';
@@ -170,6 +170,11 @@ export function reference(input: Input): { outcome: 'value'; value: { steps: str
     const md = read(REVIEW);
     expect(md).toContain(['- closed-first: start {"n":0,"open":true}', '  1. {"do":"close"} → accept', '  2. {"do":"add","n":2} → reject:closed', '  - end {"n":0,"open":false}'].join(NL));
     expect(md).toMatch(/Probes by step: /);
+    // The sample is the beginning of what is locked, though edges of the start take a share that depends on the count.
+    const many = { ...file, probes: { ...file.probes!, count: 40, generators: { ...file.probes!.generators, start: { type: 'object' as const, fields: { n: { type: 'integer' as const, min: 0, max: 50, edge: [0, 1, 49, 50] }, open: { type: 'boolean' as const } } } } } };
+    writeFileSync(join(root, DRAFT), JSON.stringify(many));
+    await draftCases(root, deps({}), ['R-cover-cap-001'], { reference: true });
+    for (const p of expandProbes(drawnFrom(many)!).slice(0, 5)) expect(read(REVIEW)).toContain(`${p.id}: ${JSON.stringify(p.input)}`);
     expect(md).toContain('An end is: how many covers the call has and whether it is open');
   });
   it('without --sequence the model decides; asked for one and given single calls, the draft says so', async () => {

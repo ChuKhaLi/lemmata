@@ -245,6 +245,18 @@ describe('edges of the start', () => {
     expect(inputs[0]!.start.f0).toBe(0);
     expect(inputs.slice(10).filter((x) => Object.values(x.start).some((v) => ![0, 1, 98, 99].includes(v)))).toHaveLength(10);
   });
+  it('edges of steps come up without a oneOf too', () => {
+    const steps: Gen = { type: 'array', maxItems: 5, items: { type: 'object', fields: { do: { type: 'enum', values: ['edit', 'set'] }, qty: { type: 'integer', min: 1, max: 9, edge: [0, 10] } } } };
+    const r = chooseProbes(null, file({ probes: { seed: 4, count: 60, generators: { start: START, steps } } }));
+    const all = 'file' in r ? r.file.probeInputs!.flatMap((p) => (p.input as { steps: { qty: number }[] }).steps) : [];
+    const share = all.filter((s) => s.qty === 0 || s.qty === 10).length / all.length;
+    expect(share).toBeGreaterThan(0.12);
+    expect(share).toBeLessThan(0.4);
+  });
+  it('are never more than half', () => {
+    const starts = (count: number): number => expandProbes({ ...drawnFrom(file({ probes: { seed: 4, count, generators: { start: edges(5), steps: STEPS } } }))! }).filter((p) => [0, 1, 98, 99].includes((p.input as { start: { f0: number; f1: number } }).start.f0) && (p.input as { start: { f1: number } }).start.f1 === 0).length;
+    expect([starts(1), starts(3), starts(8)]).toEqual([0, 1, 4]);
+  });
   it('a list of steps that is always empty still ends', () => {
     const f = file({ probes: { seed: 4, count: 6, generators: { start: edges(1), steps: { ...STEPS, maxItems: 0 } } } });
     const r = chooseProbes(null, f);

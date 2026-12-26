@@ -501,6 +501,7 @@ describe('conformance in the report', () => {
       const long = text({ bySite: { ios: got(['x'.repeat(5000)], {}) }, sequence: { step: 0, end: [], broken: {} } });
       expect(long).toContain(`ios: ${'x'.repeat(120)}...`);
       expect(long).not.toContain('x'.repeat(121));
+      expect(text({ bySite: { ios: { error: 'y'.repeat(5000) } }, sequence: { step: null, end: [], broken: { ios: `error ${'y'.repeat(5000)}` } } })).not.toContain('y'.repeat(121));
       expect(text({ bySite: { ios: got(['accept', 'accept', 'reject:closed', 'accept'], {}) }, sequence: { step: 3, end: [], broken: {} } })).toContain('- p7 — more answers than the 3 steps — start {"open":true}');
     });
   });

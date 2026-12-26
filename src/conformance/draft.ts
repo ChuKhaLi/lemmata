@@ -199,7 +199,7 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
     '',
   );
   if (f.probes) {
-    const sample = expandProbes({ ...drawnFrom(f)!, count: Math.min(f.probes.count, SAMPLE_PROBES) });
+    const sample = expandProbes(drawnFrom(f)!).slice(0, SAMPLE_PROBES);
     out.push(
       '## Probes',
       '',

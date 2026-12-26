@@ -141,7 +141,7 @@ function sequenceLines(f: CaseFailure, d: SequenceFailure): string[] {
     if (d.step !== null) out.push(line(d.step, `${f.expected === undefined || d.step >= steps.length ? '' : ` — expected ${saidAt(f.expected, d.step)}`} — ${all((l) => saidAt(l, d.step!))}`));
     else out.push(`  - ${esc(`end:${f.expected === undefined ? '' : ` expected ${json(endOf(f.expected))} —`} ${all((l) => json(endOf(l)))}`)}`);
   }
-  return [...out, ...broken.map(([s, why]) => `  - ${esc(`${s}: ${why}`)}`), ...(f.fresh ? [`  (${KEEP_IT})`] : [])];
+  return [...out, ...broken.map(([s, why]) => `  - ${esc(`${s}: ${cut(why)}`)}`), ...(f.fresh ? [`  (${KEEP_IT})`] : [])];
 }
 
 /** `Fresh inputs: 20 at api (seed 7); none at web, which is meant to differ from the rule` */
