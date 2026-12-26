@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { vitestAdapter } from '../../src/adapters/vitest.js';
 import { draftCases } from '../../src/conformance/draft.js';
 import { parseResultFile } from '../../src/conformance/results.js';
+import { CaseFileSchema } from '../../src/conformance/schema.js';
 import { casesHash, loadCases } from '../../src/conformance/store.js';
 import { CostMeter } from '../../src/llm/meter.js';
 import { acceptDrafts } from '../../src/lock/draft.js';
@@ -22,9 +23,9 @@ process.env.XDG_CACHE_HOME = cacheHome;
 const NL = String.fromCharCode(10);
 const RULE = 'R-money-001';
 const HARNESS_DOC = readFileSync(path.resolve(__dirname, '../../docs/conformance-harness.md'), 'utf8').replace(/\r\n/g, NL);
-const block = (lang: string): string => {
-  const m = new RegExp('```' + lang + NL + '([\\s\\S]*?)```').exec(HARNESS_DOC);
-  if (!m) throw new Error(`no ${lang} block in docs/conformance-harness.md`);
+const block = (lang: string, nth = 0): string => {
+  const m = [...HARNESS_DOC.matchAll(new RegExp('```' + lang + NL + '([\\s\\S]*?)```', 'g'))][nth];
+  if (!m) throw new Error(`no ${lang} block ${nth} in docs/conformance-harness.md`);
   return m[1]!;
 };
 const toJs = (source: string): string =>
@@ -180,6 +181,55 @@ describe('conformance end to end', () => {
   });
 
   const python = ['python3', 'python'].find((bin) => spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout?.startsWith('Python 3'));
+  const story = (id: string, steps: unknown[], said: string[], end: unknown) => ({ id, input: { start: { open: true, qty: 1 }, steps }, expect: { value: { steps: said, end } } });
+  const STORIES = CaseFileSchema.parse({
+    protocol: 1, rule: RULE, outcomes: ['value'], stepOutcomes: ['accept', 'reject:closed', 'reject:zero'],
+    examples: [
+      story('in-order', [{ do: 'edit', qty: 3 }, { do: 'cancel' }], ['accept', 'accept'], { open: false, qty: 3 }),
+      story('late', [{ do: 'cancel' }, { do: 'edit', qty: 3 }, { do: 'cancel' }], ['accept', 'reject:closed', 'reject:closed'], { open: false, qty: 1 }),
+      story('zero', [{ do: 'edit', qty: 0 }], ['reject:zero'], { open: true, qty: 1 }),
+      story('crash', [{ do: 'edit', qty: 1 }, { do: 'edit', qty: -1 }], ['accept', 'accept'], { open: true, qty: 1 }),
+      story('nothing', [], [], { open: true, qty: 1 }),
+    ],
+  });
+  const answers = STORIES.examples.map((e) => (e.id === 'crash' ? { case: e.id, error: expect.stringMatching(/^step 2: .*below zero/) } : { case: e.id, outcome: 'value', value: (e.expect as { value: unknown }).value }));
+  const inDir = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lemmata-e2e-'));
+    dirs.push(dir);
+    for (const [f, text] of Object.entries({ ...files, 'in.json': JSON.stringify(STORIES) })) writeFileSync(path.join(dir, f), text);
+    return dir;
+  };
+  const resultOf = (dir: string, bin: string, file: string) => {
+    const env = { ...process.env };
+    delete env.LEMMATA_CASES_HASH;
+    const r = spawnSync(bin, [file, 'in.json', 'out.json'], { cwd: dir, env, encoding: 'utf8' });
+    expect(r.stderr).toBe('');
+    return parseResultFile(readFileSync(path.join(dir, 'out.json'), 'utf8'), 'out.json');
+  };
+  it('the TypeScript harness of the docs with its part for sequences plays them on fresh state', () => {
+    const own = block('ts', 1).replace("'../src/order.js'", "'./order.mjs'");
+    const whole = block('ts').replace(/import \{ refund \}.*\n/, '').replace(/function outcomeOf[\s\S]*?\n\}\n/, '');
+    expect(whole).not.toContain('refund');
+    const order = `export class OrderError extends Error { constructor(code) { super(code); this.code = code; } }
+export class Order {
+  constructor({ open, qty }) { this.open = open; this.qty = qty; }
+  edit(qty) { if (!this.open) throw new OrderError('closed'); if (qty === 0) throw new OrderError('zero'); if (qty < 0) throw new Error('below zero'); this.qty = qty; }
+  cancel() { if (!this.open) throw new OrderError('closed'); this.open = false; }
+}`;
+    const got = resultOf(inDir({ 'api.mjs': toJs(own + whole), 'order.mjs': order }), process.execPath, 'api.mjs');
+    expect(got.results).toEqual(answers);
+    expect(got.casesHash).toBe(casesHash(STORIES));
+  });
+  it.skipIf(python === undefined)('so does the Python one', () => {
+    const own = block('python', 1);
+    const whole = block('python').replace(/from refund.*\n/, '').replace(/def outcome_of[\s\S]*?\n\n/, '');
+    expect(whole).not.toContain('refund');
+    const order = ['class OrderError(Exception):', '    def __init__(self, code): self.code = code', 'class Order:', '    def __init__(self, open, qty): self.open, self.qty = open, qty', '    def edit(self, qty):', "        if not self.open: raise OrderError('closed')", "        if qty == 0: raise OrderError('zero')", "        if qty < 0: raise RuntimeError('below zero')", '        self.qty = qty', '    def cancel(self):', "        if not self.open: raise OrderError('closed')", '        self.open = False', ''].join(NL);
+    const got = resultOf(inDir({ 'harness.py': own + whole, 'order.py': order }), python!, 'harness.py');
+    expect(got.results).toEqual(answers);
+    expect(got.casesHash).toBe(casesHash(STORIES));
+  });
+
   it.skipIf(python === undefined)('the Python harness of the docs computes the same casesHash as lemmata', { timeout: 120_000 }, async () => {
     const dir = await setup();
     const py = path.join(dir, 'harness-py');

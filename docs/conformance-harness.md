@@ -193,9 +193,67 @@ if commit: header["commit"] = commit
 with open(out_file, "w", encoding="utf-8") as f: json.dump({**header, "results": results}, f, ensure_ascii=False)
 ```
 
+## Sequences
+
+A case set with `stepOutcomes` holds sequences: what counts is a history, not one call
+([Sequences](config.md#sequences)). The input of each case is `{ "start": ..., "steps": [{ "do": "...", ... }, ...] }`. The
+harness brings the real code into the state `start`, runs all steps in order against it, and answers with one line per case
+as always:
+
+```json
+{ "case": "late-edit", "outcome": "value", "value": { "steps": ["accept", "accept", "reject:closed"], "end": { "open": false, "qty": 1 } } }
+```
+
+- `steps` has exactly one text per step, each one of `stepOutcomes`. A site that only knows `reject` says that and has an
+  `outcomeMap`, which is applied to every step's text.
+- `end` is the state after the last step, in the form the case set uses. It is compared as a value and never mapped.
+- Start from nothing for every case: state left over from the case before makes results depend on their order.
+- A refusal the rule knows is a text; anything else the code throws makes the case an `error`. Say at which step.
+- Do not leave a step out because the code cannot do it: that is an `error` too, or an example with `notApplicable`.
+
+Only `outcomeOf` differs from the harnesses above. In TypeScript:
+
+```ts
+import { Order, OrderError } from '../src/order.js'; // the real implementation
+
+type Step = { do: 'edit'; qty: number } | { do: 'cancel' };
+
+function outcomeOf(input: { start: { open: boolean; qty: number }; steps: Step[] }): Answer {
+  const order = new Order(input.start); // a fresh one for every case
+  const steps: string[] = [];
+  for (const [i, s] of input.steps.entries()) {
+    try {
+      if (s.do === 'edit') order.edit(s.qty);
+      else order.cancel();
+      steps.push('accept');
+    } catch (e) {
+      if (!(e instanceof OrderError)) return { error: `step ${i + 1}: ${e}` };
+      steps.push(`reject:${e.code}`);
+    }
+  }
+  return { outcome: 'value', value: { steps, end: { open: order.open, qty: order.qty } } };
+}
+```
+
+In Python:
+
+```python
+from order import Order, OrderError  # the real implementation
+
+def outcome_of(inp):
+    order, steps = Order(**inp["start"]), []  # a fresh one for every case
+    for i, s in enumerate(inp["steps"]):
+        try:
+            order.edit(s["qty"]) if s["do"] == "edit" else order.cancel()
+            steps.append("accept")
+        except OrderError as e: steps.append(f"reject:{e.code}")
+        except Exception as e: return {"error": f"step {i + 1}: {e!r}"}
+    return {"outcome": "value", "value": {"steps": steps, "end": {"open": order.open, "qty": order.qty}}}
+```
+
 `json.dump` writes `value` numbers Python's way; only the case file's hash needs JavaScript's number format, values are
 compared after parsing. The example's `canonical` does not handle integers beyond 2^53, `-0.0`, lone surrogates or
 non-finite numbers (`NaN`, `Infinity`); lemmata never writes them in a case set.
 
-Both examples are run by lemmata's own tests (`test/conformance/e2e.test.ts`) against a real case set, so they stay
+All four examples are run by lemmata's own tests (`test/conformance/e2e.test.ts`) against a real case set, so they stay
 in step with this page.

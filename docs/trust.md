@@ -98,6 +98,8 @@ lemmata's own tests hold a set of small repos that cheat on purpose (`test/bench
   refused, but a change under another name (`const mine = LIMITS; mine[0] = 60`, `for (const l of LIMITS) l.max = 9`, a
   callback's parameter), in a folder whose name starts with a dot, or by code that loads the module at run time without
   ever naming the constant, is seen only when loading the function runs it.
+- Two sites that part only when things happen at the very same time, or between the steps of a [sequence](config.md#sequences):
+  a harness runs one step after the other.
 - A site's harness that looks the answers up in the locked files or runs the reference function itself. With a reference
   function the first is caught by fresh inputs.
 - Without a reference function, probes only compare sites with each other, so a mistake every site shares passes them:

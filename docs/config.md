@@ -716,8 +716,10 @@ outcome (the examples are the oracle), edit the draft, then `lemmata lock --acce
 - `examples` (the oracle): an `input` (any JSON) and `expect`, one of the outcomes or `{ "value": <JSON>, "tolerance": <n> }`
   for a computed result (`tolerance`, optional, only on values: numbers within it are equal, at any depth; other values
   compare as canonical JSON). `sites` limits an example to some sites; `notApplicable` excludes sites, each with a reason.
+- `stepOutcomes` (optional): makes this a set of [sequences](#sequences), and says what a step can answer.
 - `probes`: generators (`string`, `integer`, `number`, `boolean`, `enum`, `object`, `array`, `const`, with ranges and
-  `edge` values; `{"type": "nullable", "of": <generator>}` is null or what the other one makes), a `seed` (drafted from the rule id) and a `count` (at most 1000). `lock --accept` expands them into
+  `edge` values; `{"type": "nullable", "of": <generator>}` is null or what the other one makes, and
+  `{"type": "oneOf", "of": [<generator>, ...]}` is what one of them makes), a `seed` (drafted from the rule id) and a `count` (at most 1000). `lock --accept` expands them into
   `probeInputs`: edge values first, then random inputs, the same on every machine. Generated string lengths count UTF-16
   code units. A probe has no expected outcome; every site it applies to must agree on it.
 
@@ -725,6 +727,55 @@ A case set needs at least one example, and every site of the rule must be reache
 sites agree, which they may also do on the same mistake, so they never make a rule green alone. `lock --accept` refuses
 (and `--allow-changes` cannot approve) a case set whose rule is not locked or being accepted, is superseded, has no
 sites, or that names a site the rule does not have or leaves a site without an example.
+
+### Sequences
+
+Some rules are about a history: an edit made offline that syncs after the order was cancelled, a limit that fills up. A
+single call cannot show where two sites part there. A case set with `stepOutcomes` holds **sequences**: each case is a state
+to start from and a list of steps, and a site answers with what every step gave and the state at the end.
+
+```json
+{
+  "outcomes": ["value"],
+  "stepOutcomes": ["accept", "reject:closed"],
+  "examples": [{
+    "id": "late-edit",
+    "input": {
+      "start": { "open": true, "qty": 1 },
+      "steps": [{ "do": "offline", "on": "phone" }, { "do": "edit", "on": "phone", "qty": 3 }, { "do": "cancel", "on": "web" }, { "do": "sync", "on": "phone" }]
+    },
+    "expect": { "value": { "steps": ["accept", "accept", "accept", "reject:closed"], "end": { "open": false, "qty": 1 } } }
+  }]
+}
+```
+
+- **Input:** exactly `start` (any JSON) and `steps`, a list of objects that each say in `do` what is done. Devices, users,
+  going offline, syncing and time are fields and steps of your own choice; lemmata gives them no meaning.
+- **Expected answer:** exactly `steps`, one text of `stepOutcomes` per step, and `end` (any JSON; `tolerance` is for its
+  numbers). Give the finest code: a site that says less has an `outcomeMap`, which is applied to every step.
+- **Generators:** exactly `start` and `steps`, an `array` of objects whose `do` is a `const`, usually a `oneOf` with one member
+  per kind of step. Use small enums for ids, or random steps never meet the same thing twice. Inside a `oneOf` an `edge` value
+  comes up a quarter of the time; steps get no probes of their own for edges.
+- **Reference function:** walks over `input.steps` with the state in `let` variables and returns
+  `{ outcome: 'value', value: { steps, end } }`. Probes are then shared out by what a step does and what it gets
+  (`probes by step: cancel → accept 14, sync → reject:closed 6`), and mistakes are also planted in the answers of steps and
+  in changes of state that are forgotten. The search for an input that shows a mistake leaves a step out, repeats one or swaps
+  two.
+- **Report:** a failing sequence is told step by step, up to the first step a site answered otherwise; when all steps agree it
+  says which fields of `end` differ.
+
+```
+- p7 — differs at step 4 of 5 — start {"open":true,"qty":1}
+  1. {"do":"offline","on":"phone"} — accept
+  2. {"do":"edit","on":"phone","qty":3} — accept
+  3. {"do":"cancel","on":"web"} — accept
+  4. {"do":"sync","on":"phone"} — expected reject:closed — android: accept; ios: reject:closed
+```
+
+`conformance draft` drafts such a set when the model finds the rule to be about a history; `--sequence` asks for one. Everything
+else is as for single calls: locking, `run` and `report` sites, fresh inputs, `offReference`. Not possible: proofs (`L4`) over
+sequences, and steps that need something an earlier step gave back, such as an id the server made up; a harness has to map
+such ids itself. What a site does between the steps, and two things happening at the very same time, no sequence shows.
 
 ### Reference functions
 
@@ -787,7 +838,8 @@ says so.
 
 The file is a small part of TypeScript that lemmata reads and evaluates itself; it is never run as JavaScript. Allowed:
 type aliases, top-level `const`, functions without recursion, `const`, `let`, assignment to a variable, `if`, `return`,
-`? :`, `for (const x of …)`, integers, strings, booleans, `null`, `undefined`, object and array literals, field access,
+`? :`, `for (const x of …)`, integers, strings, booleans, `null`, `undefined`, object and array literals, copying with
+`[...list, x]` and `{ ...object, field: value }` (the spread first), field access,
 array index, `=== !== < <= > >=`, `&& || ! ??`, `+ - * %`, a division inside `Math.floor`, `Math.ceil` or `Math.trunc`,
 `Math.min`, `Math.max`, `Math.abs`, `.length`, `.includes`, `.startsWith`, `.endsWith`. It must pass TypeScript's strict
 check. A fraction, a number beyond the safe integer range, a division by zero or an index out of range is an error, not
