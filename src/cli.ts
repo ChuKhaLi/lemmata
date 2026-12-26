@@ -20,6 +20,7 @@ import { checkSuperseded } from './supersede/check.js';
 import { reexecWithSigusr1Disabled } from './reexec.js';
 import { addTrialFlags } from './trialFlag.js';
 import { verify, type CliResult } from './verify.js';
+import { rootDir } from './root.js';
 
 function finish(r: CliResult): void {
   (r.exitCode === 2 ? process.stderr : process.stdout).write(r.summary);
@@ -42,13 +43,13 @@ program
     const freshSeed = o.freshSeed === undefined ? undefined : Number(o.freshSeed);
     if (freshSeed !== undefined && !(/^\d+$/.test(o.freshSeed!) && freshSeed < 2 ** 32)) return finish({ exitCode: 2, summary: 'lemmata: --fresh-seed takes a whole number from 0 to 4294967295\n' });
     if (o.acceptTimeouts && !o.cache) return finish({ exitCode: 2, summary: 'lemmata: --accept-timeouts only applies with --cache\n' });
-    finish(await verify(resolve(o.root), undefined, { cache: o.cache === true, mutation: o.mutation, acceptTimeouts: o.acceptTimeouts === true, ...(freshSeed === undefined ? {} : { freshSeed }) }));
+    finish(await verify(rootDir(o.root), undefined, { cache: o.cache === true, mutation: o.mutation, acceptTimeouts: o.acceptTimeouts === true, ...(freshSeed === undefined ? {} : { freshSeed }) }));
   });
 
 type LockOpts = { accept?: boolean; allowChanges?: boolean; keepDrafts?: boolean; checkSuperseded?: boolean; spec?: string; root: string };
 
 async function lock(o: LockOpts): Promise<CliResult> {
-  const root = resolve(o.root);
+  const root = rootDir(o.root);
   if (o.checkSuperseded && o.accept) return { exitCode: 2, summary: 'lemmata: --check-superseded writes proposals only; run it without --accept\n' };
   if (o.allowChanges && !o.accept) return { exitCode: 2, summary: 'lemmata: --allow-changes only applies with --accept\n' };
   if (o.keepDrafts && !o.accept) return { exitCode: 2, summary: 'lemmata: --keep-drafts only applies with --accept\n' };
@@ -81,7 +82,7 @@ program
   .action(async (o: LockOpts) => finish(await lock(o)));
 
 async function checkPlanCmd(o: { plan?: string; spec?: string; root: string }): Promise<CliResult> {
-  const root = resolve(o.root);
+  const root = rootDir(o.root);
   try {
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
@@ -102,7 +103,7 @@ program
   .action(async (o: { plan?: string; spec?: string; root: string }) => finish(await checkPlanCmd(o)));
 
 async function evidenceCmd(o: { spec?: string; rule?: string[]; trial?: boolean; suite?: string; survivors?: boolean; all?: boolean; root: string }): Promise<CliResult> {
-  const root = resolve(o.root);
+  const root = rootDir(o.root);
   try {
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
@@ -123,7 +124,7 @@ async function evidenceCmd(o: { spec?: string; rule?: string[]; trial?: boolean;
 }
 
 async function seedCmd(commits: string[], o: { force?: boolean; root: string }): Promise<CliResult> {
-  const root = resolve(o.root);
+  const root = rootDir(o.root);
   try {
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
@@ -163,7 +164,7 @@ addTrialFlags(
   );
 
 async function conformanceDraftCmd(o: { rule: string[]; reference?: boolean; sequence?: boolean; root: string }): Promise<CliResult> {
-  const root = resolve(o.root);
+  const root = rootDir(o.root);
   try {
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
@@ -186,7 +187,7 @@ program
   .action(async (o: { rule: string[]; reference?: boolean; sequence?: boolean; root: string }) => finish(await conformanceDraftCmd(o)));
 
 async function proofDraftCmd(o: { rule: string[]; function?: string; root: string }): Promise<CliResult> {
-  const root = resolve(o.root);
+  const root = rootDir(o.root);
   try {
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
@@ -215,11 +216,11 @@ program
   .option('--suite <name>', 'run the drafts of this suite (default: main)')
   .option('--root <dir>', 'repository root', '.')
   .action(async (o: { spec?: string; suite?: string; root: string }) =>
-    finish(await runDraftTrial(resolve(o.root), {}, { spec: o.spec, suite: o.suite })),
+    finish(await runDraftTrial(rootDir(o.root), {}, { spec: o.spec, suite: o.suite })),
   );
 
 async function initCmd(o: { spec?: string; expect?: string; root: string }): Promise<CliResult> {
-  const root = resolve(o.root);
+  const root = rootDir(o.root);
   try {
     const config = await loadConfig(root);
     const meter = new CostMeter(root, config.costCeilingUsd);
@@ -251,7 +252,7 @@ program
   .action(async (commits: string[], o: { seeds?: string | boolean; mutation?: boolean; atCommit?: boolean; spec?: string; root: string }) => {
     try {
       const seeds = o.seeds === undefined ? undefined : o.seeds === true ? '' : String(o.seeds);
-      finish(await runInvert(resolve(o.root), commits, { mutation: o.mutation === true, atCommit: o.atCommit === true, seeds, spec: o.spec }));
+      finish(await runInvert(rootDir(o.root), commits, { mutation: o.mutation === true, atCommit: o.atCommit === true, seeds, spec: o.spec }));
     } catch (e) {
       finish({ exitCode: 2, summary: `lemmata: ${(e as Error).message}${String.fromCharCode(10)}` });
     }

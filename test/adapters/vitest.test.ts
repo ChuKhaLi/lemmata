@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { guardModuleUrl } from '../../src/adapters/guardSettings.js';
 import { DEFAULT_PERMISSIONS } from '../../src/adapters/permissions.js';
 import { AdapterError } from '../../src/adapters/types.js';
@@ -588,7 +588,8 @@ describe('runVitest timeout', () => {
       expect(Date.now() - started).toBeLessThan(15_000);
       const pid = Number(readFileSync(pidFile, 'utf8'));
       expect(pid).toBeGreaterThan(0);
-      expect(alive(pid)).toBe(false);
+      // Killed at once, but gone only when the system has reaped it.
+      await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000 });
       expect(readdirSync(dir).filter((f) => f.startsWith('.lemmata-vitest-'))).toEqual([]);
     } finally {
       await removeDir(dir);

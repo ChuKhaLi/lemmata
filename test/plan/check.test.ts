@@ -83,7 +83,7 @@ const report = () => readFileSync(join(root, REPORT), 'utf8');
 const row = (id: string) => report().split('\n').find((l) => l.startsWith(`| ${id} `))!;
 const dropHeader = () => {
   const p = join(root, PLAN);
-  writeFileSync(p, readFileSync(p, 'utf8').replace(/\*\*Spec:\*\*.*\n/, ''));
+  writeFileSync(p, readFileSync(p, 'utf8').replace(/\*\*Spec:\*\*.*\r?\n/, ''));
 };
 
 describe('runCheckPlan', () => {
@@ -177,7 +177,7 @@ describe('runCheckPlan', () => {
     await lockRules();
     const p = join(root, PLAN);
     const header = '**Spec:** `.\\docs\\superpowers\\specs\\2026-01-02-cover-cap-design.md`\n';
-    writeFileSync(p, readFileSync(p, 'utf8').replace(/\*\*Spec:\*\*.*\n/, header));
+    writeFileSync(p, readFileSync(p, 'utf8').replace(/\*\*Spec:\*\*.*\r?\n/, header));
     const r = await run({ [LABEL]: { findings: [], covered: [] } });
     expect(r.exitCode).toBe(1);
     expect(existsSync(join(root, REPORT))).toBe(true);
