@@ -15,10 +15,10 @@ import type { Site } from '../config.js';
 import { endShape, inputShape } from './inputShape.js';
 import { answerText, disagreementLine } from './lockReferences.js';
 import { CASES_SYSTEM, casesRetry, casesUser, REFERENCE_SYSTEM, referenceRetry, referenceUser, type SiteLabel } from './prompt.js';
-import { checkOpenPoint, chooseProbes, disagreements, measureStrength, openComments, parseFor, referenceAnswer, readReference, referenceRel, type MissedMistake } from './reference.js';
-import { CaseFileSchema, caseSiteProblems, leftAlone, MAX_MEANING, MAX_OPEN_POINTS, NONE_TO_COMPARE, noGenerated, openCases, type CaseFile } from './schema.js';
+import { checkOpenPoint, chooseProbes, disagreements, measureStrength, openComments, openLine, openStatus, parseFor, referenceAnswer, readReference, referenceRel, type MissedMistake } from './reference.js';
+import { CaseFileSchema, caseSiteProblems, leftAlone, MAX_MEANING, MAX_OPEN_POINTS, NONE_TO_COMPARE, noGenerated, oneLine, openCases, type CaseFile } from './schema.js';
 import type { Sequence, SequenceAnswer } from './sequence.js';
-import { caseDraftPath, loadCases } from './store.js';
+import { canonicalJson, caseDraftPath, loadCases } from './store.js';
 
 const NL = '\n';
 const fail = (msg: string): CliResult => ({ exitCode: 2, summary: msg.endsWith(NL) ? msg : msg + NL });
@@ -26,11 +26,7 @@ const exists = (p: string): Promise<boolean> => access(p).then(() => true, () =>
 const draftRel = (ruleId: string): string => `.lemmata/drafts/${ruleId}.cases.json`;
 const reviewRel = (ruleId: string): string => `.lemmata/drafts/${ruleId}.cases.review.md`;
 const SAMPLE_PROBES = 5;
-/** A model's text as one line a case file and a review may hold. */
-const clip = (s: string): string => {
-  const line = s.replace(/[\s\p{C}]+/gu, ' ').trim();
-  return line.length > MAX_MEANING ? `${line.slice(0, MAX_MEANING - 3)}...` : line;
-};
+
 
 /**
  * What the model returns. Inputs, values and generators are free-form JSON, which structured output cannot describe
@@ -129,11 +125,9 @@ const MAX_MISSED = 20;
 export const ReferenceAnswerSchema = z.object({
   source: z.string(),
   /** Per `// Open:` comment, an input on which the other reading gives another answer. */
-  open: z.array(z.object({ asks: z.string(), inputJson: z.string(), otherExpect: z.string() })).default([]),
+  open: z.array(z.object({ comment: z.number(), inputJson: z.string(), otherExpect: z.string() })).default([]),
 });
 type OpenDraft = z.infer<typeof ReferenceAnswerSchema>['open'];
-/** What came of the model's inputs for open points: the other reading's answer by position, and what was left out. */
-type OpenNotes = { others: string[]; leftOut: string[] };
 
 type ReferenceReview = { top: string[]; bottom: string[] };
 
@@ -141,18 +135,19 @@ const missedLine = (m: MissedMistake): string =>
   `- line ${m.line}: \`${m.from}\` → \`${m.to}\` — ${m.outside ? 'shown by' : 'add'} ${JSON.stringify(m.input)}: the reference says ${answerText(m.reference)}, the mistake says ${answerText(m.mistake)}${m.caughtByProbes ? ' (a probe catches it)' : ''}`;
 
 /** What the review says about the reference: first what the person must decide, last the function itself. */
-function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', file: CaseFile, conformance: { sites: Record<string, Site>; siteIds: string[] }, notes: OpenNotes = { others: [], leftOut: [] }): ReferenceReview {
+function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', file: CaseFile, conformance: { sites: Record<string, Site>; siteIds: string[] }, leftOut: string[] = []): ReferenceReview {
   const bottom = [`## Reference function (${referenceRel(rule.id, where)})`, '', '```ts', source.trimEnd(), '```', ''];
   const parsed = parseFor(rule.id, where, source);
   if ('problems' in parsed) return { top: ['## The reference cannot be used', '', ...parsed.problems.map((p) => `- ${p}`), ''], bottom };
   const top: string[] = [];
   const open = openComments(source).map((o) => `- line ${o.line}: ${o.text}`);
-  const tried = openCases(file).map((o, i) => `- ${o.id}, ${o.asks}: ${JSON.stringify(o.input)} — the reference says ${answerText(referenceAnswer(parsed.program, file, o.input))}${notes.others[i] === undefined ? '' : `, the other reading ${notes.others[i]}`}`);
+  const tried = openCases(file).map((o, i) => `- ${o.id}, ${file.openPoints![i]!.asks}: ${JSON.stringify(o.input)} — the reference says ${answerText(referenceAnswer(parsed.program, file, o.input))}, the other reading ${shownExpect(file.openPoints![i]!.other)}`);
+  const status = openStatus(parsed.program, source, file, conformance);
   if (open.length > 0 || tried.length > 0) {
     top.push(`## The spec leaves this open (${open.length}): decide each`, '', 'The reference took one reading; a site may have taken another. Say in the spec what is right, correct the reference if it read it otherwise, and add an example.', '', ...open, '');
     if (tried.length > 0) top.push('Every site is tried with these inputs, on which the two readings part (`openPoints` in the case file):', '', ...tried, '');
-    if (notes.leftOut.length > 0) top.push(...notes.leftOut.map((l) => `- ${l}`), '');
-    if (tried.length < open.length) top.push(`${open.length} open point(s), ${tried.length} input(s) for them: nothing tries the rest. Decide them in the spec, or add \`"openPoints": [{ "asks": "<what is open>", "input": <input> }]\` to the case file.`, '');
+    if (leftOut.length > 0) top.push(...leftOut.map((l) => `- ${l}`), '');
+    if (status.tried < status.points) top.push(`${openLine(status)}. Decide it in the spec, or add \`"openPoints": [{ "asks": "<the text after Open:>", "input": <input>, "other": <what the other reading expects> }]\` to the case file.`, '');
   }
   const differ = disagreements(parsed.program, file);
   if (differ.length > 0) {
@@ -344,29 +339,38 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
     };
     let got = await ask(`reference:${id}`, user);
     if (got.problems.length > 0) got = await ask(`reference:${id}:retry`, user + referenceRetry(got.source, got.problems));
-    const notes: OpenNotes = { others: [], leftOut: [] };
+    const leftOut: string[] = [];
     const read = parseFor(id, 'draft', got.source);
-    if ('program' in read && file.openPoints === undefined) {
+    if ('program' in read) {
       const isDraft = await exists(caseDraftPath(root, id));
+      const comments = openComments(got.source);
+      // Points already there, from a person or for an earlier reference, stay; they count only for their own comment.
+      const had = file.openPoints ?? [];
       const points: NonNullable<CaseFile['openPoints']> = [];
-      for (const o of got.open.slice(0, MAX_OPEN_POINTS)) {
-        const asks = clip(o.asks);
-        const r = asks === '' ? { problem: 'it does not say what is open' } : checkOpenPoint(read.program, file, o);
-        if ('problem' in r) notes.leftOut.push(`${asks}: left out, ${clip(r.problem)}`);
-        else if (!isDraft) notes.leftOut.push(`${asks}: left out, the case set is locked; the input is ${JSON.stringify(r.input)}`);
-        else {
-          points.push({ asks, input: r.input });
-          notes.others.push(clip(o.otherExpect));
+      for (const o of got.open) {
+        const asks = comments[o.comment - 1]?.text;
+        if (asks === undefined) {
+          leftOut.push(`an input for comment ${o.comment}, which is not there: left out`);
+          continue;
         }
+        const r = checkOpenPoint(read.program, file, o);
+        const same = 'input' in r && [...had, ...points].some((p) => canonicalJson(p.input) === canonicalJson(r.input));
+        const full = had.length + points.length >= MAX_OPEN_POINTS;
+        if ('problem' in r) leftOut.push(`${asks}: left out, ${oneLine(r.problem)}`);
+        else if (same || full) leftOut.push(`${asks}: left out, ${same ? 'another point has the same input' : `there are ${MAX_OPEN_POINTS} already`}`);
+        else if (!isDraft) leftOut.push(`${asks}: left out, the case set is locked; add ${JSON.stringify({ asks, ...r })} to its openPoints`);
+        else points.push({ asks, ...r });
       }
-      if (points.length > 0) {
-        file = { ...file, openPoints: points };
+      const next = CaseFileSchema.safeParse({ ...file, openPoints: [...had, ...points] });
+      if (points.length > 0 && !next.success) leftOut.push(`left out, they do not fit the case file: ${oneLine(next.error.issues[0]!.message)}`);
+      else if (points.length > 0) {
+        file = next.data!;
         await writeFile(caseDraftPath(root, id), JSON.stringify(file, null, 2) + NL, 'utf8');
         lines.push(`${id}: ${points.length} input(s) for what the spec leaves open -> ${draftRel(id)}`);
       }
     }
     // review first, like the case file: a reference is never promotable without the page that explains it
-    await review(reviewReference(t.rule, got.source, 'draft', file, conformance, notes));
+    await review(reviewReference(t.rule, got.source, 'draft', file, conformance, leftOut));
     if (got.problems.length > 0) {
       notDrafted++;
       lines.push(`${id}: no reference drafted, the model's file is outside the allowed syntax; see ${reviewRel(id)}`);
@@ -422,7 +426,19 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
     let result: ReturnType<typeof toCaseFile>;
     try {
       const first = await attempt(`conformance:${id}`, user);
-      ({ result } = 'problems' in first.result ? await attempt(`conformance:${id}:retry`, user + casesRetry(first.answer, first.result.problems)) : first);
+      result = first.result;
+      if ('problems' in result) {
+        try {
+          ({ result } = await attempt(`conformance:${id}:retry`, user + casesRetry(first.answer, result.problems)));
+        } catch (e) {
+          if (!(e instanceof LlmError || e instanceof CostCeilingError)) throw e;
+          // The first try is what this rule has; its review is written.
+          notDrafted++;
+          lines.push(`${id}: not drafted, the model's case set was refused and asking again failed (${e.message}); see ${reviewRel(id)}`);
+          if (e instanceof CostCeilingError) return aborted(e, i + 1);
+          continue;
+        }
+      }
     } catch (e) {
       return aborted(e, i);
     }

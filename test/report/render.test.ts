@@ -422,9 +422,9 @@ describe('conformance in the report', () => {
   });
   it('says how many open points of the spec have an input that tries them', () => {
     const s = st('R-a-001', 'green', { achieved: 'L2', conformance: conf([ok('api')], { open: { points: 2, tried: 1 } }) });
-    expect(renderMarkdown(set(), [s])).toContain('The spec leaves 2 points open (see the reference function), and 1 input tries them: for the rest this result says nothing');
+    expect(renderMarkdown(set(), [s])).toContain('The spec leaves 2 points open (see the reference function), of which 1 is tried: for the rest this result says nothing');
     const all = st('R-a-001', 'green', { achieved: 'L2', conformance: conf([ok('api')], { open: { points: 1, tried: 1 } }) });
-    expect(renderMarkdown(set(), [all])).toContain('The spec leaves 1 point open (see the reference function), and 1 input tries it\n');
+    expect(renderMarkdown(set(), [all])).toContain('The spec leaves 1 point open (see the reference function), of which 1 is tried\n');
   });
   it('a site no example reaches does not count as conforming', () => {
     const sites = [ok('api'), ok('web', { state: 'no-cases', detail: 'no example applies to this site' })];

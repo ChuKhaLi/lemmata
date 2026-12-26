@@ -2127,6 +2127,17 @@ describe('acceptDrafts: conformance case sets', () => {
     for (const [id, sites] of Object.entries(map)) lines.push(`    ${id}: [${sites.join(', ')}]`);
     writeFileSync(join(root, '.lemmata/config.yaml'), lines.join('\n') + '\n');
   }
+  it('open points written into a locked file by hand become cases, also without a reference', async () => {
+    await setup();
+    putCases(cases());
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    const locked = JSON.parse(readFileSync(join(root, CASES), 'utf8')) as Record<string, unknown>;
+    writeFileSync(join(root, CASES), JSON.stringify({ ...locked, openPoints: [{ asks: 'x', input: { count: 0 }, other: 'reject' }] }));
+    const r = await acceptDrafts(root, { allowChanges: true });
+    expect(r.exitCode, r.summary).toBe(0);
+    const after = JSON.parse(readFileSync(join(root, CASES), 'utf8')) as { probeInputs: { id: string }[] };
+    expect(after.probeInputs.map((p) => p.id)).toEqual([...(locked.probeInputs as { id: string }[]).map((p) => p.id), 'open-1']);
+  });
   it('deleting the locked case file first does not get an exemption past the approval', async () => {
     await setup();
     putCases(cases());

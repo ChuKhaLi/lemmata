@@ -704,7 +704,8 @@ Sites, mappings and case sets are locked: changing them needs `lock --accept --a
 
 **Case sets.** `lemmata conformance draft --rule <id...>` asks the model for a case set per rule (from the rule, its
 spec and the site labels) and writes `.lemmata/drafts/<ruleId>.cases.json` with a review file
-`<ruleId>.cases.review.md` listing every example and the first probe inputs. The rule must be locked, not superseded,
+`<ruleId>.cases.review.md` listing every example and the first probe inputs. A case set that cannot be used is asked for once
+more, with what was wrong with it. The rule must be locked, not superseded,
 and have sites in `conformance.rules`; a draft already there is kept (delete it to re-draft). Check every expected
 outcome (the examples are the oracle), edit the draft, then `lemmata lock --accept` locks it as
 `.lemmata/conformance/<ruleId>.cases.json`. A case set holds:
@@ -716,9 +717,10 @@ outcome (the examples are the oracle), edit the draft, then `lemmata lock --acce
 - `examples` (the oracle): an `input` (any JSON) and `expect`, one of the outcomes or `{ "value": <JSON>, "tolerance": <n> }`
   for a computed result (`tolerance`, optional, only on values: numbers within it are equal, at any depth; other values
   compare as canonical JSON). `sites` limits an example to some sites; `notApplicable` excludes sites, each with a reason.
-- `openPoints` (optional): inputs on which two readings of the spec part, `{ "asks": "<what is open>", "input": <input> }`, at most 20.
-  Random inputs hardly ever hit such a point, so `lock --accept` adds each to `probeInputs` (`open-1`, ...) and every site is tried
-  with it. See [Reference functions](#reference-functions).
+- `openPoints` (optional): inputs on which two readings of the spec part, at most 20:
+  `{ "asks": "<the text after // Open: in the reference>", "input": <input>, "other": <what the other reading expects> }`, with `sites`
+  where not every site can take it. Random inputs hardly ever hit such a point, so `lock --accept` adds each to `probeInputs`
+  (`open-1`, ...) and the sites are tried with it. See [Reference functions](#reference-functions).
 - `stepOutcomes` (optional): makes this a set of [sequences](#sequences), and says what a step can answer.
 - `probes`: generators (`string`, `integer`, `number`, `boolean`, `enum`, `object`, `array`, `const`, with ranges and
   `edge` values; `{"type": "nullable", "of": <generator>}` is null or what the other one makes, and
@@ -814,8 +816,9 @@ model is called, and the review file is written again. The review file shows, in
    `sites`.
 2. **What the spec leaves open.** The reference had to take one reading, and marks it with a comment that starts with
    `// Open:`. A site may have taken another: decide, say it in the spec, and add an example. For each such point the model also
-   gives an input on which the other reading would answer differently; lemmata checks that it does and puts it into
-   `openPoints` of the drafted case set. A point without one is tried by nothing: the review, `lock --accept` and the report say so.
+   gives an input on which the other reading would answer differently; lemmata checks that the answer it gives for the other reading is not
+   the reference's, and puts it into `openPoints` of the drafted case set. A point counts as tried only when a site gets such an
+   input and could show the other reading there; how many do not, the review, `lock --accept` and the report say.
 3. **Mistakes the examples would miss.** lemmata plants one small mistake at a time in the reference (`<` for `<=`, a
    dropped condition, a number off by one, `min` for `max`, another outcome) and checks whether a site making it would
    fail a case. Each one missed comes with an input that shows it; check the outcome against the spec before you add it. Those that only

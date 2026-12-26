@@ -29,7 +29,7 @@ export type FreshStatus = { seed: number; count: number; sites: string[]; differ
 /** conformanceOnly: the rule has no TypeScript evidence, so its sites alone decide its color. */
 /** reference: how many planted mistakes the cases catch; absent when the rule has no reference function. */
 export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean; reference?: Strength; fresh?: FreshStatus; open?: OpenStatus };
-/** Points the reference marks as open in the spec, and the inputs meant to try them. */
+/** Points the reference marks as open in the spec; tried: those with an input on which some site would show the other reading. */
 export type OpenStatus = { points: number; tried: number };
 export type ConformanceGrade = { reasons: string[]; status: Omit<ConformanceStatus, 'conformanceOnly'> };
 
@@ -247,7 +247,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     }
   }
 
-  const asks = new Map(openCases(cases).map((o) => [o.id, o.asks]));
+  const asks = new Map(openCases(cases).map((o, i) => [o.id, cases.openPoints![i]!.asks]));
   const capped =
     caseReasons.length > MAX_CASE_REASONS
       ? [...caseReasons.slice(0, MAX_CASE_REASONS), `conformance-more:${caseReasons.length - MAX_CASE_REASONS}`]

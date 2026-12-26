@@ -524,7 +524,7 @@ async function collectConformance(
       const outside = rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
       return { ...s, file: outside ? file : posix(rel) };
     });
-    if (p.reference !== null) grade.status.open = openStatus((await readReference(root, p.ruleId, 'locked')) ?? '', p.cases!);
+    if (p.reference !== null) grade.status.open = openStatus(p.reference, (await readReference(root, p.ruleId, 'locked')) ?? '', p.cases!, { sites: conf.sites, siteIds: p.siteIds });
     if (p.reference !== null) grade.status.reference = measureStrength(p.reference, p.cases!, { sites: conf.sites, siteIds: p.siteIds });
     // The line of an exempt site says itself that it gets none.
     const differing = running.filter((id) => differ.has(id) && !exempt(id));

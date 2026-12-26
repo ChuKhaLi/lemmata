@@ -5,7 +5,7 @@ import type { Program } from '../reference/tree.js';
 import { chooseProbes, disagreements, measureStrength, openLine, openStatus, parseFor, readReference, REFERENCE_SUFFIX, referenceRel, strengthLine, withProbeOutcomes, type Disagreement } from './reference.js';
 import { hashFile } from '../lock/hash.js';
 import { readLock } from '../lock/lock.js';
-import { offReferenceProblems, type CaseFile } from './schema.js';
+import { offReferenceProblems, withOpenCases, type CaseFile } from './schema.js';
 import { canonicalJson, casesPath, loadCases } from './store.js';
 
 const NL = '\n';
@@ -112,7 +112,7 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
   const edited = disk !== null && lockedHash !== (await hashFile(casesPath(root, id)));
   const kept = !draft.touched && !edited && before !== null ? withProbeOutcomes(program, before) : null;
   const holds = kept !== null && 'file' in kept && canonicalJson(kept.file) === canonicalJson(before);
-  const filled = holds || (program === null && !had && !draft.touched) ? { file: base } : chooseProbes(program, base);
+  const filled = holds || (program === null && !had && !draft.touched) ? { file: withOpenCases(base) } : chooseProbes(program, base);
   if ('problems' in filled) {
     const shown = filled.problems.slice(0, 5);
     plan.problems.push(...shown.map((p) => `${id}: ${p}`), ...(filled.problems.length > shown.length ? [`${id}: ... and ${filled.problems.length - shown.length} more probes`] : []));
@@ -145,7 +145,7 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
   if (disk !== null && how !== null) plan.approvals.push(`conformance: ${id} reference ${how}; ${changed} of ${locked.length} probe outcomes change`);
   if (program !== null && (draft.touched || !same)) {
     const strength = measureStrength(program, after, { sites: config.conformance?.sites ?? {}, siteIds: config.conformance?.rules[id] ?? [] });
-    const open = openStatus(source!, after);
+    const open = openStatus(program, source!, after, { sites: config.conformance?.sites ?? {}, siteIds: config.conformance?.rules[id] ?? [] });
     plan.notes.push(`${id}: ${strengthLine(strength)}`, ...(strength.probes === null ? [] : [`${id}: ${strength.probes}`]), ...(open.points > 0 ? [`${id}: ${openLine(open)}`] : []));
   }
 }

@@ -77,8 +77,11 @@ const ExampleSchema = z
   })
   .strict();
 
-/** expect: what the rule's reference function answers, written by lemmata when locking; absent without a reference. */
-const ProbeInputSchema = z.object({ id: caseId, input: z.unknown(), sites: z.array(siteId).min(1).optional(), expect: ExpectSchema.optional() }).strict();
+/**
+ * expect: what the rule's reference function answers, written by lemmata when locking; absent without a reference.
+ * open: made from openPoints.
+ */
+const ProbeInputSchema = z.object({ id: caseId, input: z.unknown(), open: z.literal(true).optional(), sites: z.array(siteId).min(1).optional(), expect: ExpectSchema.optional() }).strict();
 
 export const CaseFileSchema = z
   .object({
@@ -90,8 +93,14 @@ export const CaseFileSchema = z
     /** What a step can answer; its presence makes this a set of sequences (see sequence.ts). */
     stepOutcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'a step outcome must be accept, reject or reject:<code>').refine((o) => o !== 'value', 'a step cannot answer a value; put it into end')).min(1).optional(),
     examples: z.array(ExampleSchema),
-    /** Inputs on which two readings of the spec part, and what is asked there; each becomes one of probeInputs. */
-    openPoints: z.array(z.object({ asks: z.string().max(MAX_MEANING).regex(ONE_LINE, 'asks must be one line of text, without control characters'), input: z.unknown() }).strict()).max(MAX_OPEN_POINTS).optional(),
+    /**
+     * Inputs on which two readings of the spec part; each becomes one of probeInputs. asks: the text of the `// Open:`
+     * comment in the reference it is there for. other: what the reading the reference did not take would answer.
+     */
+    openPoints: z
+      .array(z.object({ asks: z.string().max(MAX_MEANING).regex(ONE_LINE, 'asks must be one line of text, without control characters'), input: z.unknown(), other: ExpectSchema, sites: z.array(siteId).min(1).optional() }).strict())
+      .max(MAX_OPEN_POINTS)
+      .optional(),
     probes: z
       .object({
         seed: z.number().int().min(0).max(4294967295),
@@ -170,11 +179,33 @@ export const CaseFileSchema = z
 
 export type CaseFile = z.infer<typeof CaseFileSchema>;
 
-/** The open points as cases: `open-1`, ... An id an example has already is left to it. */
-export function openCases(file: Pick<CaseFile, 'examples' | 'openPoints'>): { id: string; input: unknown; asks: string }[] {
+type ProbeInput = NonNullable<CaseFile['probeInputs']>[number];
+/** The open points as cases: `open-1`, ... An id another case has already is left to it. */
+export function openCases(file: Pick<CaseFile, 'examples' | 'openPoints' | 'probeInputs'>): ProbeInput[] {
   let prefix = 'open-';
-  while (file.examples.some((e) => e.id.startsWith(prefix))) prefix = `x${prefix}`;
-  return (file.openPoints ?? []).map((o, i) => ({ id: `${prefix}${i + 1}`, input: o.input, asks: o.asks }));
+  const taken = [...file.examples, ...(file.probeInputs ?? []).filter((p) => p.open !== true)].map((c) => c.id);
+  while (taken.some((id) => id.startsWith(prefix))) prefix = `x${prefix}`;
+  return (file.openPoints ?? []).map((o, i) => ({ id: `${prefix}${i + 1}`, input: o.input, open: true as const, ...(o.sites ? { sites: o.sites } : {}) }));
+}
+
+/** The case file with exactly the cases its openPoints make now; its other probeInputs stay. */
+export function withOpenCases(file: CaseFile): CaseFile {
+  const own = (file.probeInputs ?? []).filter((p) => p.open !== true);
+  const probeInputs = [...own, ...openCases(file)];
+  const { probeInputs: had, ...rest } = file;
+  return had === undefined && probeInputs.length === 0 ? file : probeInputs.length === 0 && had!.length > 0 ? rest : { ...file, probeInputs };
+}
+
+/** Text of a model or a file as one line that a case file, a review and a terminal may hold. */
+export function oneLine(s: string, max = MAX_MEANING): string {
+  const line = s.replace(/[\s\p{C}]+/gu, ' ').trim();
+  if (line.length <= max) return line;
+  let out = '';
+  for (const c of line) {
+    if (out.length + c.length > max - 3) break; // whole characters: half of one is no text
+    out += c;
+  }
+  return `${out}...`;
 }
 
 /** Why a site gets no generated inputs, locked or fresh; undefined when it gets them like every other. */
@@ -202,6 +233,7 @@ export function caseSiteProblems(file: CaseFile, siteIds: readonly string[]): st
   };
   for (const e of file.examples) unknown(e.id, [...(e.sites ?? []), ...Object.keys(e.notApplicable ?? {})]);
   for (const p of file.probeInputs ?? []) unknown(p.id, p.sites ?? []);
+  file.openPoints?.forEach((o, i) => unknown(`open point ${i + 1}`, o.sites ?? []));
   for (const s of Object.keys(file.probes?.notApplicable ?? {})) if (!known.has(s)) problems.push(`probes.notApplicable names site "${s}", which is not a site of ${file.rule}`);
   problems.push(...offReferenceProblems(file, siteIds));
   for (const s of siteIds) {

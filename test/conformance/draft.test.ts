@@ -310,7 +310,8 @@ export function reference(input: Input): { outcome: 'value'; value: { steps: str
     expect(twice.llm.calls).toHaveLength(2);
     rmSync(join(root, REVIEW));
     const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': bad, 'conformance:R-cover-cap-001:retry': new LlmError('no answer') }), ['R-cover-cap-001']);
-    expect(r.exitCode).toBe(2);
+    expect(r.exitCode).toBe(1);
+    expect(r.summary).toContain('asking again failed (no answer)');
     expect(read(REVIEW)).toContain('at most 1000');
     expect(existsSync(join(root, DRAFT))).toBe(false);
   });
@@ -436,24 +437,32 @@ export function reference(input: Input): Outcome {
     expect(md.indexOf('leaves this open')).toBeLessThan(md.indexOf('## Mistakes the examples would miss'));
   });
   const unsure = source().replace('  return { outcome: \'accept\' };', '  // Open: whether 0 covers are accepted; read as accepted.\n  return { outcome: \'accept\' };');
-  const point = (o = {}) => ({ asks: 'whether 0 covers are accepted', inputJson: '{"count":0}', otherExpect: 'reject:too-many', ...o });
+  const asks = 'whether 0 covers are accepted; read as accepted.';
+  const point = (o = {}) => ({ comment: 1, inputJson: '{"count":0}', otherExpect: 'reject:too-many', ...o });
   it('an input on which two readings part goes into the case set, and the review shows both', async () => {
     await setup();
     const r = await draft(deps({ ...both(), [`reference:${ID}`]: { source: unsure, open: [point()] } }));
     expect(r.exitCode, r.summary).toBe(0);
-    expect(JSON.parse(read(DRAFT)).openPoints).toEqual([{ asks: 'whether 0 covers are accepted', input: { count: 0 } }]);
-    expect(read(REVIEW)).toContain('- open-1, whether 0 covers are accepted: {"count":0} — the reference says accept, the other reading reject:too-many');
-    expect(read(REVIEW)).not.toContain('nothing tries');
+    expect(JSON.parse(read(DRAFT)).openPoints).toEqual([{ asks, input: { count: 0 }, other: 'reject:too-many' }]);
+    const shown = `- open-1, ${asks}: {"count":0} — the reference says accept, the other reading reject:too-many`;
+    expect(read(REVIEW)).toContain(shown);
+    expect(read(REVIEW)).not.toContain('this result says nothing');
     await draft(deps({}));
-    expect(read(REVIEW)).toContain('- open-1, whether 0 covers are accepted: {"count":0} — the reference says accept');
+    expect(read(REVIEW)).toContain(shown);
+    // another reference with another open point: the old input stays, and does not count for the new point
+    rmSync(join(root, REF));
+    const other = source().replace('  return { outcome: \'accept\' };', '  // Open: what a negative number is.\n  return { outcome: \'accept\' };');
+    await draft(deps({ [`reference:${ID}`]: { source: other, open: [point()] } }));
+    expect(read(REVIEW)).toContain('what a negative number is.: left out, another point has the same input');
+    expect(read(REVIEW)).toContain('The spec leaves 1 point open (see the reference function), of which 0 are tried: for the rest this result says nothing');
   });
   it('an input that shows no difference is left out, and the review says that nothing tries the open point', async () => {
     await setup();
     const r = await draft(deps({ ...both(), [`reference:${ID}`]: { source: unsure, open: [point({ otherExpect: 'accept' })] } }));
     expect(r.exitCode, r.summary).toBe(0);
     expect(JSON.parse(read(DRAFT))).not.toHaveProperty('openPoints');
-    expect(read(REVIEW)).toMatch(/whether 0 covers are accepted: left out, both readings give the same/);
-    expect(read(REVIEW)).toContain('1 open point(s), 0 input(s) for them: nothing tries the rest');
+    expect(read(REVIEW)).toContain(`${asks}: left out, both readings give the same`);
+    expect(read(REVIEW)).toContain('of which 0 are tried');
   });
   it('a mistake only an input beyond the generators shows is not offered as an example to add', async () => {
     await setup();
