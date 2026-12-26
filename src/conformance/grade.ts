@@ -3,7 +3,7 @@ import type { Color, RuleStatus } from '../grade/grade.js';
 import type { SiteResult } from './collect.js';
 import { normaliseOutcome, ranAtMs, type ResultFile } from './results.js';
 import type { FreshInput, Strength } from './reference.js';
-import { leftAlone, NONE_TO_COMPARE, noGenerated, type CaseFile, type Expected } from './schema.js';
+import { leftAlone, NONE_TO_COMPARE, noGenerated, openCases, type CaseFile, type Expected } from './schema.js';
 import { brokenLine, failureOf, firstDifference, noAnswer, sameSequence, type SequenceFailure } from './sequence.js';
 import { canonicalJson } from './store.js';
 
@@ -22,12 +22,15 @@ export type SiteState = {
 };
 /** bySite: what each applicable site returned (its result line without the case id; null when it gave none). */
 /** fresh: an input drawn for this run only. */
-export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown>; fresh?: true; /** For a sequence: where the first of these sites goes another way. */ sequence?: SequenceFailure };
+/** asks: the open point of the spec this input is there for. */
+export type CaseFailure = { caseId: string; asks?: string; input: unknown; expected?: unknown; bySite: Record<string, unknown>; fresh?: true; /** For a sequence: where the first of these sites goes another way. */ sequence?: SequenceFailure };
 /** differ: `run` sites left out, since some example says they differ or cannot take it. dropped: see `freshInputs`. */
 export type FreshStatus = { seed: number; count: number; sites: string[]; differ: string[]; dropped: string[] };
 /** conformanceOnly: the rule has no TypeScript evidence, so its sites alone decide its color. */
 /** reference: how many planted mistakes the cases catch; absent when the rule has no reference function. */
-export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean; reference?: Strength; fresh?: FreshStatus };
+export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean; reference?: Strength; fresh?: FreshStatus; open?: OpenStatus };
+/** Points the reference marks as open in the spec, and the inputs meant to try them. */
+export type OpenStatus = { points: number; tried: number };
 export type ConformanceGrade = { reasons: string[]; status: Omit<ConformanceStatus, 'conformanceOnly'> };
 
 export type GradeConformanceInput = {
@@ -244,6 +247,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     }
   }
 
+  const asks = new Map(openCases(cases).map((o) => [o.id, o.asks]));
   const capped =
     caseReasons.length > MAX_CASE_REASONS
       ? [...caseReasons.slice(0, MAX_CASE_REASONS), `conformance-more:${caseReasons.length - MAX_CASE_REASONS}`]
@@ -252,7 +256,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     reasons: [...siteReasons, ...capped],
     status: {
       sites: states.map((s) => (failing.has(s.site) ? { ...s, state: 'failing' as const } : s)),
-      failures: failures.slice(0, MAX_FAILURES),
+      failures: failures.slice(0, MAX_FAILURES).map((f) => (asks.has(f.caseId) ? { ...f, asks: asks.get(f.caseId)! } : f)),
     },
   };
 }

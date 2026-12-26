@@ -58,6 +58,8 @@ export const GenSchema: z.ZodType<Gen> = z.lazy(() =>
 ) as z.ZodType<Gen>;
 
 export const MAX_MEANING = 300;
+export const MAX_OPEN_POINTS = 20;
+const ONE_LINE = /^[^\s\p{C}][^\p{C}\u2028\u2029]*$/u;
 const siteId = z.string().regex(SITE_ID_PATTERN, 'site id must match ^[a-z0-9][a-z0-9-]*$');
 const caseId = z.string().min(1);
 
@@ -88,13 +90,15 @@ export const CaseFileSchema = z
     /** What a step can answer; its presence makes this a set of sequences (see sequence.ts). */
     stepOutcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'a step outcome must be accept, reject or reject:<code>').refine((o) => o !== 'value', 'a step cannot answer a value; put it into end')).min(1).optional(),
     examples: z.array(ExampleSchema),
+    /** Inputs on which two readings of the spec part, and what is asked there; each becomes one of probeInputs. */
+    openPoints: z.array(z.object({ asks: z.string().max(MAX_MEANING).regex(ONE_LINE, 'asks must be one line of text, without control characters'), input: z.unknown() }).strict()).max(MAX_OPEN_POINTS).optional(),
     probes: z
       .object({
         seed: z.number().int().min(0).max(4294967295),
         count: count.max(MAX_PROBES, `probes.count must be at most ${MAX_PROBES}`),
         generators: z.record(GenSchema),
         /** Sites that get no generated inputs, each with the reason: only their examples check them. */
-        notApplicable: z.record(siteId, z.string().regex(/^[^\s\p{C}][^\p{C}\u2028\u2029]*$/u, 'the reason must be one line of text, without control characters')).optional(),
+        notApplicable: z.record(siteId, z.string().regex(ONE_LINE, 'the reason must be one line of text, without control characters')).optional(),
       })
       .strict()
       .optional(),
@@ -114,6 +118,10 @@ export const CaseFileSchema = z
     });
     (f.probeInputs ?? []).forEach((p, i) => {
       if (!('input' in p)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['probeInputs', i, 'input'], message: `case "${p.id}" has no input` });
+    });
+    (f.openPoints ?? []).forEach((o, i) => {
+      const why = !('input' in o) ? 'has no input' : f.stepOutcomes ? inputProblem(o.input) : null;
+      if (why !== null) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['openPoints', i, 'input'], message: `open point ${i + 1}: ${why}` });
     });
     for (const [id, path] of ids) {
       if (seen.has(id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path, message: `duplicate case id "${id}"` });
@@ -161,6 +169,13 @@ export const CaseFileSchema = z
   });
 
 export type CaseFile = z.infer<typeof CaseFileSchema>;
+
+/** The open points as cases: `open-1`, ... An id an example has already is left to it. */
+export function openCases(file: Pick<CaseFile, 'examples' | 'openPoints'>): { id: string; input: unknown; asks: string }[] {
+  let prefix = 'open-';
+  while (file.examples.some((e) => e.id.startsWith(prefix))) prefix = `x${prefix}`;
+  return (file.openPoints ?? []).map((o, i) => ({ id: `${prefix}${i + 1}`, input: o.input, asks: o.asks }));
+}
 
 /** Why a site gets no generated inputs, locked or fresh; undefined when it gets them like every other. */
 export function noGenerated(file: Pick<CaseFile, 'probes'>, site: string): string | undefined {

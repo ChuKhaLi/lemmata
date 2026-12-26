@@ -716,6 +716,9 @@ outcome (the examples are the oracle), edit the draft, then `lemmata lock --acce
 - `examples` (the oracle): an `input` (any JSON) and `expect`, one of the outcomes or `{ "value": <JSON>, "tolerance": <n> }`
   for a computed result (`tolerance`, optional, only on values: numbers within it are equal, at any depth; other values
   compare as canonical JSON). `sites` limits an example to some sites; `notApplicable` excludes sites, each with a reason.
+- `openPoints` (optional): inputs on which two readings of the spec part, `{ "asks": "<what is open>", "input": <input> }`, at most 20.
+  Random inputs hardly ever hit such a point, so `lock --accept` adds each to `probeInputs` (`open-1`, ...) and every site is tried
+  with it. See [Reference functions](#reference-functions).
 - `stepOutcomes` (optional): makes this a set of [sequences](#sequences), and says what a step can answer.
 - `probes`: generators (`string`, `integer`, `number`, `boolean`, `enum`, `object`, `array`, `const`, with ranges and
   `edge` values; `{"type": "nullable", "of": <generator>}` is null or what the other one makes, and
@@ -810,7 +813,9 @@ model is called, and the review file is written again. The review file shows, in
    with `--allow-changes`. Where some (not all) of the rule's sites are meant to differ, give the example `"offReference": "<reason>"` and its
    `sites`.
 2. **What the spec leaves open.** The reference had to take one reading, and marks it with a comment that starts with
-   `// Open:`. A site may have taken another: decide, say it in the spec, and add an example.
+   `// Open:`. A site may have taken another: decide, say it in the spec, and add an example. For each such point the model also
+   gives an input on which the other reading would answer differently; lemmata checks that it does and puts it into
+   `openPoints` of the drafted case set. A point without one is tried by nothing: the review, `lock --accept` and the report say so.
 3. **Mistakes the examples would miss.** lemmata plants one small mistake at a time in the reference (`<` for `<=`, a
    dropped condition, a number off by one, `min` for `max`, another outcome) and checks whether a site making it would
    fail a case. Each one missed comes with an input that shows it; check the outcome against the spec before you add it. Those that only

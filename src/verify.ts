@@ -33,7 +33,7 @@ import { activeRules, isSuperseded, ruleKey, supersedeState, type SupersedeState
 import { collectSite, type SiteInput, type SiteResult } from './conformance/collect.js';
 import { applyConformance, gradeConformance, type ConformanceGrade } from './conformance/grade.js';
 import { ranAtMs } from './conformance/results.js';
-import { exampleOutcomes, freshInputs, lockedReference, meantToDiffer, measureStrength } from './conformance/reference.js';
+import { exampleOutcomes, freshInputs, lockedReference, meantToDiffer, measureStrength, openStatus, readReference } from './conformance/reference.js';
 import { noGenerated, type CaseFile } from './conformance/schema.js';
 import type { Program } from './reference/tree.js';
 import { casesHash, handedCases, loadCases } from './conformance/store.js';
@@ -524,6 +524,7 @@ async function collectConformance(
       const outside = rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
       return { ...s, file: outside ? file : posix(rel) };
     });
+    if (p.reference !== null) grade.status.open = openStatus((await readReference(root, p.ruleId, 'locked')) ?? '', p.cases!);
     if (p.reference !== null) grade.status.reference = measureStrength(p.reference, p.cases!, { sites: conf.sites, siteIds: p.siteIds });
     // The line of an exempt site says itself that it gets none.
     const differing = running.filter((id) => differ.has(id) && !exempt(id));

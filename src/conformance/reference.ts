@@ -5,10 +5,10 @@ import { constantsOf, plantMistakes, type Mistake } from '../reference/mistakes.
 import { parseReference } from '../reference/parse.js';
 import { run, type Answer } from '../reference/run.js';
 import type { Program } from '../reference/tree.js';
-import { sameValue } from './grade.js';
+import { sameValue, type OpenStatus } from './grade.js';
 import { drawnFrom, expandProbes, probeStream } from './probes.js';
 import { normaliseOutcome } from './results.js';
-import { noGenerated, type CaseFile, type Expected, type Gen } from './schema.js';
+import { noGenerated, openCases, type CaseFile, type Expected, type Gen } from './schema.js';
 import { answerProblem, inputProblem, otherHistories, sameSequence, stepKinds, type Sequence } from './sequence.js';
 import { canonicalJson, casesPath } from './store.js';
 
@@ -107,13 +107,81 @@ const MAX_DRAWN_TEXT = 5_000_000;
  * as the generators make inputs for them.
  */
 export function chooseProbes(program: Program | null, file: CaseFile): { file: CaseFile } | { problems: string[] } {
-  if (file.probes === undefined) return withProbeOutcomes(program, file);
-  if (program === null) return { file: { ...file, probeInputs: expandProbes(drawnFrom(file)!) } };
+  const open = openCases(file).map(({ id, input }) => ({ id, input }));
+  if (file.probes === undefined) return withProbeOutcomes(program, open.length > 0 ? { ...file, probeInputs: open } : file);
+  if (program === null) return { file: { ...file, probeInputs: [...expandProbes(drawnFrom(file)!), ...open] } };
   const { chosen, repeats, problems } = draw(program, file, file.probes, { edges: true, known: [] });
   if (problems.length > 0) return { problems };
   // Generators with few possible inputs: the number of probes stays what the case set says.
   chosen.push(...repeats.slice(0, file.probes.count - chosen.length));
-  return withProbeOutcomes(program, { ...file, probeInputs: chosen.map((input, i) => ({ id: `p${i + 1}`, input })) });
+  return withProbeOutcomes(program, { ...file, probeInputs: [...chosen.map((input, i) => ({ id: `p${i + 1}`, input })), ...open] });
+}
+
+/** The reference's answer to one input, for a person to read. */
+export const referenceAnswer = (program: Program, file: CaseFile, input: unknown): Answer => answer(program, file, input);
+
+/** What the reference marks as left open by the spec: comments that start with `Open:`. */
+export const openComments = (source: string): { line: number; text: string }[] =>
+  source.split(/\r?\n/).flatMap((l, i) => {
+    const m = /\/\/\s*Open:\s*(\S.*)$/i.exec(l);
+    return m ? [{ line: i + 1, text: m[1]!.trim() }] : [];
+  });
+
+export const openStatus = (source: string, file: CaseFile): OpenStatus => {
+  const tried = file.openPoints?.length ?? 0;
+  return { points: Math.max(openComments(source).length, tried), tried };
+};
+/** `The spec leaves 2 points open (see the reference function), and 1 input tries them: for the rest this result says nothing` */
+export const openLine = (o: OpenStatus): string =>
+  `The spec leaves ${o.points} point${o.points === 1 ? '' : 's'} open (see the reference function), and ${o.tried} input${o.tried === 1 ? ' tries' : 's try'} ${o.points === 1 ? 'it' : 'them'}${o.tried < o.points ? ': for the rest this result says nothing' : ''}`;
+
+/**
+ * A model's input for an open point, taken only when it shows something: it has the shape of the other inputs, and the
+ * other reading gives another answer there than the reference.
+ */
+export function checkOpenPoint(program: Program, file: CaseFile, p: { inputJson: string; otherExpect: string }): { input: unknown } | { problem: string } {
+  let input: unknown;
+  let other: Expected;
+  try {
+    input = JSON.parse(p.inputJson);
+    other = p.otherExpect.startsWith('value:') ? { value: JSON.parse(p.otherExpect.slice('value:'.length)) as unknown } : p.otherExpect;
+  } catch (e) {
+    return { problem: `not JSON: ${(e as Error).message}` };
+  }
+  const shaped = file.probes ? sameShape({ type: 'object', fields: file.probes.generators }, input) : file.examples.some((e) => keysOf(e.input) === keysOf(input));
+  if (!shaped) return { problem: 'the input does not have the shape of the others' };
+  const mine = answer(program, file, input);
+  if ('error' in mine) return { problem: `the reference gives no outcome: ${mine.error}` };
+  if (!file.outcomes.includes(typeof other === 'string' ? other : 'value')) return { problem: `the other answer ${p.otherExpect} is not in outcomes` };
+  const wrong = file.stepOutcomes && typeof other === 'object' ? answerProblem(other.value, (input as Sequence).steps.length, file.stepOutcomes) : null;
+  if (wrong !== null) return { problem: `the other answer: ${wrong}` };
+  return satisfies(mine, other, undefined, file.stepOutcomes !== undefined) ? { problem: 'both readings give the same' } : { input };
+}
+
+const keysOf = (v: unknown): string => (isRecord(v) ? Object.keys(v).sort().join() : typeof v);
+
+/** Whether a value is built like those of the generator, whatever its ranges: a harness must be able to read it. */
+function sameShape(g: Gen, v: unknown): boolean {
+  switch (g.type) {
+    case 'string':
+      return typeof v === 'string';
+    case 'integer':
+      return Number.isSafeInteger(v);
+    case 'number':
+      return typeof v === 'number';
+    case 'const':
+      return typeof g.value === 'number' ? typeof v === 'number' : fits(g, v);
+    case 'object':
+      return isRecord(v) && Object.keys(v).every((k) => Object.hasOwn(g.fields, k)) && Object.entries(g.fields).every(([k, f]) => Object.hasOwn(v, k) && sameShape(f, v[k]));
+    case 'array':
+      return Array.isArray(v) && v.every((x) => sameShape(g.items, x));
+    case 'nullable':
+      return v === null || sameShape(g.of, v);
+    case 'oneOf':
+      return g.of.some((x) => sameShape(x, v));
+    default:
+      return fits(g, v);
+  }
 }
 
 export type FreshInput = { id: string; input: unknown; expect: Expected };

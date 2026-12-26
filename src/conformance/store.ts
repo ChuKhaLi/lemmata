@@ -38,7 +38,7 @@ export function handedCases(file: CaseFile, fresh: readonly { id: string; input:
   const examples = file.examples.map(({ expect: _e, offReference: _o, ...e }) => e);
   const none = site !== undefined && noGenerated(file, site) !== undefined;
   const probeInputs = none ? [] : [...(file.probeInputs ?? []).map(({ expect: _e, ...p }) => p), ...fresh.map(({ id, input }) => ({ id, input }))];
-  const { probes: _p, probeInputs: _i, ...rest } = file;
+  const { probes: _p, probeInputs: _i, openPoints: _o, ...rest } = file;
   const handed = { ...rest, examples, ...(probeInputs.length > 0 ? { probeInputs } : {}) };
   return { bytes: Buffer.from(JSON.stringify(handed, null, 2) + '\n', 'utf8'), hash: createHash('sha256').update(canonicalJson(handed)).digest('hex') };
 }

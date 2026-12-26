@@ -7,6 +7,7 @@ import { CasesAnswerSchema, draftCases } from '../../src/conformance/draft.js';
 import { drawnFrom, expandProbes } from '../../src/conformance/probes.js';
 import { CaseFileSchema } from '../../src/conformance/schema.js';
 import { CostMeter } from '../../src/llm/meter.js';
+import { LlmError } from '../../src/llm/types.js';
 import type { Rule } from '../../src/rules/schema.js';
 import { saveRuleSet } from '../../src/rules/store.js';
 import { fakeLlm } from '../helpers/fakeLlm.js';
@@ -65,7 +66,9 @@ const answer = (o: Record<string, unknown> = {}) => ({
 });
 const deps = (script: Record<string, unknown>, ceiling = 100) => {
   const meter = new CostMeter(root, ceiling);
-  return { llm: fakeLlm(script, { meter }), meter };
+  // A refused case set is asked for once more; unless a test says otherwise, the model answers the same again.
+  const again = Object.fromEntries(Object.entries(script).filter(([l]) => l.startsWith('conformance:')).map(([l, v]) => [`${l}:retry`, v]));
+  return { llm: fakeLlm({ ...again, ...script }, { meter }), meter };
 };
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8');
 const DRAFT = '.lemmata/drafts/R-cover-cap-001.cases.json';
@@ -286,6 +289,31 @@ export function reference(input: Input): { outcome: 'value'; value: { steps: str
     expect(read(REVIEW)).toContain('case "e1" gives a tolerance but expects "accept"');
   });
 
+  it('a refused case set is asked for once more, with the last answer and what was wrong with it', async () => {
+    await setup();
+    const bad = answer({ probes: { count: 1001, generatorsJson: JSON.stringify(generators) } });
+    const d = deps({ 'conformance:R-cover-cap-001': bad, 'conformance:R-cover-cap-001:retry': answer() });
+    const r = await draftCases(root, d, ['R-cover-cap-001']);
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(existsSync(join(root, DRAFT))).toBe(true);
+    expect(read(REVIEW)).toContain('cost $0.02');
+    expect(d.llm.calls.map((c) => c.label)).toEqual(['conformance:R-cover-cap-001', 'conformance:R-cover-cap-001:retry']);
+    expect(d.llm.calls[1]!.user).toContain(d.llm.calls[0]!.user);
+    expect(d.llm.calls[1]!.user).toContain('at most 1000');
+    expect(d.llm.calls[1]!.user).toContain('"id":"at-limit"');
+  });
+  it('refused twice, or no second answer: not drafted, and the review still says why', async () => {
+    await setup();
+    const bad = answer({ probes: { count: 1001, generatorsJson: JSON.stringify(generators) } });
+    const twice = deps({ 'conformance:R-cover-cap-001': bad });
+    expect((await draftCases(root, twice, ['R-cover-cap-001'])).exitCode).toBe(1);
+    expect(twice.llm.calls).toHaveLength(2);
+    rmSync(join(root, REVIEW));
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': bad, 'conformance:R-cover-cap-001:retry': new LlmError('no answer') }), ['R-cover-cap-001']);
+    expect(r.exitCode).toBe(2);
+    expect(read(REVIEW)).toContain('at most 1000');
+    expect(existsSync(join(root, DRAFT))).toBe(false);
+  });
   it('a probe count above 1000 -> not drafted', async () => {
     await setup();
     const bad = answer({ probes: { count: 1001, generatorsJson: JSON.stringify(generators) } });
@@ -406,6 +434,26 @@ export function reference(input: Input): Outcome {
     expect(md).toContain('- line 5: the spec does not say what 0 covers are; taken as accepted.');
     expect(md).not.toContain('- line 6');
     expect(md.indexOf('leaves this open')).toBeLessThan(md.indexOf('## Mistakes the examples would miss'));
+  });
+  const unsure = source().replace('  return { outcome: \'accept\' };', '  // Open: whether 0 covers are accepted; read as accepted.\n  return { outcome: \'accept\' };');
+  const point = (o = {}) => ({ asks: 'whether 0 covers are accepted', inputJson: '{"count":0}', otherExpect: 'reject:too-many', ...o });
+  it('an input on which two readings part goes into the case set, and the review shows both', async () => {
+    await setup();
+    const r = await draft(deps({ ...both(), [`reference:${ID}`]: { source: unsure, open: [point()] } }));
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(JSON.parse(read(DRAFT)).openPoints).toEqual([{ asks: 'whether 0 covers are accepted', input: { count: 0 } }]);
+    expect(read(REVIEW)).toContain('- open-1, whether 0 covers are accepted: {"count":0} — the reference says accept, the other reading reject:too-many');
+    expect(read(REVIEW)).not.toContain('nothing tries');
+    await draft(deps({}));
+    expect(read(REVIEW)).toContain('- open-1, whether 0 covers are accepted: {"count":0} — the reference says accept');
+  });
+  it('an input that shows no difference is left out, and the review says that nothing tries the open point', async () => {
+    await setup();
+    const r = await draft(deps({ ...both(), [`reference:${ID}`]: { source: unsure, open: [point({ otherExpect: 'accept' })] } }));
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(JSON.parse(read(DRAFT))).not.toHaveProperty('openPoints');
+    expect(read(REVIEW)).toMatch(/whether 0 covers are accepted: left out, both readings give the same/);
+    expect(read(REVIEW)).toContain('1 open point(s), 0 input(s) for them: nothing tries the rest');
   });
   it('a mistake only an input beyond the generators shows is not offered as an example to add', async () => {
     await setup();

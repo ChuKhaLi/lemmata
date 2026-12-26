@@ -46,7 +46,9 @@ Conditions must be true or false, never a number or text: write "text.length > 0
 
 For a rule about a sequence of steps you are told what a step can answer and the type End. The input is { start, steps }: walk over the steps in order with the state in "let" variables, and return { outcome: 'value', value: { steps: <one text per step>, end: <the state after, of type End> } }. Nothing can be changed in place: build the new state with { ...state, field: value } and the new list with [...said, 'accept'].
 
-Where the spec leaves something open, take the plainest reading and say so in a one-line comment that starts with "// Open:" and says what the spec does not tell and how you read it. A person decides each of these, so write one only where two careful readers could build different things. Answer with the whole file in "source".`;
+Where the spec leaves something open, take the plainest reading and say so in a one-line comment that starts with "// Open:" and says what the spec does not tell and how you read it. A person decides each of these, so write one only where two careful readers could build different things. Answer with the whole file in "source".
+
+For each "// Open:" comment also give one entry in "open", an input on which the two readings give different answers, so that every implementation can be tried there: "asks" says in one short line what is open, "inputJson" is that input as JSON text, of type Input and as short as it can be, and "otherExpect" is what a function with the other reading would answer: an outcome name, or "value:<JSON>" for a value. Work both answers out step by step; an input on which they agree is useless. Leave an open point out of "open" only when no input can show it, and give an empty list when nothing is open.`;
 
 /** For everyone who writes code that gives or reads the rule's value. */
 export const meaningLine = (meaning: string | undefined): string[] => (meaning === undefined ? [] : [`What the value is: ${meaning}`]);
@@ -67,6 +69,9 @@ export function referenceUser(rule: Rule, spec: { path: string; text: string }, 
     spec.text,
   ].join('\n');
 }
+
+export const casesRetry = (answer: unknown, problems: string[]): string =>
+  ['', '', 'Your last answer was refused:', JSON.stringify(answer), 'Problems:', ...problems.map((p) => `- ${p}`), 'Give the whole answer again with these fixed and the rest as it was.'].join('\n');
 
 export const referenceRetry = (source: string, problems: string[]): string =>
   ['', '', 'Your last file was refused:', '```ts', source, '```', 'Problems:', ...problems.map((p) => `- ${p}`), 'Write the whole file again with these fixed.'].join('\n');

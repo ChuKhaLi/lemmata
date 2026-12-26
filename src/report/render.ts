@@ -1,6 +1,6 @@
 import { NONE_TO_COMPARE } from '../conformance/schema.js';
 import type { CaseFailure, ConformanceStatus, FreshStatus, SiteState } from '../conformance/grade.js';
-import { strengthLine } from '../conformance/reference.js';
+import { openLine, strengthLine } from '../conformance/reference.js';
 import type { Sequence, SequenceFailure } from '../conformance/sequence.js';
 import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
@@ -123,6 +123,7 @@ const saidAt = (line: unknown, i: number): string => {
 const endOf = (line: unknown): unknown => (line as { value: { end: unknown } }).value.end;
 const KEEP_IT = 'new input; add it as an example to keep it';
 
+const openText = (f: CaseFailure): string => (f.asks === undefined ? '' : ` (the spec leaves this open: ${cut(f.asks)})`);
 /** A failing sequence, told step by step up to where the first site went another way: what comes after follows from it. */
 function sequenceLines(f: CaseFailure, d: SequenceFailure): string[] {
   const { start, steps } = f.input as Sequence;
@@ -135,7 +136,7 @@ function sequenceLines(f: CaseFailure, d: SequenceFailure): string[] {
     : d.step === null
       ? `only the end differs${d.end.join() === 'end' ? '' : ` (${cut(d.end.join(', '))})`}`
       : d.step >= steps.length ? `more answers than the ${steps.length} steps` : `differs at step ${d.step + 1} of ${steps.length}`;
-  const out = [`- ${esc(`${f.caseId} — ${what} — start ${json(start)}`)}`];
+  const out = [`- ${esc(`${f.caseId}${openText(f)} — ${what} — start ${json(start)}`)}`];
   if (differs) {
     const line = (i: number, rest: string): string => `  ${i + 1}. ${esc(`${i < steps.length ? json(steps[i]) : '(no such step)'}${rest}`)}`;
     for (let i = 0; i < Math.min(d.step ?? steps.length, steps.length); i++) out.push(line(i, f.expected === undefined ? '' : ` — ${saidAt(f.expected, i)}`));
@@ -162,6 +163,7 @@ function conformanceLines(c: ConformanceStatus): string[] {
     if (missed.length > 0) lines.push('', 'No case catches:', '', ...missed.slice(0, MAX_UNCAUGHT).map((m) => `- ${esc(`line ${m.line}: ${m.from} → ${m.to}; an input that shows it${m.outside ? ', beyond what the generators make' : ''}: ${json(m.input)}`)}`));
     if (missed.length > MAX_UNCAUGHT) lines.push(`… and ${missed.length - MAX_UNCAUGHT} more`);
   }
+  if (c.open && c.open.points > 0) lines.push('', esc(openLine(c.open)));
   if (c.fresh) lines.push('', esc(freshLine(c.fresh)));
   if (c.failures.length > 0) lines.push('');
   for (const f of c.failures.slice(0, MAX_CONFORMANCE_FAILURES)) {
@@ -170,7 +172,7 @@ function conformanceLines(c: ConformanceStatus): string[] {
       continue;
     }
     const got = Object.entries(f.bySite).map(([site, line]) => `${site}: ${gotText(line)}`);
-    lines.push(`- ${esc(`${f.caseId} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}${f.fresh ? ` (${KEEP_IT})` : ''}`)}`);
+    lines.push(`- ${esc(`${f.caseId}${openText(f)} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}${f.fresh ? ` (${KEEP_IT})` : ''}`)}`);
   }
   if (c.failures.length > MAX_CONFORMANCE_FAILURES) lines.push(`… and ${c.failures.length - MAX_CONFORMANCE_FAILURES} more failing cases`);
   return lines;

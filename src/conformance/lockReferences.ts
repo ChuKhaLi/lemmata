@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.js';
 import type { Program } from '../reference/tree.js';
-import { chooseProbes, disagreements, measureStrength, parseFor, readReference, REFERENCE_SUFFIX, referenceRel, strengthLine, withProbeOutcomes, type Disagreement } from './reference.js';
+import { chooseProbes, disagreements, measureStrength, openLine, openStatus, parseFor, readReference, REFERENCE_SUFFIX, referenceRel, strengthLine, withProbeOutcomes, type Disagreement } from './reference.js';
 import { hashFile } from '../lock/hash.js';
 import { readLock } from '../lock/lock.js';
 import { offReferenceProblems, type CaseFile } from './schema.js';
@@ -145,7 +145,8 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
   if (disk !== null && how !== null) plan.approvals.push(`conformance: ${id} reference ${how}; ${changed} of ${locked.length} probe outcomes change`);
   if (program !== null && (draft.touched || !same)) {
     const strength = measureStrength(program, after, { sites: config.conformance?.sites ?? {}, siteIds: config.conformance?.rules[id] ?? [] });
-    plan.notes.push(`${id}: ${strengthLine(strength)}`, ...(strength.probes === null ? [] : [`${id}: ${strength.probes}`]));
+    const open = openStatus(source!, after);
+    plan.notes.push(`${id}: ${strengthLine(strength)}`, ...(strength.probes === null ? [] : [`${id}: ${strength.probes}`]), ...(open.points > 0 ? [`${id}: ${openLine(open)}`] : []));
   }
 }
 

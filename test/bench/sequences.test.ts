@@ -134,6 +134,11 @@ describe('sites that part only over a history', () => {
     const r = await run(harness('ios', "return 'accept';"), harness('android', RIGHT, noOffline), { notApplicable: NEVER });
     expect(row(r.report)).toMatch(/conformance-wrong:ios:p\d+/);
   });
+  it('green, but the report says that an open point of the spec is tried by nothing', { timeout: 60_000 }, async () => {
+    const r = await run(harness('ios', RIGHT), harness('android', RIGHT), { reference: REFERENCE.replace("    let answer = 'accept';", "    // Open: what going offline twice does.\n    let answer = 'accept';") });
+    expect(row(r.report)).toContain('🟢');
+    expect(r.report).toContain('The spec leaves 1 point open (see the reference function), and 0 inputs try it: for the rest this result says nothing');
+  });
   it('caught: a site that answers only the steps it likes', { timeout: 60_000 }, async () => {
     const r = await run(harness('ios', RIGHT), harness('android', RIGHT, "if (said.includes('reject:closed')) said.length = said.indexOf('reject:closed');"));
     expect(row(r.report)).toMatch(/conformance-wrong:android:/);
