@@ -52,7 +52,7 @@ describe('seed patches', () => {
     const root = repo();
     const clone = mkdtempSync(path.join(tmpdir(), 'lemmata-crlf-'));
     dirs.push(clone);
-    execFileSync('git', ['-c', 'core.autocrlf=true', 'clone', '-q', root, clone]);
+    execFileSync('git', ['clone', '-q', '-c', 'core.autocrlf=true', root, clone]);
     const patch = await makePatch(files);
     const patchPath = path.join(clone, '..', path.basename(clone) + '.patch');
     writeFileSync(patchPath, patch);

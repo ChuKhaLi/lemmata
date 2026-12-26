@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -32,6 +32,7 @@ function leftover(root: string, base: string, id: string, target: string, owner:
   const dir = path.join(base, `lemmata-invert-${id}`);
   const wt = path.join(dir, 'wt');
   git(root, 'worktree', 'add', '-q', '--detach', wt, 'HEAD');
+  chmodSync(dir, 0o700); // as mkdtemp makes it: on POSIX nothing that others can read is swept
   symlinkSync(target, path.join(wt, 'node_modules'), 'junction');
   if (owner !== null) writeFileSync(path.join(dir, 'owner'), JSON.stringify({ pid: Number(owner), root }));
   return dir;

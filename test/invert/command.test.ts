@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -97,7 +97,7 @@ describe('runInvert', () => {
       expect(existsSync(path.join(fixture, 'node_modules', 'vitest', 'package.json'))).toBe(true);
       expect(trees(root)).not.toContain('lemmata-invert-');
     } finally {
-      rmdirSync(rootModules);
+      unlinkSync(rootModules);
     }
   });
 

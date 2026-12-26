@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -50,7 +50,7 @@ describe('findWiring path safety', () => {
       expect(refused[1]!.reason).toMatch(/secret/);
     } finally {
       // Remove the junction itself first, so no recursive delete ever walks into its target.
-      rmdirSync(link);
+      unlinkSync(link);
     }
   });
 

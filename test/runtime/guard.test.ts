@@ -1,7 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { checkId, checkImport, lemmataGuard, type GuardSettings } from '../../src/runtime/guard.js';
 
@@ -21,7 +20,7 @@ describe('checkId', () => {
     expect(checkId('f:\\repo\\src\\a.ts', s)).toBeNull();
     expect(checkId('/@fs/F:/repo/src/a.ts', s)).toBeNull();
     expect(checkId('/F:/repo/src/a.ts', s)).toBeNull();
-    expect(checkId(pathToFileURL('F:/repo/src/a.ts').href, s)).toBeNull();
+    expect(checkId('file:///F:/repo/src/a.ts', s)).toBeNull();
     expect(checkId('F:/main/node_modules/hono/dist/index.js', s)).toBeNull();
     expect(checkId('F:/lemmata/dist/runtime/witness.js', s)).toBeNull();
   });
