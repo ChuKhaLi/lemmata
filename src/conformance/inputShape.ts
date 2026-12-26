@@ -34,12 +34,13 @@ class Fraction extends Error {
 }
 
 /** Whether the type of what a generator makes already says null. */
-const takesNull = (g: Gen): boolean => g.type === 'nullable' || (g.type === 'enum' && g.values.includes(null)) || (g.type === 'const' && g.value === null);
+const takesNull = (g: Gen): boolean => g.type === 'nullable' || (g.type === 'oneOf' && g.of.some(takesNull)) || (g.type === 'enum' && g.values.includes(null)) || (g.type === 'const' && g.value === null);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const key = (name: string): string => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name));
 const list = (type: string): string => (type.includes(' | ') ? `(${type})[]` : `${type}[]`);
 
-function ofGenerator(g: Gen, at: string): string {
+/** told: a fixed text is its own type, so that `if (step.do === 'edit')` tells the members of a union apart. */
+function ofGenerator(g: Gen, at: string, told = false): string {
   switch (g.type) {
     case 'string':
       return 'string';
@@ -53,13 +54,15 @@ function ofGenerator(g: Gen, at: string): string {
     case 'enum':
       return g.values.every((v) => typeof v === 'string') ? [...new Set(g.values.map((v) => JSON.stringify(v)))].sort().join(' | ') : ofValues(g.values, at);
     case 'const':
-      return ofValues([g.value], at);
+      return told && typeof g.value === 'string' ? JSON.stringify(g.value) : ofValues([g.value], at);
     case 'object':
-      return `{ ${Object.keys(g.fields).sort().map((k) => `${key(k)}: ${ofGenerator(g.fields[k]!, `${at}.${k}`)}`).join('; ')} }`;
+      return `{ ${Object.keys(g.fields).sort().map((k) => `${key(k)}: ${ofGenerator(g.fields[k]!, `${at}.${k}`, told)}`).join('; ')} }`;
     case 'array':
-      return list(ofGenerator(g.items, `${at}[]`));
+      return list(ofGenerator(g.items, `${at}[]`, told));
     case 'nullable':
-      return `${ofGenerator(g.of, at)}${takesNull(g.of) ? '' : ' | null'}`;
+      return `${ofGenerator(g.of, at, told)}${takesNull(g.of) ? '' : ' | null'}`;
+    case 'oneOf':
+      return [...new Set(g.of.map((x) => ofGenerator(x, at, true)))].join(' | ');
   }
 }
 

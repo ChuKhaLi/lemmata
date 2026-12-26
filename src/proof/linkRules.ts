@@ -7,7 +7,8 @@ type Call = Extract<CodeExpr, { k: 'call' }>;
 function parts(n: CodeExpr): CodeExpr[] {
   switch (n.k) {
     case 'lit': case 'var': case 'top': return [];
-    case 'object': return n.fields.map((f) => f.value);
+    case 'object': return [...(n.base ? [n.base] : []), ...n.fields.map((f) => f.value)];
+    case 'spread': return [n.of];
     case 'array': return n.items;
     case 'get': return [n.of];
     case 'index': return [n.of, n.at];

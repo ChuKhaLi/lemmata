@@ -87,6 +87,9 @@ const TRIES: Record<string, Try> = {
   copyThenAssign: same('let o = input.o; const c = { xs: o.xs, n: o.n }; o = input.e; return (c.xs ?? []).length * 10 + c.n + o.n * 0;', { o: OPT, e: OPT }, 'let n = 0; if (input.o.xs !== null) { n = input.o.xs.length; } return n * 10 + input.o.n;'),
   copyShared: same('const c = { n: input.o.n, m: input.o.n ?? 0 }; const d = { n: c.n }; return d.n === input.o.n && c.m === d.n;', { o: OPT }, 'return true;'),
   copyMissing: { ...same('return input.x === undefined;', { o: OPT }, 'return true;'), link: linkTo('{ x: input.o.gone }') },
+  referenceSpread: { ...same('let n = 0; for (const x of input.xs) { n += x ?? 0; } return { n, first: input.o.n, xs: input.xs, m: 1 };', { xs: listOf(maybe(int(0, 9)), 2), o: PART }),
+    reference: "let l: any[] = []; let o = { n: 0, gone: 1 }; for (const x of input.xs) { l = [...l, x]; o = { ...o, n: o.n + (x ?? 0) }; } const p = { ...input.o, m: 1 }; return { outcome: 'value', value: { n: o.n, first: p.n, xs: l, m: p.m } };" },
+  referenceSpreadWrong: { ...same('return input.o;', { o: PART }), reference: "return { outcome: 'value', value: { ...input.o, n: 3 } };" },
   gate: same("return input.status === 'live' || (input.status === 'new' && input.admin);", { status: { type: 'enum', values: ['live', 'new', 'off'] }, admin: { type: 'boolean' } },
     "if (input.status === 'new') { return input.admin; } return input.status === 'live';"),
 };
@@ -101,7 +104,7 @@ beforeAll(async () => {
 }, 120_000);
 
 describe('proofs', () => {
-  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate', 'newTree', 'unread', 'unreadItems', 'shared', 'whole', 'rebuilt', 'finds', 'emptyOuter', 'copies', 'copiesRead', 'copyOther', 'copyWhole', 'copyThenAssign', 'copyShared', 'copyMissing'])('%s: proved', (id) => {
+  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate', 'newTree', 'unread', 'unreadItems', 'shared', 'whole', 'rebuilt', 'finds', 'emptyOuter', 'copies', 'copiesRead', 'copyOther', 'copyWhole', 'copyThenAssign', 'copyShared', 'copyMissing', 'referenceSpread'])('%s: proved', (id) => {
     expect(got.get(id)).toMatchObject({ result: 'proved' });
   });
   it('says which outcomes it reached and gives an input for each path', () => {
@@ -122,6 +125,7 @@ describe('proofs', () => {
     ['unreadWrong', (x) => x.o.a === 7],
     ['onlyReference', (x) => x.q.length === 3],
     ['wholeWrong', (x) => x.o.xs.length > 0],
+    ['referenceSpreadWrong', (x) => x.o.n !== 3],
     ['copyWrong', (x) => x.o.xs === null],
     ['copyCrash', (x) => x.p === null],
     ['copyCrashAsked', (x) => x.p === null],

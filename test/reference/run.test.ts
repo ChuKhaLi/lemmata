@@ -35,6 +35,22 @@ describe('run', () => {
     expect(error(source, input)).toMatch(why);
   });
 
+  it('spread copies lists and objects like JavaScript, and nothing else', () => {
+    expect(answer(value('[...input.list, 9, ...input.list]'))).toEqual({ outcome: 'value', value: [3, 1, 2, 9, 3, 1, 2] });
+    expect(answer(value('{ ...input, a: input.a + 1, extra: true }'))).toEqual({ outcome: 'value', value: { ...base, a: 8, extra: true } });
+    const twice = `${HEAD}export function reference(input: Input): Outcome { let o = { n: 1, l: input.list }; const was = o; for (const x of input.list) { o = { ...o, n: o.n + x, l: [...o.l, x] }; } return { outcome: 'value', value: [was, o] }; }`;
+    expect(answer(twice)).toEqual({ outcome: 'value', value: [{ n: 1, l: [3, 1, 2] }, { n: 7, l: [3, 1, 2, 3, 1, 2] }] });
+    expect(error(value('[...input.list]'), { ...base, list: 'abc' })).toMatch(/a list, got string|string/);
+    expect(error(value('[...input.list]'), { ...base, list: null })).toMatch(/null/);
+    expect(error(`${HEAD}export function reference(input: Input): Outcome { const x = { ...input }; return { outcome: 'value', value: x }; }`, null)).toMatch(/null/);
+    expect(JSON.stringify(answer(value('{ ...input, b: 1 }'), JSON.parse('{"__proto__":{"x":1},"b":2}')))).toBe('{"outcome":"value","value":{"__proto__":{"x":1},"b":1}}');
+  });
+  it('copying costs steps by size, so a loop that keeps copying ends', () => {
+    const src = `${HEAD}export function reference(input: Input): Outcome { let l = input.list; for (const x of input.list) { l = [...l, x]; } return { outcome: 'value', value: l.length }; }`;
+    expect(answer(src, { ...base, list: Array.from({ length: 50 }, () => 1) })).toEqual({ outcome: 'value', value: 100 });
+    expect(error(src, { ...base, list: Array.from({ length: 1000 }, () => 1) })).toMatch(/steps|too large/);
+  });
+
   it('sees own fields only', () => {
     const src = value('input.role === undefined');
     expect(answer(src, Object.create({ role: 'admin' }))).toEqual({ outcome: 'value', value: true });

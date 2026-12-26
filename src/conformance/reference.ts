@@ -428,6 +428,8 @@ function fits(g: Gen, v: unknown): boolean {
       return Array.isArray(v) && v.length >= (g.minItems ?? 0) && v.length <= Math.max(g.minItems ?? 0, g.maxItems ?? 4) && v.every((x) => fits(g.items, x));
     case 'nullable':
       return v === null || fits(g.of, v);
+    case 'oneOf':
+      return g.of.some((x) => fits(x, v));
   }
 }
 

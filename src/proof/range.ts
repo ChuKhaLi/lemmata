@@ -39,6 +39,7 @@ export function rangeProblem(file: CaseFile, maxItems: number | null = null): st
         return max === 0 && inner?.startsWith('the range holds no input') ? null : inner;
       }
       case 'nullable': return look(g.of, at);
+      case 'oneOf': return `${at} is one of several kinds (oneOf), which cannot be proved yet`;
       default: return null;
     }
   };
@@ -108,6 +109,8 @@ export function makeInput(gens: Gens, maxItems: number | null, path: Path): Reco
         while (n < max && (await path.decide(fresh('bool')))) n++;
         return Array.from({ length: n }, () => later(g.items));
       }
+      // `rangeProblem` has refused these.
+      case 'oneOf': throw new Stopped('one of several kinds cannot be proved yet', null, 'limit');
       case 'number': throw new Stopped('fractions cannot be proved yet', null, 'limit');
     }
   };
@@ -141,6 +144,7 @@ export function inRange(gens: Gens, maxItems: number | null, input: unknown): bo
         return Array.isArray(v) && v.length >= min && v.length <= max && v.every((x) => has(g.items, x));
       }
       case 'nullable': return v === null || has(g.of, v);
+      case 'oneOf': return g.of.some((x) => has(x, v));
     }
   };
   const fields = (all: Gens, v: unknown): boolean =>
@@ -170,6 +174,7 @@ export function rangeLines(gens: Gens, maxItems: number | null): string[] {
         for (const [f, x] of Object.entries(g.fields)) tell(x, `${at}.${f}`);
         break;
       case 'nullable': tell(g.of, at, ', or null'); break;
+      case 'oneOf': out.push(`${at}: one of several kinds, which are not covered${also}`); break;
       case 'array': {
         const [min, max] = listLength(g, maxItems);
         const [, full] = listLength(g, null);

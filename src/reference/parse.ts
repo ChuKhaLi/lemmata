@@ -113,16 +113,18 @@ function parse(source: string, opts: { types?: boolean }): { program: Program } 
       return RESERVED.has(n.text) ? refuse(n, 'this name is not allowed here') : { ...at(n), k: 'var', name: n.text };
     }
     if (ts.isObjectLiteralExpression(n)) {
-      const fields = n.properties.map((p): Field => {
+      const first = n.properties[0];
+      const base = first && ts.isSpreadAssignment(first) ? expr(first.expression) : null;
+      const fields = n.properties.slice(base ? 1 : 0).map((p): Field => {
         if (ts.isShorthandPropertyAssignment(p)) return { ...at(p), k: 'field', name: nameOf(p.name), value: expr(p.name) };
-        if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) return refuse(p, 'only `name: value` fields are allowed (no spread, methods or computed names)');
+        if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) return refuse(p, 'only `name: value` fields are allowed, after at most one spread that comes first (no methods or computed names)');
         if (p.name.text === '__proto__') return refuse(p, 'this name cannot be declared');
         return { ...at(p), k: 'field', name: p.name.text, value: expr(p.initializer) };
       });
-      return { ...at(n), k: 'object', fields };
+      return { ...at(n), k: 'object', ...(base ? { base } : {}), fields };
     }
     if (ts.isArrayLiteralExpression(n)) {
-      return { ...at(n), k: 'array', items: n.elements.map((e) => (ts.isSpreadElement(e) || ts.isOmittedExpression(e) ? refuse(e, 'spread and holes are not allowed in arrays') : expr(e))) };
+      return { ...at(n), k: 'array', items: n.elements.map((e) => (ts.isOmittedExpression(e) ? refuse(n, 'a hole is not allowed in an array') : ts.isSpreadElement(e) ? { ...at(e), k: 'spread', of: expr(e.expression) } : expr(e))) };
     }
     if (ts.isPropertyAccessExpression(n)) {
       if (n.questionDotToken) return refuse(n, '`?.` is not allowed; test with `=== undefined` first');

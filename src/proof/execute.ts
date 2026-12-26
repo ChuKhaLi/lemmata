@@ -144,6 +144,12 @@ class Executor {
     }
   }
 
+  /** Copying costs steps by size, or a loop that keeps copying would not end. */
+  private copied(parts: number, at: At): void {
+    this.steps.left -= parts;
+    if (this.steps.left < 0) throw new Stopped('takes too many steps', at, 'limit');
+  }
+
   // --- values
 
   /** The one way to read a field or list item: what nobody has read yet is made now, and stays what it is for both sides. */
@@ -256,14 +262,31 @@ class Executor {
       }
       case 'object': {
         const out: Record<string, unknown> = {};
+        if (n.base) {
+          const from = await this.evaluate(n.base, env);
+          if (!isObject(from)) return this.stop(n, `copies the fields of ${kind(from)}`);
+          this.copied(Object.keys(from).length, n);
+          for (const k of Object.keys(from)) Object.defineProperty(out, k, { value: await this.part(from, k), enumerable: true, writable: true, configurable: true });
+        }
         for (const f of n.fields) Object.defineProperty(out, f.name, { value: (await this.waiting(f.value, env)) ?? (await this.evaluate(f.value, env)), enumerable: true, writable: true, configurable: true });
         return out;
       }
       case 'array': {
         const out: unknown[] = [];
-        for (const x of n.items) out.push(await this.evaluate(x, env));
+        for (const x of n.items) {
+          if (x.k !== 'spread') {
+            out.push(await this.evaluate(x, env));
+            continue;
+          }
+          const from = await this.evaluate(x.of, env);
+          if (!Array.isArray(from)) return this.stop(x, `copies the items of ${kind(from)}`);
+          this.copied(from.length, x);
+          for (const i of from.keys()) out.push(await this.part(from, i));
+        }
         return out;
       }
+      case 'spread':
+        return this.stop(n, 'has a spread outside a list');
       case 'chain':
         try {
           return await this.evaluate(n.body, env);

@@ -121,13 +121,31 @@ export function run(program: Program, input: unknown, spent?: { steps: number })
       }
       case 'object': {
         const out: Record<string, unknown> = {};
+        if (n.base) {
+          const from = evaluate(n.base, scope);
+          if (!isObject(from)) return fail(n, `expected an object to copy, got ${kind(from)}`);
+          tick(n, Object.keys(from).length);
+          for (const k of Object.keys(from)) Object.defineProperty(out, k, { value: from[k], enumerable: true, writable: true, configurable: true });
+        }
         for (const f of n.fields) Object.defineProperty(out, f.name, { value: evaluate(f.value, scope), enumerable: true, writable: true, configurable: true });
         return built(n, out, Object.values(out));
       }
       case 'array': {
-        const items = n.items.map((x) => evaluate(x, scope));
+        const items: unknown[] = [];
+        for (const x of n.items) {
+          if (x.k !== 'spread') {
+            items.push(evaluate(x, scope));
+            continue;
+          }
+          const from = evaluate(x.of, scope);
+          if (!Array.isArray(from)) return fail(x, `expected a list to copy, got ${kind(from)}`);
+          tick(x, from.length);
+          for (const v of from) items.push(v);
+        }
         return built(n, items, items);
       }
+      case 'spread':
+        return fail(n, 'a spread stands only in a list');
       case 'get': {
         const of = evaluate(n.of, scope);
         if (n.name === 'length' && (typeof of === 'string' || Array.isArray(of))) return of.length;

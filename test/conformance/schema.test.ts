@@ -242,6 +242,11 @@ describe('GenSchema', () => {
     expect(GenSchema.safeParse({ type: 'nullable', of: { type: 'integer', min: 5, max: 1 } }).success).toBe(false);
   });
 
+  it('takes one of several generators, at least one', () => {
+    expect(GenSchema.safeParse({ type: 'array', items: { type: 'oneOf', of: [{ type: 'object', fields: { do: { type: 'const', value: 'edit' } } }, { type: 'boolean' }] } }).success).toBe(true);
+    for (const of of [[], undefined, { type: 'boolean' }, [{ type: 'integer', min: 3, max: 1 }]]) expect(GenSchema.safeParse({ type: 'oneOf', of }).success).toBe(false);
+  });
+
   it('refuses inverted or non-finite bounds', () => {
     expect(GenSchema.safeParse({ type: 'integer', min: 5, max: 1 }).success).toBe(false);
     expect(GenSchema.safeParse({ type: 'number', min: 2, max: 1 }).success).toBe(false);

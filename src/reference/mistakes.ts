@@ -40,7 +40,8 @@ function changes(n: Expr, outcomes: readonly string[]): Change[] {
       const others = outcomes.filter((o) => o !== was && o !== 'value' && !was.startsWith(`${o}:`) && !o.startsWith(`${was}:`));
       // Which reject code it is gets mixed up in its own right; for the rest one wrong outcome stands for all.
       return (was.startsWith('reject') ? others : others.slice(0, 1)).map((o) => {
-        const node: Expr = { ...n, src: `{ outcome: '${o}' }`, fields: [{ ...f, value: lit(o) }] };
+        const { base: _base, ...rest } = n;
+        const node: Expr = { ...rest, src: `{ outcome: '${o}' }`, fields: [{ ...f, value: lit(o) }] };
         return { node, from: n.src, to: node.src };
       });
     }

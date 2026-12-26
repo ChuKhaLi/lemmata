@@ -543,8 +543,9 @@ export function referenceCode(program: Program): Code {
     switch (n.k) {
       case 'lit': return { ...at(n), k: 'lit', value: n.value };
       case 'var': return tops.has(n.name) && !hidden.has(n.name) ? { ...at(n), k: 'top', id: id(n.name) } : { ...at(n), k: 'var', name: n.name };
-      case 'object': return { ...at(n), k: 'object', fields: n.fields.map((f) => ({ name: f.name, value: sub(f.value) })) };
+      case 'object': return { ...at(n), k: 'object', ...(n.base ? { base: sub(n.base) } : {}), fields: n.fields.map((f) => ({ name: f.name, value: sub(f.value) })) };
       case 'array': return { ...at(n), k: 'array', items: n.items.map(sub) };
+      case 'spread': return { ...at(n), k: 'spread', of: sub(n.of) };
       case 'get': return { ...at(n), k: 'get', of: sub(n.of), name: n.name, optional: false };
       case 'index': return { ...at(n), k: 'index', of: sub(n.of), at: sub(n.at), optional: false };
       case 'compare': return { ...at(n), k: 'compare', op: n.op, a: sub(n.a), b: sub(n.b) };

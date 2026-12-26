@@ -57,6 +57,25 @@ describe('expandProbes', () => {
     const g: Record<string, Gen> = { xs: { type: 'array', maxItems: 0, items: { type: 'nullable', of: { type: 'boolean' } } } };
     expect(expandProbes({ seed: 1, count: 2, generators: g }).map((p) => p.input)).toEqual([{ xs: [] }, { xs: [] }]);
   });
+  it('oneOf draws every member, takes edges now and then, and gives steps no edge probes', () => {
+    const step = (name: string, more: Record<string, Gen> = {}): Gen => ({ type: 'object', fields: { do: { type: 'const', value: name }, ...more } });
+    const steps: Gen = { type: 'array', maxItems: 5, items: { type: 'oneOf', of: [step('edit', { qty: { type: 'integer', min: 100, max: 900, edge: [0] }, note: { type: 'nullable', of: { type: 'string', maxLength: 2, edge: ['!'] } } }), step('cancel')] } };
+    const drawn = expandProbes({ seed: 5, count: 300, generators: { steps } }).map((p) => p.input as { steps: { do: string; qty?: number; note?: string | null }[] });
+    const all = drawn.flatMap((d) => d.steps);
+    expect(drawn[0]!.steps.length + drawn[1]!.steps.length).toBeGreaterThan(0);
+    const share = (is: (s: (typeof all)[number]) => boolean, of = all): number => of.filter(is).length / of.length;
+    const edits = all.filter((s) => s.do === 'edit');
+    expect(share((s) => s.do === 'cancel')).toBeGreaterThan(0.4);
+    expect(share((s) => s.do === 'cancel')).toBeLessThan(0.6);
+    expect(share((s) => s.qty === 0, edits)).toBeGreaterThan(0.15);
+    expect(share((s) => s.qty === 0, edits)).toBeLessThan(0.35);
+    expect(edits.some((s) => s.note === '!') && edits.some((s) => s.note === null)).toBe(true);
+    expect(edits.every((s) => s.qty === 0 || (s.qty! >= 100 && s.qty! <= 900))).toBe(true);
+  });
+  it('oneOf outside lists has the edges of its members, and its first member as filler', () => {
+    const g: Record<string, Gen> = { a: { type: 'oneOf', of: [{ type: 'integer', min: 3, max: 9, edge: [3, 9] }, { type: 'string', edge: ['x'] }] }, b: { type: 'integer', min: 0, max: 5, edge: [5] } };
+    expect(expandProbes({ seed: 1, count: 4, generators: g }).map((p) => p.input)).toEqual([{ a: 3, b: 5 }, { a: 9, b: 5 }, { a: 'x', b: 5 }, { a: 3, b: 5 }]);
+  });
   it('makes email strings with exactly one @', () => {
     for (const p of expandProbes({ seed: 3, count: 50, generators })) {
       const mail = (p.input as { mail: string }).mail;

@@ -56,7 +56,9 @@ function randomString(g: Extract<Gen, { type: 'string' }>, rnd: () => number): s
   return out;
 }
 
-function randomValue(g: Gen, rnd: () => number): unknown {
+/** edgy: inside a `oneOf`, whose steps get no edge probes, a listed edge comes up a quarter of the time instead. */
+function randomValue(g: Gen, rnd: () => number, edgy = false): unknown {
+  if (edgy && 'edge' in g && g.edge && g.edge.length > 0 && rnd() < 0.25) return g.edge[Math.floor(rnd() * g.edge.length)];
   switch (g.type) {
     case 'string':
       return randomString(g, rnd);
@@ -71,21 +73,23 @@ function randomValue(g: Gen, rnd: () => number): unknown {
     case 'const':
       return g.value;
     case 'object':
-      return randomObject(g, rnd);
+      return randomObject(g, rnd, edgy);
     case 'array': {
       const min = g.minItems ?? 0;
       const len = between(rnd, min, Math.max(min, g.maxItems ?? 4));
-      return Array.from({ length: len }, () => randomValue(g.items, rnd));
+      return Array.from({ length: len }, () => randomValue(g.items, rnd, edgy));
     }
     case 'nullable':
-      return rnd() < 0.25 ? null : randomValue(g.of, rnd);
+      return rnd() < 0.25 ? null : randomValue(g.of, rnd, edgy);
+    case 'oneOf':
+      return randomValue(g.of[Math.floor(rnd() * g.of.length)]!, rnd, true);
   }
 }
 
 // Sorted so the stream of random draws does not depend on key order in the config.
-function randomObject(g: ObjectGen, rnd: () => number): Record<string, unknown> {
+function randomObject(g: ObjectGen, rnd: () => number, edgy = false): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const name of Object.keys(g.fields).sort()) setOwn(out, name, randomValue(g.fields[name]!, rnd));
+  for (const name of Object.keys(g.fields).sort()) setOwn(out, name, randomValue(g.fields[name]!, rnd, edgy));
   return out;
 }
 
@@ -111,6 +115,8 @@ export function firstValue(g: Gen): unknown {
       return Array.from({ length: g.minItems ?? 0 }, () => firstValue(g.items));
     case 'nullable':
       return firstValue(g.of);
+    case 'oneOf':
+      return firstValue(g.of[0]!);
   }
 }
 
@@ -120,7 +126,7 @@ function firstObject(g: ObjectGen): Record<string, unknown> {
   return out;
 }
 
-/** Whether a value this generator makes can hold null through a `nullable`. */
+/** Whether a value this generator makes can hold null through a `nullable`; not asked inside a `oneOf` (see `randomValue`). */
 const holdsNullable = (g: Gen): boolean =>
   g.type === 'nullable' || (g.type === 'object' ? Object.values(g.fields).some(holdsNullable) : g.type === 'array' && holdsNullable(g.items));
 
@@ -144,6 +150,8 @@ function edgeValues(g: Gen): unknown[] {
     }
     case 'nullable':
       return [null, ...edgeValues(g.of)];
+    case 'oneOf':
+      return g.of.flatMap(edgeValues);
     case 'array': {
       // Only for lists that can hold null: the probes of every other case set are locked as they are.
       if (!holdsNullable(g.items) || g.maxItems === 0) return [];

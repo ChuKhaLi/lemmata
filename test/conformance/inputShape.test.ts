@@ -17,6 +17,13 @@ describe('inputShape', () => {
     const generators = { note: maybe({ type: 'string' }), xs: { type: 'array', items: maybe({ type: 'boolean' }) }, prev: maybe({ type: 'object', fields: { n: maybe({ type: 'integer', min: 0, max: 1 }) } }) };
     expect(inputShape(file([{ note: null, xs: [null], prev: null }], generators))).toEqual({ type: '{ note: string | null; prev: { n: number | null } | null; xs: (boolean | null)[] }' });
   });
+  it('one of several objects is a union told apart by its fixed texts', () => {
+    const text = (value: string) => ({ type: 'const', value });
+    const steps = { type: 'array', items: { type: 'oneOf', of: [{ type: 'object', fields: { do: text('edit'), qty: { type: 'integer', min: 1, max: 9 } } }, { type: 'object', fields: { do: text('cancel') } }, { type: 'object', fields: { do: text('cancel') } }] } };
+    expect(inputShape(file([{ steps: [] }], { steps, plain: text('x'), v: { type: 'nullable', of: { type: 'oneOf', of: [{ type: 'boolean' }, { type: 'enum', values: [null] }] } } }))).toEqual({
+      type: '{ plain?: string; steps: ({ do: "edit"; qty: number } | { do: "cancel" })[]; v?: boolean | null }',
+    });
+  });
   it('a null inside a value does not make the value itself null', () => {
     const generators = { o: { type: 'object', fields: { a: { type: 'boolean' } } } };
     expect(inputShape(file([{ o: { a: true } }, { o: { a: null } }, { o: { a: 'x' } }], generators))).toEqual({ type: '{ o: { a: boolean } }' });

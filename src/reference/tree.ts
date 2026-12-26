@@ -12,8 +12,11 @@ export type Field = At & { k: 'field'; name: string; value: Expr };
 export type Expr =
   | (At & { k: 'lit'; value: string | number | boolean | null | undefined })
   | (At & { k: 'var'; name: string })
-  | (At & { k: 'object'; fields: Field[] })
+  /** base: `{ ...base, a: 1 }`. */
+  | (At & { k: 'object'; base?: Expr; fields: Field[] })
   | (At & { k: 'array'; items: Expr[] })
+  /** `...of`, only ever an item of an array. */
+  | (At & { k: 'spread'; of: Expr })
   | (At & { k: 'get'; of: Expr; name: string })
   | (At & { k: 'index'; of: Expr; at: Expr })
   | (At & { k: 'compare'; op: CompareOp; a: Expr; b: Expr })

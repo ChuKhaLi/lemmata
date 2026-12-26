@@ -87,9 +87,18 @@ it.each<[string, Record<string, Gen> | null, RegExp]>([
   ['a fraction in an enum', { a: { type: 'enum', values: [1, 1.5] } }, /a .*fractions/],
   ['a fraction in a const', { a: { type: 'const', value: { x: 0.5 } } }, /a .*fractions/],
   ['a nullable fraction', { a: { type: 'nullable', of: { type: 'number', min: 0, max: 1 } } }, /a .*fractions/],
+  ['one of several', { a: { type: 'array', items: { type: 'oneOf', of: [{ type: 'boolean' }] } } }, /a\[\] is one of several kinds \(oneOf\), which cannot be proved yet/],
   ['numbers beyond exact ones', { a: { type: 'integer', min: 0, max: 2 ** 60 } }, /a .*safe integer/],
 ])('rangeProblem: %s', (_name, gens, why) => {
   expect(rangeProblem(file(gens))).toMatch(why);
+});
+it('oneOf: in range when some member makes it; said in words; nulls no member has', () => {
+  const g: Record<string, Gen> = { v: { type: 'oneOf', of: [{ type: 'object', fields: { a: { type: 'nullable', of: { type: 'boolean' } } } }, { type: 'object', fields: { b: { type: 'integer', min: 0, max: 1 } } }] } };
+  for (const v of [{ a: null }, { b: 1 }]) expect(inRange(g, null, { v })).toBe(true);
+  for (const v of [{ a: 1 }, { a: true, b: 1 }, null]) expect(inRange(g, null, { v })).toBe(false);
+  expect(rangeLines(g, null)).toEqual(['v: one of several kinds, which are not covered']);
+  const nulls = (v: unknown): string[] => uncoveredNulls({ ...file(g), examples: [{ id: 'e', input: { v }, expect: 'accept' }] });
+  expect([nulls({ a: null }), nulls({ b: null }), nulls(null)]).toEqual([[], ['v.b'], ['v']]);
 });
 it('uncoveredNulls: where an example holds null and the range does not', () => {
   const at = (...inputs: unknown[]): string[] => uncoveredNulls({ ...file(GENS), examples: inputs.map((input, i) => ({ id: `e${i}`, input, expect: 'accept' })) });

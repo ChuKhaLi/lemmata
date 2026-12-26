@@ -11,8 +11,10 @@ export type CodeExpr = At & (
   | { k: 'lit'; value: string | number | boolean | null | undefined }
   | { k: 'var'; name: string }
   | { k: 'top'; id: string }
-  | { k: 'object'; fields: { name: string; value: CodeExpr }[] }
+  /** base and `spread` come from references only; code that uses them is refused. */
+  | { k: 'object'; base?: CodeExpr; fields: { name: string; value: CodeExpr }[] }
   | { k: 'array'; items: CodeExpr[] }
+  | { k: 'spread'; of: CodeExpr }
   /** optional: `?.`; the whole `chain` around it is undefined when `of` is null or undefined. */
   | { k: 'get'; of: CodeExpr; name: string; optional: boolean }
   | { k: 'index'; of: CodeExpr; at: CodeExpr; optional: boolean }

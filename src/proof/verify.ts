@@ -119,6 +119,8 @@ function exampleOf(proof: Checked, cases: CaseFile): ProofStatus['example'] {
   return { id: `proof-${n}`, input: proof.input, expect: outcome === 'value' ? { value } : outcome };
 }
 
+const sameFields = (g: Gen, v: unknown): boolean => g.type === 'object' && typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length === Object.keys(g.fields).length && Object.keys(v).every((k) => Object.hasOwn(g.fields, k));
+
 /** Where an example holds null and no input of the range does, such as `prev` or `xs[].note`. */
 export function uncoveredNulls(cases: CaseFile): string[] {
   const out = new Set<string>();
@@ -132,6 +134,8 @@ export function uncoveredNulls(cases: CaseFile): string[] {
     if (v === null) {
       if (!inRange({ v: g }, null, { v })) out.add(at);
     } else if (g.type === 'nullable') look(g.of, v, at);
+    // The member the value is made after; for one that fits none, the first with the same fields says most.
+    else if (g.type === 'oneOf') look(g.of.find((x) => inRange({ v: x }, null, { v })) ?? g.of.find((x) => sameFields(x, v)) ?? g.of[0]!, v, at);
     else if (g.type === 'object') fields(g.fields, v, `${at}.`);
     else if (g.type === 'array' && Array.isArray(v)) for (const x of v) look(g.items, x, `${at}[]`);
     else if (g.type === 'enum' || g.type === 'const') {

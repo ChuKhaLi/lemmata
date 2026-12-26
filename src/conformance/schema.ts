@@ -16,7 +16,9 @@ export type Gen =
   | { type: 'array'; items: Gen; minItems?: number; maxItems?: number }
   | { type: 'const'; value: unknown }
   /** null, or what the other generator makes. */
-  | { type: 'nullable'; of: Gen };
+  | { type: 'nullable'; of: Gen }
+  /** What one of the others makes, each as likely: the different steps of a sequence, say. */
+  | { type: 'oneOf'; of: Gen[] };
 
 const count = z.number().int().min(0);
 /** More probes would make every harness run slow; also bounds the expansion lemmata does when locking. */
@@ -41,6 +43,7 @@ export const GenSchema: z.ZodType<Gen> = z.lazy(() =>
     z.object({ type: z.literal('array'), items: GenSchema, minItems: count.optional(), maxItems: count.optional() }).strict(),
     z.object({ type: z.literal('const'), value: z.unknown() }).strict(),
     z.object({ type: z.literal('nullable'), of: GenSchema }).strict(),
+    z.object({ type: z.literal('oneOf'), of: z.array(GenSchema).min(1) }).strict(),
   ]).superRefine((g, ctx) => {
     // z.unknown() also accepts a missing key; a const must say its value, even if that is null.
     const order = (lo: number | undefined, hi: number | undefined, path: string, message: string) => {
