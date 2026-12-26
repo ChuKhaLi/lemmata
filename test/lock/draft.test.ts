@@ -7,6 +7,8 @@ import { acceptDrafts, lockDraft, type LockDeps } from '../../src/lock/draft.js'
 import { CostMeter } from '../../src/llm/meter.js';
 import { LlmError } from '../../src/llm/types.js';
 import { RuleSetSchema, type Rule, type RuleSet } from '../../src/rules/schema.js';
+import { lockedReference } from '../../src/conformance/reference.js';
+import { CaseFileSchema } from '../../src/conformance/schema.js';
 import { loadRuleSets, saveRuleSet } from '../../src/rules/store.js';
 import { activeRules, supersedeState } from '../../src/rules/supersede.js';
 import { superpowersAdapter } from '../../src/specs/superpowers.js';
@@ -2376,6 +2378,18 @@ describe('acceptDrafts: reference functions', () => {
     return r;
   };
 
+  it('locking again with nothing changed leaves a case file with open points as it is, byte for byte', async () => {
+    putCases(cases({ openPoints: [{ asks: 'what 36 is', input: { count: 36 }, other: 'reject' }] }));
+    putReference();
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    const before = read(CASES);
+    expect((JSON.parse(before) as { probeInputs: unknown[] }).probeInputs.at(-1)).toEqual({ id: 'open-1', input: { count: 36 }, open: true, expect: 'accept' });
+    const again = await acceptDrafts(root, { allowChanges: false });
+    expect(again.exitCode, again.summary).toBe(0);
+    expect(read(CASES)).toBe(before);
+    expect(await lockedReference(root, ID, CaseFileSchema.parse(JSON.parse(read(CASES))))).not.toBeNull();
+    await lockIsClean();
+  });
   it('locks the reference with an outcome on every probe, says how strong the cases are, and clears the drafts', async () => {
     const r = await lockBoth();
     expect(probes()).toHaveLength(6);

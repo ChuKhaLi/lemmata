@@ -112,7 +112,8 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
   const edited = disk !== null && lockedHash !== (await hashFile(casesPath(root, id)));
   const kept = !draft.touched && !edited && before !== null ? withProbeOutcomes(program, before) : null;
   const holds = kept !== null && 'file' in kept && canonicalJson(kept.file) === canonicalJson(before);
-  const filled = holds || (program === null && !had && !draft.touched) ? { file: withOpenCases(base) } : chooseProbes(program, base);
+  // What holds has its open cases already, with their outcomes; without a reference there are no outcomes to lose.
+  const filled = holds ? { file: base } : program === null && !had && !draft.touched ? { file: withOpenCases(base) } : chooseProbes(program, base);
   if ('problems' in filled) {
     const shown = filled.problems.slice(0, 5);
     plan.problems.push(...shown.map((p) => `${id}: ${p}`), ...(filled.problems.length > shown.length ? [`${id}: ... and ${filled.problems.length - shown.length} more probes`] : []));
