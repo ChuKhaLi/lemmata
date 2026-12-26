@@ -27,6 +27,16 @@ export function inputShape(file: CaseFile): { type: string } | { problem: string
   }
 }
 
+/** The type of what the examples of a sequence set end with; names and types only, as above. */
+export function endShape(file: CaseFile): { type: string } | { problem: string } {
+  try {
+    return { type: ofValues(file.examples.flatMap((e) => (typeof e.expect === 'object' ? [(e.expect.value as { end: unknown }).end] : [])), 'end') };
+  } catch (e) {
+    if (e instanceof Fraction) return { problem: e.message };
+    throw e;
+  }
+}
+
 class Fraction extends Error {
   constructor(at: string) {
     super(`${at} can be a fraction, which a reference function cannot handle yet`);

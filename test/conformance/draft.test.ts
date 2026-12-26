@@ -133,6 +133,58 @@ describe('draftCases', () => {
     expect(CaseFileSchema.parse(JSON.parse(read(DRAFT))).valueMeaning).toMatch(/^x{297}\.\.\.$/);
   });
 
+  const STEPS = { type: 'array', maxItems: 4, items: { type: 'oneOf', of: [{ type: 'object', fields: { do: { type: 'const', value: 'add' }, n: { type: 'integer', min: 1, max: 5 } } }, { type: 'object', fields: { do: { type: 'const', value: 'close' } } }] } };
+  const story = (o: Record<string, unknown> = {}) => answer({
+    outcomes: ['value', 'accept'], stepOutcomes: ['accept', 'reject:closed'], valueMeaning: 'how many covers the call has and whether it is open',
+    examples: [{ id: 'closed-first', inputJson: '{"start":{"n":0,"open":true},"steps":[{"do":"close"},{"do":"add","n":2}]}', expect: 'value:{"steps":["accept","reject:closed"],"end":{"n":0,"open":false}}', tolerance: null, sites: [], notApplicable: [] }],
+    probes: { count: 12, generatorsJson: JSON.stringify({ start: { type: 'object', fields: { n: { type: 'integer', min: 0, max: 9 }, open: { type: 'boolean' } } }, steps: STEPS }) }, ...o,
+  });
+  const TALLY = `type Call = { n: number; open: boolean };
+type Input = { start: Call; steps: ({ do: "add"; n: number } | { do: "close" })[] };
+export function reference(input: Input): { outcome: 'value'; value: { steps: string[]; end: Call } } {
+  let call = input.start;
+  let said: string[] = [];
+  for (const s of input.steps) {
+    if (!call.open) said = [...said, 'reject:closed'];
+    else {
+      call = s.do === 'add' ? { ...call, n: call.n + s.n } : { ...call, open: false };
+      said = [...said, 'accept'];
+    }
+  }
+  return { outcome: 'value', value: { steps: said, end: call } };
+}
+`;
+  it('drafts a sequence set: steps one per line in the review, and the reference call sees step outcomes and the type of the end', async () => {
+    await setup();
+    const d = deps({ 'conformance:R-cover-cap-001': story(), 'reference:R-cover-cap-001': { source: TALLY } });
+    const r = await draftCases(root, d, ['R-cover-cap-001'], { reference: true, sequence: true });
+    expect(r.exitCode, r.summary).toBe(0);
+    const file = CaseFileSchema.parse(JSON.parse(read(DRAFT)));
+    expect(file).toMatchObject({ outcomes: ['value'], stepOutcomes: ['accept', 'reject:closed'] });
+    expect(d.llm.calls[0]!.user).toContain('This rule is about a history: draft a set of sequences');
+    const asked = d.llm.calls[1]!;
+    expect(asked.user).toContain('Each step answers one of: accept, reject:closed');
+    expect(asked.user).toContain('type End = { n: number; open: boolean };');
+    expect(asked.user).toContain('({ do: "add"; n: number } | { do: "close" })[]');
+    expect(asked.user).not.toContain('closed-first');
+    const md = read(REVIEW);
+    expect(md).toContain(['- closed-first: start {"n":0,"open":true}', '  1. {"do":"close"} → accept', '  2. {"do":"add","n":2} → reject:closed', '  - end {"n":0,"open":false}'].join(NL));
+    expect(md).toMatch(/Probes by step: /);
+    expect(md).toContain('An end is: how many covers the call has and whether it is open');
+  });
+  it('without --sequence the model decides; asked for one and given single calls, the draft says so', async () => {
+    await setup();
+    const own = deps({ 'conformance:R-cover-cap-001': story() });
+    expect((await draftCases(root, own, ['R-cover-cap-001'])).exitCode).toBe(0);
+    expect(own.llm.calls[0]!.user).not.toContain('This rule is about a history');
+    expect(JSON.parse(read(DRAFT))).toHaveProperty('stepOutcomes');
+    rmSync(join(root, DRAFT));
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': answer({ stepOutcomes: null }) }), ['R-cover-cap-001'], { sequence: true });
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(r.summary).toContain('R-cover-cap-001: the model drafted single calls, not sequences');
+    expect(JSON.parse(read(DRAFT))).not.toHaveProperty('stepOutcomes');
+  });
+
   it('the prompt carries the rule, its spec and the site labels, never a site command or path', async () => {
     await setup();
     const d = deps({ 'conformance:R-cover-cap-001': answer() });

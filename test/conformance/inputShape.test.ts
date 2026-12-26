@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inputShape } from '../../src/conformance/inputShape.js';
+import { endShape, inputShape } from '../../src/conformance/inputShape.js';
 import type { CaseFile } from '../../src/conformance/schema.js';
 
 const file = (inputs: unknown[], generators?: Record<string, unknown>): CaseFile =>
@@ -31,6 +31,11 @@ describe('inputShape', () => {
   it('reads the examples when there are no generators', () => {
     expect(inputShape(file([{ xs: [1, null], o: { a: 1 } }, { xs: [], o: { a: 'x', b: 1 } }]))).toEqual({ type: '{ o: { a: number | string; b?: number }; xs: (null | number)[] }' });
     expect(inputShape(file(['a', 'b']))).toEqual({ type: 'string' });
+  });
+  it('endShape: the type of what sequences end with, no values', () => {
+    const f = (...ends: unknown[]): CaseFile => ({ ...file([]), stepOutcomes: ['accept'], examples: ends.map((end, i) => ({ id: 'e' + i, input: { start: 0, steps: [] }, expect: { value: { steps: [], end } } })) }) as CaseFile;
+    expect(endShape(f({ open: true, qty: 3 }, { open: false, qty: null }))).toEqual({ type: '{ open: boolean; qty: null | number }' });
+    expect(endShape(f({ sum: 0.5 }))).toEqual({ problem: expect.stringMatching(/^end\.sum can be a fraction/) });
   });
   it('names a field that can be a fraction', () => {
     expect(inputShape(file([{ o: { p: 1.5 } }]))).toEqual({ problem: expect.stringMatching(/^o\.p can be a fraction/) });

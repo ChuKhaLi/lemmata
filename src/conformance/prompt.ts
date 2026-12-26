@@ -8,6 +8,13 @@ Outcomes:
 - "valueMeaning" says in one short sentence what that result is, with its unit, e.g. "the amount paid back, in cents" or "true when the change may be saved, false when it is refused"; null without "value". Others write code from this sentence without seeing your examples, so every example must fit it. Say only what the result is: never when it is which, no limits and no example values.
 - Prefer reason codes where the rule has distinct ways to reject; a site that only knows accept/reject (a form, say) maps the codes down, so an example may also expect plain "reject" with "sites" naming only such sites.
 
+Sequences:
+- Most rules are about one call: then "stepOutcomes" is null. Some are about a history, where what is right depends on what happened before and in which order (edits made offline, a cancellation that arrives late, a limit that fills up). Then draft a set of sequences: a case is several steps, and what counts is the answer to each step and the state at the end.
+- In such a set "stepOutcomes" lists what a step can answer: "accept", "reject" or "reject:<code>"; "outcomes" is ["value"]. An input is {"start": <the state before>, "steps": [{"do": "<what is done>", ...}, ...]}, with exactly these two fields. An expected answer is value:{"steps": [<one of stepOutcomes per step>], "end": <the state after>}. Give each step the finest code that applies.
+- Several devices or users are fields of a step ("on": "phone"); going offline and syncing are steps too; where order depends on clocks, a step carries its time. "end" holds what everybody sees at the end that the rule speaks about, no more. "valueMeaning" says what "end" is.
+- Examples: tell short stories, each about one thing. Give pairs with the same steps in another order where the order matters, a step repeated, and a step after the one that ends everything.
+- Generators: "start", and "steps" as an array (about 5 to 8 "maxItems") whose items are a "oneOf" of one object per kind of step, its "do" a const. Take ids and names from a small enum of two or three, or random steps never meet the same thing twice.
+
 Examples (the oracle; a person reviews them):
 - Cover both sides: inputs that must be accepted and inputs that must be rejected, and each boundary of the rule exactly at, just inside and just outside it.
 - For each condition of the rule, give a pair of examples whose inputs differ only in that condition, one where it holds and one where it does not, so that an implementation missing the condition fails one of them.
@@ -29,26 +36,31 @@ Only this syntax exists; anything else is refused:
 - type aliases, top-level "const", other functions in the file (no recursion, plain parameters);
 - const, let, assignment to a variable (also +=, -=, *=), if/else, return, "for (const x of listOrText)", the conditional operator;
 - integers (no fractions), strings, booleans, null, undefined, object and array literals, field access, array index;
+- copying: [...list, x] in a list literal, and { ...object, field: value } with the spread first;
 - ===, !==, <, <=, >, >=, &&, ||, !, ??; + - * % on integers; + on two strings;
 - Math.floor(a / b), Math.ceil(a / b), Math.trunc(a / b) (the only divisions), Math.min, Math.max, Math.abs;
 - .length, .includes, .startsWith, .endsWith on text; .length and .includes on arrays.
-Not allowed, among others: regular expressions, arrow functions, array methods such as map or filter, spread, destructuring, template strings with values, ?., typeof, casts, dates.
+Not allowed, among others: regular expressions, arrow functions, array methods such as map, filter or push, any other spread, destructuring, template strings with values, ?., typeof, casts, dates.
 Conditions must be true or false, never a number or text: write "text.length > 0", not "text". An array index out of range is an error. The file must pass TypeScript's strict check.
+
+For a rule about a sequence of steps you are told what a step can answer and the type End. The input is { start, steps }: walk over the steps in order with the state in "let" variables, and return { outcome: 'value', value: { steps: <one text per step>, end: <the state after, of type End> } }. Nothing can be changed in place: build the new state with { ...state, field: value } and the new list with [...said, 'accept'].
 
 Where the spec leaves something open, take the plainest reading and say so in a one-line comment. Answer with the whole file in "source".`;
 
 /** For everyone who writes code that gives or reads the rule's value. */
 export const meaningLine = (meaning: string | undefined): string[] => (meaning === undefined ? [] : [`What the value is: ${meaning}`]);
 
-export function referenceUser(rule: Rule, spec: { path: string; text: string }, outcomes: string[], input: string, meaning?: string): string {
+export function referenceUser(rule: Rule, spec: { path: string; text: string }, outcomes: string[], input: string, meaning?: string, sequence?: { stepOutcomes: string[]; end: string }): string {
   const pins = Object.entries(rule.pinned).map(([k, v]) => `${k}=${v}`);
   return [
     `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
     ...(pins.length > 0 ? [`Pinned values: ${pins.join(', ')}`] : []),
     '',
     `Outcomes: ${outcomes.join(', ')}`,
-    ...meaningLine(meaning),
+    ...(sequence ? [`Each step answers one of: ${sequence.stepOutcomes.join(', ')}`] : []),
+    ...(sequence && meaning !== undefined ? [`What the end is: ${meaning}`] : meaningLine(meaning)),
     `type Input = ${input};`,
+    ...(sequence ? [`type End = ${sequence.end};`] : []),
     '',
     `Its spec, ${spec.path}:`,
     spec.text,
@@ -60,7 +72,7 @@ export const referenceRetry = (source: string, problems: string[]): string =>
 
 export type SiteLabel = { id: string; label: string };
 
-export function casesUser(rule: Rule, spec: { path: string; text: string }, sites: SiteLabel[], signature?: string): string {
+export function casesUser(rule: Rule, spec: { path: string; text: string }, sites: SiteLabel[], signature?: string, sequence = false): string {
   const pins = Object.entries(rule.pinned).map(([k, v]) => `${k}=${v}`);
   return [
     `Rule ${rule.id} (criticality ${rule.criticality}): ${rule.statement}`,
@@ -74,11 +86,12 @@ export function casesUser(rule: Rule, spec: { path: string; text: string }, site
           'Give the input the same fields: one per parameter, or, where it takes a single object, the fields of that object. Use the same names, nesting and values ("cancelled" stays "cancelled", never true), and null for a value that may be missing. This is about the shape only: what the outcome must be comes from the rule and the spec, whatever the names suggest.',
           '',
         ]),
+    ...(sequence ? ['This rule is about a history: draft a set of sequences, with "stepOutcomes".', ''] : []),
     ...(sites.length > 0
       ? ['Sites implementing it:', ...sites.map((s) => `- ${s.id}: ${s.label}`)]
       : [
           'It has no sites: the cases are for one function of the repo, so leave "sites" and "notApplicable" empty in every example.',
-          'The probe generators matter more than usual here: the function will be proved right for every input they can make. Always give them, make them as wide as the rule is meant to hold, give every field that can be null a "nullable" generator, or null is left out of the proof, and use no "number" generator: only whole numbers can be proved.',
+          'The probe generators matter more than usual here: the function will be proved right for every input they can make. Always give them, make them as wide as the rule is meant to hold, give every field that can be null a "nullable" generator, or null is left out of the proof, and use no "number" and no "oneOf" generator: neither can be proved yet. Sequences cannot either: leave "stepOutcomes" null.',
         ]),
     '',
     `Its spec, ${spec.path}:`,

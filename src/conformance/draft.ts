@@ -12,11 +12,12 @@ import { isSuperseded, supersedeState } from '../rules/supersede.js';
 import type { CliResult } from '../verify.js';
 import { expandProbes } from './probes.js';
 import type { Site } from '../config.js';
-import { inputShape } from './inputShape.js';
+import { endShape, inputShape } from './inputShape.js';
 import { answerText, disagreementLine } from './lockReferences.js';
 import { CASES_SYSTEM, casesUser, REFERENCE_SYSTEM, referenceRetry, referenceUser, type SiteLabel } from './prompt.js';
 import { chooseProbes, disagreements, measureStrength, parseFor, readReference, referenceRel, type MissedMistake } from './reference.js';
 import { CaseFileSchema, caseSiteProblems, MAX_MEANING, type CaseFile } from './schema.js';
+import type { Sequence, SequenceAnswer } from './sequence.js';
 import { caseDraftPath, loadCases } from './store.js';
 
 const NL = '\n';
@@ -34,6 +35,8 @@ export const CasesAnswerSchema = z.object({
   outcomes: z.array(z.string()),
   /** The model is asked for it (the JSON schema requires it), but an answer without it is not thrown away. */
   valueMeaning: z.string().nullable().default(null),
+  /** What a step can answer, for a rule about a history; null for one about single calls. */
+  stepOutcomes: z.array(z.string()).nullable().default(null),
   examples: z.array(
     z.object({
       id: z.string(),
@@ -78,9 +81,10 @@ function toCaseFile(ruleId: string, a: CasesAnswer, siteIds: string[]): { file: 
   const probes = a.probes === null ? undefined : { seed: seedOf(ruleId), count: a.probes.count, generators: json(a.probes.generatorsJson, 'probe generators') };
   if (problems.length > 0) return { problems };
   // Never a reason to throw a paid answer away: a person reads it in the review.
-  const said = a.outcomes.includes('value') ? (a.valueMeaning ?? '').replace(/\s+/g, ' ').trim() : '';
+  const said = a.outcomes.includes('value') || (a.stepOutcomes ?? []).length > 0 ? (a.valueMeaning ?? '').replace(/\s+/g, ' ').trim() : '';
   const valueMeaning = said.length > MAX_MEANING ? `${said.slice(0, MAX_MEANING - 3)}...` : said;
-  const parsed = CaseFileSchema.safeParse({ protocol: 1, rule: ruleId, outcomes: a.outcomes, ...(valueMeaning === '' ? {} : { valueMeaning }), examples, ...(probes ? { probes } : {}) });
+  const steps = a.stepOutcomes !== null && a.stepOutcomes.length > 0 ? { stepOutcomes: a.stepOutcomes } : {};
+  const parsed = CaseFileSchema.safeParse({ protocol: 1, rule: ruleId, outcomes: 'stepOutcomes' in steps ? ['value'] : a.outcomes, ...steps, ...(valueMeaning === '' ? {} : { valueMeaning }), examples, ...(probes ? { probes } : {}) });
   if (!parsed.success) {
     return {
       problems: parsed.error.issues.map((i) => (i.code === 'unrecognized_keys' ? `unknown key(s) ${i.keys.join(', ')}` : `${i.path.join('.')}: ${i.message}`)),
@@ -93,13 +97,21 @@ function toCaseFile(ruleId: string, a: CasesAnswer, siteIds: string[]): { file: 
 const shownExpect = (e: CaseFile['examples'][number]['expect']): string =>
   typeof e === 'string' ? e : `value:${JSON.stringify(e.value)}${e.tolerance === undefined ? '' : ` ± ${e.tolerance}`}`;
 
-function exampleLine(e: CaseFile['examples'][number]): string {
+function exampleLine(e: CaseFile['examples'][number], sequences: boolean): string {
   const scope = [
     ...(e.sites ? [`sites: ${e.sites.join(', ')}`] : []),
     ...Object.entries(e.notApplicable ?? {}).map(([s, why]) => `not applicable: ${s} - ${why}`),
     ...(e.offReference !== undefined ? [`off the reference: ${e.offReference}`] : []),
   ];
-  return `- ${e.id}: ${JSON.stringify(e.input)} → ${shownExpect(e.expect)}${scope.length > 0 ? ` (${scope.join('; ')})` : ''}`;
+  const only = scope.length > 0 ? ` (${scope.join('; ')})` : '';
+  if (!sequences || typeof e.expect !== 'object') return `- ${e.id}: ${JSON.stringify(e.input)} → ${shownExpect(e.expect)}${only}`;
+  const { start, steps } = e.input as Sequence;
+  const { steps: said, end } = e.expect.value as SequenceAnswer;
+  return [
+    `- ${e.id}${only}: start ${JSON.stringify(start)}`,
+    ...steps.map((s, i) => `  ${i + 1}. ${JSON.stringify(s)} → ${said[i]}`),
+    `  - end ${JSON.stringify(end)}${e.expect.tolerance === undefined ? '' : ` ± ${e.expect.tolerance}`}`,
+  ].join(NL);
 }
 
 const MAX_MISSED = 20;
@@ -173,17 +185,17 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
   out.push(
     `Check every expected outcome: the examples are the oracle. Edit ${draftRel(rule.id)} where one is wrong, then run \`lemmata lock --accept\`.`,
     '',
-    `${f.examples.length} examples · ${f.probes ? `${f.probes.count} probes (seed ${f.probes.seed})` : 'no probes'} · outcomes ${f.outcomes.join(', ')} · cost $${costUsd.toFixed(2)}`,
+    `${f.examples.length} examples · ${f.probes ? `${f.probes.count} probes (seed ${f.probes.seed})` : 'no probes'} · ${f.stepOutcomes ? `a step answers ${f.stepOutcomes.join(', ')}` : `outcomes ${f.outcomes.join(', ')}`} · cost $${costUsd.toFixed(2)}`,
     '',
     ...(!f.outcomes.includes('value')
       ? []
       : f.valueMeaning !== undefined
-        ? [`A value is: ${f.valueMeaning}. Check that the examples, the reference and the link all mean this.`, '']
+        ? [`${f.stepOutcomes ? 'An end' : 'A value'} is: ${f.valueMeaning}. Check that the examples, the reference and the link all mean this.`, '']
         : ['Nothing says what a value is: the examples, the reference and the link may each mean something else. Add one line to the case file, such as `"valueMeaning": "true when the change may be saved"`.', '']),
     ...(reference?.top ?? []),
     '## Examples',
     '',
-    ...f.examples.map(exampleLine),
+    ...f.examples.map((e) => exampleLine(e, f.stepOutcomes !== undefined)),
     '',
   );
   if (f.probes) {
@@ -214,9 +226,10 @@ type Target = { rule: Rule; set: RuleSet; sites: SiteLabel[] };
  * reference: also draft the rule's reference function, in a call that sees none of the examples. Files already there
  * (drafted, else locked) are used as they are, and the review is always written again from what is on disk.
  * withoutSites: a rule need have no sites (`proof draft`: its cases are for one function of the repo).
+ * sequence: ask for cases of several steps; without it the model decides.
  * signatures: by rule id, what that function takes and gives, so that the input fits it; never what it does.
  */
-export async function draftCases(root: string, deps: { llm: LlmClient; meter: CostMeter }, ruleIds: string[], opts: { reference?: boolean; withoutSites?: boolean; signatures?: ReadonlyMap<string, string> } = {}): Promise<CliResult> {
+export async function draftCases(root: string, deps: { llm: LlmClient; meter: CostMeter }, ruleIds: string[], opts: { reference?: boolean; withoutSites?: boolean; signatures?: ReadonlyMap<string, string>; sequence?: boolean } = {}): Promise<CliResult> {
   const refused = await tamperRefusal(root);
   if (refused) return refused;
   let targets: Target[];
@@ -270,7 +283,13 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
       lines.push(`${id}: no reference drafted: ${shape.problem}`);
       return review({ top: ['## No reference function', '', shape.problem, ''], bottom: [] });
     }
-    const user = referenceUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, file.outcomes, shape.type, file.valueMeaning);
+    const end = file.stepOutcomes ? endShape(file) : null;
+    if (end && 'problem' in end) {
+      notDrafted++;
+      lines.push(`${id}: no reference drafted: ${end.problem}`);
+      return review({ top: ['## No reference function', '', end.problem, ''], bottom: [] });
+    }
+    const user = referenceUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, file.outcomes, shape.type, file.valueMeaning, end && file.stepOutcomes ? { stepOutcomes: file.stepOutcomes, end: end.type } : undefined);
     const ask = async (label: string, text: string): Promise<{ source: string; problems: string[] }> => {
       const { data } = await deps.llm.call({ label, system: REFERENCE_SYSTEM, user: text, schema: ReferenceAnswerSchema });
       const source = data.source.trimEnd() + NL;
@@ -327,7 +346,7 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
       ({ data: answer } = await deps.llm.call({
         label: `conformance:${id}`,
         system: CASES_SYSTEM,
-        user: casesUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, t.sites, opts.signatures?.get(id)),
+        user: casesUser(t.rule, { path: t.set.spec, text: specText.get(t.set.spec)! }, t.sites, opts.signatures?.get(id), opts.sequence === true),
         schema: CasesAnswerSchema,
       }));
     } catch (e) {
@@ -344,6 +363,7 @@ export async function draftCases(root: string, deps: { llm: LlmClient; meter: Co
     }
     await writeFile(caseDraftPath(root, id), JSON.stringify(result.file, null, 2) + NL, 'utf8');
     done.push(id);
+    if (opts.sequence === true && result.file.stepOutcomes === undefined) lines.push(`${id}: the model drafted single calls, not sequences; read the review, or delete the draft and run again`);
     lines.push(`${id}: ${result.file.examples.length} examples, ${result.file.probes?.count ?? 0} probes -> ${draftRel(id)}`);
     if (opts.reference === true) {
       const r = await addReference(t, result.file, before).catch((e: unknown) => {

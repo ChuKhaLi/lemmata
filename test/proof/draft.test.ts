@@ -82,6 +82,7 @@ describe('proof draft', () => {
     for (const s of ['refund(paid: Paid, kind: Kind, asked: number): number', "type Kind = 'basic' | 'gold'", 'type Paid = {', 'amount: number']) expect(text).toContain(s);
     for (const s of ['4711', 'SECRET-COMMENT', 'type Other', 'class Neg']) expect(text).not.toContain(s);
     expect(calls[1]!.user).not.toContain('refund(paid');
+    expect(text).toContain('leave "stepOutcomes" null');
   });
 
   it('the call for the link sees error classes from other files', async () => {
