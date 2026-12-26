@@ -50,6 +50,36 @@ export async function execute(code: Code, input: unknown, side: Side, path: Path
   return new Executor(code, side, path).run(input);
 }
 
+/** `a.b.c` from a variable or constant: reading it again gives the same and does nothing else. */
+const isPlace = (n: CodeExpr): boolean => n.k === 'var' || n.k === 'top' || (n.k === 'get' && !n.optional && isPlace(n.of));
+const samePlace = (a: CodeExpr, b: CodeExpr): boolean =>
+  (a.k === 'var' && b.k === 'var' && a.name === b.name) || (a.k === 'top' && b.k === 'top' && a.id === b.id) || (a.k === 'get' && b.k === 'get' && a.name === b.name && samePlace(a.of, b.of));
+const isNothing = (n: CodeExpr): n is Extract<CodeExpr, { k: 'lit' }> => n.k === 'lit' && nothing(n.value);
+
+/** A value that is only a field of something handed on. instead: what stands in for null, undefined or both. */
+type Copy = { field: Extract<CodeExpr, { k: 'get' }>; instead: { of: 'null' | 'undefined' | 'both'; by: null | undefined } | null };
+
+/** Reads `E.f`, `E.f === null ? undefined : E.f` (any way round) and `E.f ?? null`; null for every other expression. */
+function copyOf(n: CodeExpr): Copy | null {
+  const field = (x: CodeExpr): x is Copy['field'] => x.k === 'get' && isPlace(x);
+  if (field(n)) return { field: n, instead: null };
+  if (n.k === 'logic') return n.op === '??' && field(n.a) && isNothing(n.b) ? { field: n.a, instead: { of: 'both', by: n.b.value as null | undefined } } : null;
+  if (n.k !== 'choose') return null;
+  let test = n.test;
+  let [yes, no] = [n.a, n.b];
+  if (test.k === 'not') [test, yes, no] = [test.a, no, yes];
+  if (test.k === 'compare' && test.op === '!==') [yes, no] = [no, yes];
+  let asked: CodeExpr;
+  let of: 'null' | 'undefined' | 'both';
+  if (test.k === 'missing') [asked, of] = [test.a, 'both'];
+  else if (test.k === 'compare' && (test.op === '===' || test.op === '!==')) {
+    const [x, by] = isNothing(test.a) ? [test.b, test.a] : [test.a, test.b];
+    if (!isNothing(by)) return null;
+    [asked, of] = [x, by.value === null ? 'null' : 'undefined'];
+  } else return null;
+  return isNothing(yes) && field(no) && samePlace(asked, no) ? { field: no, instead: { of, by: yes.value as null | undefined } } : null;
+}
+
 class Executor {
   private readonly strict: boolean;
   private readonly steps: { left: number };
@@ -189,6 +219,25 @@ class Executor {
     return this.op('concat', this.sym(a), this.sym(b));
   }
 
+  /**
+   * A field of a new object that only hands on a part of the input nobody has read: it waits as well, so that a link which
+   * copies its input field by field costs no more than one that hands it over whole. What holds the part is read now, as
+   * JavaScript does; the part itself is data that nothing can change, so reading it later gives the same. Null: read it now.
+   */
+  private async waiting(n: CodeExpr, env: Env | null): Promise<Later | null> {
+    const copy = this.path ? copyOf(n) : null;
+    if (!copy) return null;
+    const { field, instead } = copy;
+    const of = await this.object(field.of, false, field, env);
+    if (!isObject(of) || !Object.hasOwn(of, field.name)) return null;
+    const part = of[field.name];
+    if (!(part instanceof Later)) return null;
+    return new Later(async () => {
+      const v = await this.part(of, field.name);
+      return instead && ((v === null && instead.of !== 'undefined') || (v === undefined && instead.of !== 'null')) ? instead.by : v;
+    }, part.unread);
+  }
+
   // --- expressions
 
   private evaluate(n: CodeExpr, env: Env | null): Promise<unknown> {
@@ -207,7 +256,7 @@ class Executor {
       }
       case 'object': {
         const out: Record<string, unknown> = {};
-        for (const f of n.fields) Object.defineProperty(out, f.name, { value: await this.evaluate(f.value, env), enumerable: true, writable: true, configurable: true });
+        for (const f of n.fields) Object.defineProperty(out, f.name, { value: (await this.waiting(f.value, env)) ?? (await this.evaluate(f.value, env)), enumerable: true, writable: true, configurable: true });
         return out;
       }
       case 'array': {

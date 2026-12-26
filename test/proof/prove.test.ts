@@ -25,6 +25,9 @@ const KINDS: Gen = { type: 'enum', values: ['a', null, 3, true, { x: 1 }] };
 /** Much that nobody reads: following all of it would take millions of paths. */
 const AROUND: Record<string, Gen> = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`u${i}`, i % 3 === 0 ? listOf(maybe(int(0, 9)), 30, 1) : i % 3 === 1 ? KINDS : maybe({ type: 'string', chars: 'email', edge: ['no'] })]));
 const PART: Gen = { type: 'object', fields: { n: maybe(int(1, 9)), xs: listOf(maybe(int(1, 9)), 2) } };
+/** A list or null, and a number: what a link copies by hand into an optional field. */
+const OPT: Gen = { type: 'object', fields: { xs: maybe(listOf(maybe(int(0, 9)), 2)), n: int(0, 9) } };
+const COPIES = 'p: input.o.xs, q: input.o.xs === null ? undefined : input.o.xs, r: input.o.xs !== null ? input.o.xs : undefined, s: input.o.xs ?? undefined, t: input.o.xs == null ? undefined : input.o.xs, u: null === input.o.xs ? undefined : input.o.xs, v: input.o.xs != null ? input.o.xs : undefined';
 const any = (max: number) => ({ type: 'string', chars: 'unicode', maxLength: max }) as const;
 
 const TRIES: Record<string, Try> = {
@@ -72,6 +75,18 @@ const TRIES: Record<string, Try> = {
   finds: same('return input.xs.includes(3);', { xs: listOf(maybe(int(1, 9)), 3) }, 'for (const x of input.xs) { if (x === 3) { return true; } } return false;'),
   noInputUnread: { ...same('return 1;', { a: int(0, 1), o: maybe({ type: 'object', fields: { lines: listOf({ type: 'boolean' }, 3, 2) } }) }), link: linkTo('input', 'export const maxItems = 1;') },
   emptyOuter: { ...same('return input.xs.length;', { xs: listOf(listOf({ type: 'boolean' }, 3, 2), 0) }), link: linkTo('input', 'export const maxItems = 1;') },
+  copies: { ...same('return input.a > 5;', { a: int(0, 9), o: OPT }), link: linkTo(`{ a: input.a, ${COPIES} }`) },
+  copiesRead: { gens: { o: OPT }, code: 'export function f(i: any): any { let n = 0; for (const x of [i.p, i.q, i.r, i.s, i.t, i.u, i.v]) { n = n * 3 + (x === null ? 1 : x === undefined ? 2 : 0); } return n; }',
+    reference: "if (input.o.xs === null) { return { outcome: 'value', value: 1457 }; } return { outcome: 'value', value: 0 };", link: linkTo(`{ ${COPIES} }`) },
+  copyWrong: { ...same('return input.q === undefined ? 0 : input.q.length;', { o: OPT }, 'if (input.o.xs === null) { return 1; } return input.o.xs.length;'), link: linkTo('{ q: input.o.xs === null ? undefined : input.o.xs }') },
+  copyOther: { ...same('return input.q === null ? 1 : 2;', { o: OPT }, 'if (input.o.xs === null) { return 1; } return 2;'), link: linkTo('{ q: input.o.xs === undefined ? 7 : input.o.xs }') },
+  copyCrash: { ...same('return input.a;', { a: int(0, 9), p: maybe({ type: 'object', fields: { x: int(0, 9) } }) }), link: linkTo('{ a: input.a, x: input.p.x }') },
+  copyCrashAsked: { ...same('return input.a;', { a: int(0, 9), p: maybe({ type: 'object', fields: { x: maybe(int(0, 9)) } }) }), link: linkTo('{ a: input.a, x: input.p.x === null ? undefined : input.p.x }') },
+  copyWhole: { ...same('return input;', { o: OPT }, 'return { q: input.o.xs, deep: { n: input.o.n } };'), link: linkTo('{ deep: { n: input.o.n }, q: input.o.xs }') },
+  copyWholeWrong: { ...same('return input;', { o: OPT }, 'return { q: input.o.xs };'), link: linkTo('{ q: input.o.xs ?? undefined }') },
+  copyThenAssign: same('let o = input.o; const c = { xs: o.xs, n: o.n }; o = input.e; return (c.xs ?? []).length * 10 + c.n + o.n * 0;', { o: OPT, e: OPT }, 'let n = 0; if (input.o.xs !== null) { n = input.o.xs.length; } return n * 10 + input.o.n;'),
+  copyShared: same('const c = { n: input.o.n, m: input.o.n ?? 0 }; const d = { n: c.n }; return d.n === input.o.n && c.m === d.n;', { o: OPT }, 'return true;'),
+  copyMissing: { ...same('return input.x === undefined;', { o: OPT }, 'return true;'), link: linkTo('{ x: input.o.gone }') },
   gate: same("return input.status === 'live' || (input.status === 'new' && input.admin);", { status: { type: 'enum', values: ['live', 'new', 'off'] }, admin: { type: 'boolean' } },
     "if (input.status === 'new') { return input.admin; } return input.status === 'live';"),
 };
@@ -86,7 +101,7 @@ beforeAll(async () => {
 }, 120_000);
 
 describe('proofs', () => {
-  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate', 'newTree', 'unread', 'unreadItems', 'shared', 'whole', 'rebuilt', 'finds', 'emptyOuter'])('%s: proved', (id) => {
+  it.each(['right', 'length', 'texts', 'rounding', 'kinds', 'index', 'shape', 'capped', 'gate', 'newTree', 'unread', 'unreadItems', 'shared', 'whole', 'rebuilt', 'finds', 'emptyOuter', 'copies', 'copiesRead', 'copyOther', 'copyWhole', 'copyThenAssign', 'copyShared', 'copyMissing'])('%s: proved', (id) => {
     expect(got.get(id)).toMatchObject({ result: 'proved' });
   });
   it('says which outcomes it reached and gives an input for each path', () => {
@@ -107,6 +122,10 @@ describe('proofs', () => {
     ['unreadWrong', (x) => x.o.a === 7],
     ['onlyReference', (x) => x.q.length === 3],
     ['wholeWrong', (x) => x.o.xs.length > 0],
+    ['copyWrong', (x) => x.o.xs === null],
+    ['copyCrash', (x) => x.p === null],
+    ['copyCrashAsked', (x) => x.p === null],
+    ['copyWholeWrong', (x) => x.o.xs === null],
     ['nullMissed', (x) => x.xs[0] === null],
     ['sameNames', (x) => x['a.b'] !== x.a.b],
     ['sameItem', (x) => x['xs[0]'] !== x.xs[0]],
@@ -132,6 +151,8 @@ describe('proofs', () => {
   it('what nobody reads makes no paths', () => {
     expect(got.get('unread')).toMatchObject({ result: 'proved', paths: 1 });
     expect(got.get('unreadItems')).toMatchObject({ result: 'proved', paths: 4 });
+    expect(got.get('copies')).toMatchObject({ result: 'proved', paths: 1 });
+    expect(got.get('copyWhole')).toMatchObject({ result: 'proved', paths: 8 });
   });
   it('stops at its number of paths, and says what to do', () => {
     expect(few.get('long')).toMatchObject({ result: 'unproved', why: expect.stringMatching(/more than 12 paths.*maxItems/) });
