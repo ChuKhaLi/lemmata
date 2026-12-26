@@ -80,7 +80,7 @@ function toCaseFile(ruleId: string, a: CasesAnswer, siteIds: string[]): { file: 
   }));
   const exempt = new Map<string, string>();
   for (const n of a.probes?.notApplicable ?? []) {
-    const why = n.reason.replace(/\s+/g, ' ').trim();
+    const why = n.reason.replace(/[\s\p{C}]+/gu, ' ').trim();
     exempt.set(n.site, exempt.has(n.site) ? `${exempt.get(n.site)}; ${why}` : why);
   }
   const probes = a.probes === null ? undefined : { seed: seedOf(ruleId), count: a.probes.count, generators: json(a.probes.generatorsJson, 'probe generators'), ...(exempt.size > 0 ? { notApplicable: Object.fromEntries(exempt) } : {}) };

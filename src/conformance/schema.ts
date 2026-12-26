@@ -94,7 +94,7 @@ export const CaseFileSchema = z
         count: count.max(MAX_PROBES, `probes.count must be at most ${MAX_PROBES}`),
         generators: z.record(GenSchema),
         /** Sites that get no generated inputs, each with the reason: only their examples check them. */
-        notApplicable: z.record(siteId, z.string().regex(/^\S[^\r\n]*$/, 'the reason must be one line of text')).optional(),
+        notApplicable: z.record(siteId, z.string().regex(/^[^\s\p{C}][^\p{C}\u2028\u2029]*$/u, 'the reason must be one line of text, without control characters')).optional(),
       })
       .strict()
       .optional(),

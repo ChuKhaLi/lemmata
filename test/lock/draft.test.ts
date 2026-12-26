@@ -2127,6 +2127,16 @@ describe('acceptDrafts: conformance case sets', () => {
     for (const [id, sites] of Object.entries(map)) lines.push(`    ${id}: [${sites.join(', ')}]`);
     writeFileSync(join(root, '.lemmata/config.yaml'), lines.join('\n') + '\n');
   }
+  it('deleting the locked case file first does not get an exemption past the approval', async () => {
+    await setup();
+    putCases(cases());
+    expect((await acceptDrafts(root, { allowChanges: false })).exitCode).toBe(0);
+    rmSync(join(root, CASES));
+    putCases(cases({ probes: { ...probes, notApplicable: { web: 'two digits' } } }));
+    const r = await acceptDrafts(root, { allowChanges: false });
+    expect(r.exitCode, r.summary).toBe(2);
+    expect(r.summary).toContain('conformance: R-cover-cap-001: web gets no generated inputs: two digits');
+  });
   it('locking names each site that gets no generated inputs: the first time, and as a change to approve', async () => {
     await setup();
     const exempt = (web: string) => cases({ probes: { ...probes, notApplicable: { web } } });

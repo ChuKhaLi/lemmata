@@ -123,7 +123,8 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
   // An exemption switches a check off, so it is named and never hides behind "cases changed".
   if (edited || canonicalJson(before?.probes?.notApplicable ?? {}) !== canonicalJson(base.probes?.notApplicable ?? {})) {
     const exempt = Object.entries(base.probes?.notApplicable ?? {}).map(([site, why]) => `${id}: ${site} gets no generated inputs: ${why}`);
-    if (disk !== null && lockedHash !== undefined) plan.approvals.push(...exempt.map((l) => `conformance: ${l}`));
+    // The lock says whether this rule was locked before; the file may have been deleted since.
+    if (lockedHash !== undefined) plan.approvals.push(...exempt.map((l) => `conformance: ${l}`));
     else plan.notes.push(...exempt);
   }
 

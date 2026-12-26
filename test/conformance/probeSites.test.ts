@@ -45,7 +45,7 @@ describe('probes.notApplicable', () => {
     expect(caseSiteProblems(make({ tablet: WHY }), siteIds)).toEqual([`probes.notApplicable names site "tablet", which is not a site of ${RULE}`]);
   });
   it('the reason is one line that says something', () => {
-    for (const bad of [' ', ' x', 'a\n## Heading']) expect(() => make({ web: bad }), JSON.stringify(bad)).toThrow();
+    for (const bad of [' ', ' x', 'a\n## Heading', 'a\u001b[2K', 'a\u0085b', 'a\u202eb', 'a\u2028b', '\u200b']) expect(() => make({ web: bad }), JSON.stringify(bad)).toThrow();
   });
   it('without a reference, the one site left has nothing to compare with, and that shows too', () => {
     const LEFT = 'without a reference function no other site is left to compare them with';

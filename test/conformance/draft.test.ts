@@ -192,7 +192,7 @@ export function reference(input: Input): { outcome: 'value'; value: { steps: str
   });
   it('a reason over several lines becomes one, and two reasons for one site are both kept', async () => {
     await setup();
-    const probes = { count: 12, generatorsJson: JSON.stringify(generators), notApplicable: [{ site: 'web', reason: ' two\n digits ' }, { site: 'web', reason: 'no field' }] };
+    const probes = { count: 12, generatorsJson: JSON.stringify(generators), notApplicable: [{ site: 'web', reason: ' two\n\u001b digits ' }, { site: 'web', reason: 'no field' }] };
     const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': answer({ probes }) }), ['R-cover-cap-001']);
     expect(r.exitCode, r.summary).toBe(0);
     expect(JSON.parse(read(DRAFT)).probes.notApplicable).toEqual({ web: 'two digits; no field' });
