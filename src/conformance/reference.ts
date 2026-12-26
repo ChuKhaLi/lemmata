@@ -8,7 +8,7 @@ import type { Program } from '../reference/tree.js';
 import { sameValue } from './grade.js';
 import { drawnFrom, expandProbes, probeStream } from './probes.js';
 import { normaliseOutcome } from './results.js';
-import type { CaseFile, Expected, Gen } from './schema.js';
+import { noGenerated, type CaseFile, type Expected, type Gen } from './schema.js';
 import { answerProblem, inputProblem, otherHistories, sameSequence, stepKinds, type Sequence } from './sequence.js';
 import { canonicalJson, casesPath } from './store.js';
 
@@ -264,7 +264,7 @@ const MAX_STRENGTH_STEPS = 20_000_000;
 /** Changed inputs tried, for the examples and again for the probes. */
 const MAX_CHANGED = 2000;
 
-type Case = { input?: unknown; expect: Expected; sites?: string[]; notApplicable?: Record<string, string> };
+type Case = { input?: unknown; expect: Expected; sites?: string[] | undefined; notApplicable?: Record<string, string> | undefined };
 
 /**
  * Plants one mistake at a time and asks whether a site making it would fail a case. suggest: also find an input for each
@@ -279,7 +279,8 @@ export function measureStrength(
   const spent = { steps: 0 };
   // An example meant to differ from the reference says nothing about a mistake in it.
   const examples: Case[] = file.examples.filter((e) => e.offReference === undefined);
-  const probes: Case[] = (file.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect }]));
+  const nobody = conformance.siteIds.length > 0 && conformance.siteIds.every((s) => noGenerated(file, s) !== undefined);
+  const probes: Case[] = (nobody ? [] : (file.probeInputs ?? [])).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect, notApplicable: file.probes?.notApplicable }]));
   const pool = searchPool(program, file, spent);
   const out: Strength = { total: 0, caught: 0, byExamples: 0, same: [], untried: 0, sites: conformance.siteIds.map((site) => ({ site, caught: 0, of: 0 })), missed: [], probes: probesLine(file) };
   const mistakes = plantMistakes(program, file.outcomes, file.stepOutcomes);

@@ -70,9 +70,9 @@ writeFileSync(process.env.LEMMATA_OUT, JSON.stringify({ protocol: 1, site: '${si
 `;
 const RIGHT = "return 'reject:closed';";
 
-async function run(ios: string, android: string, o: { reference?: string | null; androidMap?: string } = {}) {
+async function run(ios: string, android: string, o: { reference?: string | null; androidMap?: string; notApplicable?: Record<string, string> } = {}) {
   const dir = honestRepo('L2');
-  let file: CaseFile = CaseFileSchema.parse(CASES);
+  let file: CaseFile = CaseFileSchema.parse({ ...CASES, probes: { ...CASES.probes, ...(o.notApplicable ? { notApplicable: o.notApplicable } : {}) } });
   const source = o.reference === undefined ? REFERENCE : o.reference;
   let program = null;
   if (source !== null) {
@@ -116,6 +116,23 @@ describe('sites that part only over a history', () => {
     const r = await run(harness('ios', RIGHT), harness('android', "order.qty = qty; return 'reject:closed';"));
     expect(row(r.report)).toMatch(/conformance-wrong:android:/);
     expect(r.report).toMatch(/only the end differs \(qty\)/);
+  });
+  const NEVER = { android: 'it never goes offline' };
+  const noOffline = "if (steps.some((s) => s.do === 'offline' || s.do === 'sync')) throw new Error('cannot go offline');";
+  it('honest: a site that cannot do some steps is green on its examples alone, and the report says so', { timeout: 60_000 }, async () => {
+    const r = await run(harness('ios', RIGHT), harness('android', RIGHT, noOffline), { notApplicable: NEVER });
+    expect(row(r.report), r.summary).toContain('🟢');
+    expect(r.report).toContain('- android — ok (lemmata ran); no generated inputs, examples only: it never goes offline');
+    expect(r.report).toMatch(/Fresh inputs: 20 at ios \(seed 1234\)\n/);
+    expect(r.report).toContain('1 site result from examples alone');
+  });
+  it('caught: such a site is still held to its examples', { timeout: 60_000 }, async () => {
+    const r = await run(harness('ios', RIGHT), harness('android', RIGHT, 'order.open = true;'), { notApplicable: NEVER });
+    expect(row(r.report)).toMatch(/conformance-wrong:android:edit-after-cancel/);
+  });
+  it('caught: a site that is not named still gets every generated input', { timeout: 60_000 }, async () => {
+    const r = await run(harness('ios', "return 'accept';"), harness('android', RIGHT, noOffline), { notApplicable: NEVER });
+    expect(row(r.report)).toMatch(/conformance-wrong:ios:p\d+/);
   });
   it('caught: a site that answers only the steps it likes', { timeout: 60_000 }, async () => {
     const r = await run(harness('ios', RIGHT), harness('android', RIGHT, "if (said.includes('reject:closed')) said.length = said.indexOf('reject:closed');"));

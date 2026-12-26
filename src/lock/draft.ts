@@ -532,7 +532,11 @@ async function relockOnly(root: string, allowChanges: boolean): Promise<CliResul
   }
   if (plan.problems.length > 0) return fail(referenceRefusal(plan));
   if (links.problems.length > 0) return fail(linkRefusal(links));
-  if (plan.writes.length === 0) return lockAccept(root, { allowChanges, strict: true });
+  if (plan.writes.length === 0) {
+    const r = await lockAccept(root, { allowChanges, strict: true });
+    const said = [...plan.approvals.map((a) => `  ${a}`), ...plan.notes];
+    return said.length > 0 ? { ...r, summary: `${r.summary.trimEnd()}${NL}${said.join(NL)}${NL}` } : r;
+  }
   // A reference or case file was edited or removed by hand: its probe outcomes are written again before it is hashed.
   const lines = [...tampered.map((t) => `  edited since lock: ${shownViolation(t)}`), ...plan.approvals.map((a) => `  ${a}`)];
   if (!allowChanges) return fail([`lemmata: refusing to change locked conformance cases without approval; review each, then re-run with --allow-changes:`, ...lines].join(NL));

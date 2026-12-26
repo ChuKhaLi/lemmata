@@ -1,3 +1,4 @@
+import { NONE_TO_COMPARE } from '../conformance/schema.js';
 import type { CaseFailure, ConformanceStatus, FreshStatus, SiteState } from '../conformance/grade.js';
 import { strengthLine } from '../conformance/reference.js';
 import type { Sequence, SequenceFailure } from '../conformance/sequence.js';
@@ -95,7 +96,7 @@ function siteLine(x: SiteState): string {
     ...(x.commit !== undefined ? [`commit ${x.commit}`] : []),
     ...(x.ageDays !== undefined ? [`${x.ageDays}d ago`] : []),
   ];
-  return `- ${esc(x.site)} — ${x.state}${how.length > 0 ? ` (${esc(how.join(', '))})` : ''}${x.detail !== undefined ? `: ${esc(x.detail)}` : ''}`;
+  return `- ${esc(x.site)} — ${x.state}${how.length > 0 ? ` (${esc(how.join(', '))})` : ''}${x.detail !== undefined ? `: ${esc(x.detail)}` : ''}${x.noGenerated !== undefined ? `; ${x.noGenerated === NONE_TO_COMPARE ? 'generated inputs show nothing' : 'no generated inputs'}, examples only: ${esc(x.noGenerated)}` : ''}`;
 }
 
 const expectedText = (e: CaseFailure['expected']): string => {
@@ -144,10 +145,10 @@ function sequenceLines(f: CaseFailure, d: SequenceFailure): string[] {
   return [...out, ...broken.map(([s, why]) => `  - ${esc(`${s}: ${cut(why)}`)}`), ...(f.fresh ? [`  (${KEEP_IT})`] : [])];
 }
 
-/** `Fresh inputs: 20 at api (seed 7); none at web, which is meant to differ from the rule` */
+/** `Fresh inputs: 20 at api (seed 7); none at web, where an example says ...` */
 function freshLine(f: FreshStatus): string {
   const some = f.sites.length > 0 ? [`${f.count} at ${f.sites.join(', ')} (seed ${f.seed})`] : [];
-  const none = f.differ.length > 0 ? [`none at ${f.differ.join(', ')}, which some example says is meant to differ from the rule`] : [];
+  const none = f.differ.length > 0 ? [`none at ${f.differ.join(', ')}: an example says the rule differs there or does not apply`] : [];
   const dropped = f.dropped.length > 0 ? [`some inputs were left out: ${f.dropped[0]}`] : [];
   return `Fresh inputs: ${[...some, ...none, ...dropped].join('; ')}`;
 }
@@ -158,7 +159,7 @@ function conformanceLines(c: ConformanceStatus): string[] {
     const { missed } = c.reference;
     lines.push('', esc(`Reference function: ${strengthLine(c.reference)}`));
     if (c.reference.probes) lines.push('', esc(c.reference.probes.replace(/^p/, 'P')));
-    if (missed.length > 0) lines.push('', 'No case catches:', '', ...missed.slice(0, MAX_UNCAUGHT).map((m) => `- ${esc(`line ${m.line}: ${m.from} → ${m.to}; an input that shows it: ${json(m.input)}`)}`));
+    if (missed.length > 0) lines.push('', 'No case catches:', '', ...missed.slice(0, MAX_UNCAUGHT).map((m) => `- ${esc(`line ${m.line}: ${m.from} → ${m.to}; an input that shows it${m.outside ? ', beyond what the generators make' : ''}: ${json(m.input)}`)}`));
     if (missed.length > MAX_UNCAUGHT) lines.push(`… and ${missed.length - MAX_UNCAUGHT} more`);
   }
   if (c.fresh) lines.push('', esc(freshLine(c.fresh)));

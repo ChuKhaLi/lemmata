@@ -34,7 +34,7 @@ import { collectSite, type SiteInput, type SiteResult } from './conformance/coll
 import { applyConformance, gradeConformance, type ConformanceGrade } from './conformance/grade.js';
 import { ranAtMs } from './conformance/results.js';
 import { exampleOutcomes, freshInputs, lockedReference, meantToDiffer, measureStrength } from './conformance/reference.js';
-import type { CaseFile } from './conformance/schema.js';
+import { noGenerated, type CaseFile } from './conformance/schema.js';
 import type { Program } from './reference/tree.js';
 import { casesHash, handedCases, loadCases } from './conformance/store.js';
 
@@ -484,7 +484,8 @@ async function collectConformance(
     const results: SiteResult[] = [];
     const running = p.siteIds.filter((id) => conf.sites[id]!.run !== undefined);
     const differ = new Set(p.cases === null ? [] : meantToDiffer(p.cases));
-    const freshSites = running.filter((id) => !differ.has(id));
+    const exempt = (id: string): boolean => p.cases !== null && noGenerated(p.cases, id) !== undefined;
+    const freshSites = running.filter((id) => !differ.has(id) && !exempt(id));
     const fresh =
       p.reference !== null && p.cases!.probes !== undefined && conf.freshInputs > 0 && running.length > 0
         ? freshInputs(p.reference, p.cases!, freshSeed, freshSites.length > 0 ? conf.freshInputs : 0)
@@ -495,7 +496,7 @@ async function collectConformance(
       // With no locked cases a harness has nothing to run; a reported result is still read and listed.
       let cases: SiteInput['cases'];
       if (p.cases !== null && hash !== null) {
-        const handed = handedCases(p.cases, freshSites.includes(id) ? fresh?.inputs : []);
+        const handed = handedCases(p.cases, freshSites.includes(id) ? fresh?.inputs : [], id);
         cases = { bytes: handed.bytes, hash, handedHash: handed.hash };
       }
       const r = await collectSite(root, id, site, { ruleId: p.ruleId, ...(cases ? { cases } : {}) }, conf.timeoutSeconds * 1000);
@@ -524,7 +525,9 @@ async function collectConformance(
       return { ...s, file: outside ? file : posix(rel) };
     });
     if (p.reference !== null) grade.status.reference = measureStrength(p.reference, p.cases!, { sites: conf.sites, siteIds: p.siteIds });
-    if (fresh) grade.status.fresh = { seed: freshSeed, count: fresh.inputs.length, sites: freshSites, differ: running.filter((id) => differ.has(id)), dropped: fresh.dropped };
+    // The line of an exempt site says itself that it gets none.
+    const differing = running.filter((id) => differ.has(id) && !exempt(id));
+    if (fresh && freshSites.length + differing.length > 0) grade.status.fresh = { seed: freshSeed, count: fresh.inputs.length, sites: freshSites, differ: differing, dropped: fresh.dropped };
     grades.set(p.ruleId, grade);
   }
   return grades;

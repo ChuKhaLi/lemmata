@@ -16,7 +16,7 @@ import { endShape, inputShape } from './inputShape.js';
 import { answerText, disagreementLine } from './lockReferences.js';
 import { CASES_SYSTEM, casesUser, REFERENCE_SYSTEM, referenceRetry, referenceUser, type SiteLabel } from './prompt.js';
 import { chooseProbes, disagreements, measureStrength, parseFor, readReference, referenceRel, type MissedMistake } from './reference.js';
-import { CaseFileSchema, caseSiteProblems, MAX_MEANING, type CaseFile } from './schema.js';
+import { CaseFileSchema, caseSiteProblems, leftAlone, MAX_MEANING, NONE_TO_COMPARE, noGenerated, type CaseFile } from './schema.js';
 import type { Sequence, SequenceAnswer } from './sequence.js';
 import { caseDraftPath, loadCases } from './store.js';
 
@@ -47,7 +47,7 @@ export const CasesAnswerSchema = z.object({
       notApplicable: z.array(z.object({ site: z.string(), reason: z.string() })),
     }),
   ),
-  probes: z.object({ count: z.number(), generatorsJson: z.string() }).nullable(),
+  probes: z.object({ count: z.number(), generatorsJson: z.string(), notApplicable: z.array(z.object({ site: z.string(), reason: z.string() })).default([]) }).nullable(),
 });
 type CasesAnswer = z.infer<typeof CasesAnswerSchema>;
 
@@ -78,7 +78,12 @@ function toCaseFile(ruleId: string, a: CasesAnswer, siteIds: string[]): { file: 
     ...(e.sites.length > 0 ? { sites: e.sites } : {}),
     ...(e.notApplicable.length > 0 ? { notApplicable: Object.fromEntries(e.notApplicable.map((n) => [n.site, n.reason])) } : {}),
   }));
-  const probes = a.probes === null ? undefined : { seed: seedOf(ruleId), count: a.probes.count, generators: json(a.probes.generatorsJson, 'probe generators') };
+  const exempt = new Map<string, string>();
+  for (const n of a.probes?.notApplicable ?? []) {
+    const why = n.reason.replace(/\s+/g, ' ').trim();
+    exempt.set(n.site, exempt.has(n.site) ? `${exempt.get(n.site)}; ${why}` : why);
+  }
+  const probes = a.probes === null ? undefined : { seed: seedOf(ruleId), count: a.probes.count, generators: json(a.probes.generatorsJson, 'probe generators'), ...(exempt.size > 0 ? { notApplicable: Object.fromEntries(exempt) } : {}) };
   if (problems.length > 0) return { problems };
   // Never a reason to throw a paid answer away: a person reads it in the review.
   const said = a.outcomes.includes('value') || (a.stepOutcomes ?? []).length > 0 ? (a.valueMeaning ?? '').replace(/\s+/g, ' ').trim() : '';
@@ -121,7 +126,7 @@ export const ReferenceAnswerSchema = z.object({ source: z.string() });
 type ReferenceReview = { top: string[]; bottom: string[] };
 
 const missedLine = (m: MissedMistake): string =>
-  `- line ${m.line}: \`${m.from}\` → \`${m.to}\` — add ${JSON.stringify(m.input)}: the reference says ${answerText(m.reference)}, the mistake says ${answerText(m.mistake)}${m.outside ? ' (beyond what the probes generate)' : ''}${m.caughtByProbes ? ' (a probe catches it)' : ''}`;
+  `- line ${m.line}: \`${m.from}\` → \`${m.to}\` — ${m.outside ? 'shown by' : 'add'} ${JSON.stringify(m.input)}: the reference says ${answerText(m.reference)}, the mistake says ${answerText(m.mistake)}${m.caughtByProbes ? ' (a probe catches it)' : ''}`;
 
 /** What the review says about the reference: first what the person must decide, last the function itself. */
 function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', file: CaseFile, conformance: { sites: Record<string, Site>; siteIds: string[] }): ReferenceReview {
@@ -129,6 +134,13 @@ function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', 
   const parsed = parseFor(rule.id, where, source);
   if ('problems' in parsed) return { top: ['## The reference cannot be used', '', ...parsed.problems.map((p) => `- ${p}`), ''], bottom };
   const top: string[] = [];
+  const open = source.split(/\r?\n/).flatMap((l, i) => {
+    const m = /\/\/\s*Open:\s*(\S.*)$/i.exec(l);
+    return m ? [`- line ${i + 1}: ${m[1]!.trim()}`] : [];
+  });
+  if (open.length > 0) {
+    top.push(`## The spec leaves this open (${open.length}): decide each`, '', 'The reference took one reading; a site may have taken another. Say in the spec what is right, correct the reference if it read it otherwise, and add an example.', '', ...open, '');
+  }
   const differ = disagreements(parsed.program, file);
   if (differ.length > 0) {
     top.push(
@@ -148,14 +160,16 @@ function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', 
   const s = measureStrength(parsed.program, filled.file, conformance, { suggest: true });
   const missed = s.missed;
   if (s.byExamples < s.total) {
+    const inside = missed.filter((m) => !m.outside);
+    const outside = missed.filter((m) => m.outside);
+    const listed = (of: MissedMistake[]): string[] => [...of.slice(0, MAX_MISSED).map(missedLine), ...(of.length > MAX_MISSED ? [`- ... and ${of.length - MAX_MISSED} more`] : []), ''];
     top.push(
       `## Mistakes the examples would miss (${s.total - s.byExamples} of ${s.total})`,
       '',
-      'Each line plants one mistake in the reference and gives an input that shows it. Check the outcome against the spec before you add it as an example.',
+      'Each line plants one mistake in the reference and gives an input that shows it.',
       '',
-      ...missed.slice(0, MAX_MISSED).map(missedLine),
-      ...(missed.length > MAX_MISSED ? [`- ... and ${missed.length - MAX_MISSED} more`] : []),
-      '',
+      ...(inside.length > 0 ? ['Check the outcome against the spec before you add it as an example:', '', ...listed(inside)] : []),
+      ...(outside.length > 0 ? ['Only an input that the generators do not make shows these. If it cannot happen, leave them; if it can, widen the generators:', '', ...listed(outside)] : []),
     );
   } else {
     top.push('## Mistakes the examples would miss', '', `None of the ${s.total} planted mistakes.`, '');
@@ -164,6 +178,23 @@ function reviewReference(rule: Rule, source: string, where: 'locked' | 'draft', 
   if (s.probes !== null) top.push(`${s.probes[0]!.toUpperCase()}${s.probes.slice(1)}.`, '');
   if (s.untried > 0) top.push(`${s.untried} mistakes were not tried: the reference takes too many steps.`, '');
   return { top, bottom };
+}
+
+/** Which sites the generated inputs do not reach, and which they do though some example leaves them out. */
+function siteNotes(f: CaseFile, sites: SiteLabel[], hasReference: boolean): string[] {
+  if (!f.probes) return [];
+  const alone = leftAlone(f, sites.map((s) => s.id), hasReference);
+  return sites.flatMap(({ id }) => {
+    if (id === alone) return [`${id} gets the generated inputs, but ${NONE_TO_COMPARE}: its examples alone check it. Draft a reference function (\`--reference\`).`, ''];
+    const why = noGenerated(f, id);
+    const left = f.examples.filter((e) => Object.hasOwn(e.notApplicable ?? {}, id));
+    if (why !== undefined) {
+      const own = f.examples.filter((e) => (e.sites === undefined || e.sites.includes(id)) && !left.includes(e)).length;
+      return [`${id} gets no generated inputs, only the examples that apply to it (${own} of ${f.examples.length}): ${why}`, ''];
+    }
+    if (left.length === 0) return [];
+    return [`${id} is left out of ${left.length} example(s) (${left[0]!.notApplicable![id]}), yet gets every generated input. If it cannot take them, add \`"notApplicable": { "${id}": "<reason>" }\` to \`probes\`; its examples alone then check it.`, ''];
+  });
 }
 
 function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile } | { problems: string[] }, costUsd: number, reference?: ReferenceReview): string {
@@ -190,8 +221,9 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
     ...(!f.outcomes.includes('value')
       ? []
       : f.valueMeaning !== undefined
-        ? [`${f.stepOutcomes ? 'An end' : 'A value'} is: ${f.valueMeaning}. Check that the examples, the reference and the link all mean this.`, '']
+        ? [`${f.stepOutcomes ? 'An end' : 'A value'} is: ${f.valueMeaning.replace(/\.$/, '')}. Check that the examples, the reference and the link all mean this.`, '']
         : ['Nothing says what a value is: the examples, the reference and the link may each mean something else. Add one line to the case file, such as `"valueMeaning": "true when the change may be saved"`.', '']),
+    ...siteNotes(f, sites, reference !== undefined),
     ...(reference?.top ?? []),
     '## Examples',
     '',

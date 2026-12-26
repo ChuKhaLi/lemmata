@@ -214,6 +214,7 @@ as always:
 - Start from nothing for every case: state left over from the case before makes results depend on their order.
 - A refusal the rule knows is a text; anything else the code throws makes the case an `error`. Say at which step.
 - Do not leave a step out because the code cannot do it: that is an `error` too, or an example with `notApplicable`.
+  A site that cannot do what most generated sequences do goes into `probes.notApplicable` and gets none of them.
 
 Only `outcomeOf` differs from the harnesses above. In TypeScript:
 

@@ -11,7 +11,7 @@ Outcomes:
 Sequences:
 - Most rules are about one call: then "stepOutcomes" is null. Some are about a history, where what is right depends on what happened before and in which order (edits made offline, a cancellation that arrives late, a limit that fills up). Then draft a set of sequences: a case is several steps, and what counts is the answer to each step and the state at the end.
 - In such a set "stepOutcomes" lists what a step can answer: "accept", "reject" or "reject:<code>"; "outcomes" is ["value"]. An input is {"start": <the state before>, "steps": [{"do": "<what is done>", ...}, ...]}, with exactly these two fields. An expected answer is value:{"steps": [<one of stepOutcomes per step>], "end": <the state after>}. Give each step the finest code that applies.
-- Several devices or users are fields of a step ("on": "phone"); going offline and syncing are steps too; where order depends on clocks, a step carries its time. "end" holds what everybody sees at the end that the rule speaks about, no more. "valueMeaning" says what "end" is.
+- Several devices or users are fields of a step ("on": "phone"); going offline and syncing are steps too; where order depends on clocks, a step carries its time. "end" holds what everybody sees at the end that the rule speaks about, no more. "valueMeaning" says what "end" holds, and nothing about the answers to the steps.
 - Examples: tell short stories, each about one thing. Give pairs with the same steps in another order where the order matters, a step repeated, and a step after the one that ends everything.
 - Generators: "start", and "steps" as an array (about 5 to 8 "maxItems") whose items are a "oneOf" of one object per kind of step, its "do" a const. Take ids and names from a small enum of two or three, or random steps never meet the same thing twice.
 
@@ -24,7 +24,8 @@ Examples (the oracle; a person reviews them):
 
 Probes (no expected outcome; every site must agree on them):
 - "generatorsJson" is a JSON object, one generator per input field, matching the shape of the example inputs. Generators: {"type":"string","minLength","maxLength","chars":"alnum|ascii|unicode|email","edge":[...]}, {"type":"integer","min","max","edge":[...]}, {"type":"number","min","max","edge":[...]}, {"type":"boolean"}, {"type":"enum","values":[...]}, {"type":"object","fields":{...}}, {"type":"array","items":<generator>,"minItems","maxItems"}, {"type":"const","value":...}, {"type":"nullable","of":<generator>} for a value that may also be null, {"type":"oneOf","of":[<generator>, ...]} for one of several kinds of value. Optional keys may be left out; put the rule's boundaries in "edge".
-- "count" is how many probe inputs to make, 20 to 100. Use null for probes only when the input cannot be generated.`;
+- "count" is how many probe inputs to make, 20 to 100. Use null for probes only when the input cannot be generated.
+- Every site gets every generated input. "notApplicable" names the sites that cannot take them, each with a short reason: a web page that never goes offline, where most sequences go offline. Such a site is checked by its examples alone, so name one only when it cannot do what the generators make, never because it answers differently, and give it enough examples of its own.`;
 
 export const REFERENCE_SYSTEM = `You write the reference function for one rule: a short TypeScript function that says exactly what the rule means. It is the measure that every real implementation is compared with, and a person reads it line by line. Clear beats clever: follow the wording and order of the rule, use its pinned values as named constants, and add nothing the spec does not say.
 
@@ -45,7 +46,7 @@ Conditions must be true or false, never a number or text: write "text.length > 0
 
 For a rule about a sequence of steps you are told what a step can answer and the type End. The input is { start, steps }: walk over the steps in order with the state in "let" variables, and return { outcome: 'value', value: { steps: <one text per step>, end: <the state after, of type End> } }. Nothing can be changed in place: build the new state with { ...state, field: value } and the new list with [...said, 'accept'].
 
-Where the spec leaves something open, take the plainest reading and say so in a one-line comment. Answer with the whole file in "source".`;
+Where the spec leaves something open, take the plainest reading and say so in a one-line comment that starts with "// Open:" and says what the spec does not tell and how you read it. A person decides each of these, so write one only where two careful readers could build different things. Answer with the whole file in "source".`;
 
 /** For everyone who writes code that gives or reads the rule's value. */
 export const meaningLine = (meaning: string | undefined): string[] => (meaning === undefined ? [] : [`What the value is: ${meaning}`]);

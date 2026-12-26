@@ -21,11 +21,13 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 
 export function reliesOn(f: RelianceFacts): string[] {
   const reported = f.statuses.flatMap((s) => s.conformance?.sites ?? []).filter((x) => x.state === 'ok' && x.via === 'reported').length;
+  const examplesOnly = f.statuses.flatMap((s) => s.conformance?.sites ?? []).filter((x) => x.state === 'ok' && x.noGenerated !== undefined).length;
   const references = f.statuses.filter((s) => s.conformance?.reference !== undefined).length;
   const proofs = f.statuses.filter((s) => s.proof?.state === 'proved').length;
   const cached = f.statuses.filter((s) => s.mutation?.cached && !s.mutation.unavailable).length; // a cached timeout is no score
   return [
     ...(reported > 0 ? [`${plural(reported, 'self-reported site result', 'self-reported site results')}: lemmata did not run that code`] : []),
+    ...(examplesOnly > 0 ? [`${plural(examplesOnly, 'site result from examples alone', 'site results from examples alone')}: generated inputs are not given or show nothing there`] : []),
     ...(references > 0 ? [`reference functions reviewed when locked: ${plural(references, 'rule', 'rules')}`] : []),
     ...(proofs > 0 ? [`proofs by Z3 of code read by lemmata: ${plural(proofs, 'rule', 'rules')}`] : []),
     ...(f.approvedFindings > 0 ? [`${plural(f.approvedFindings, 'approved finding', 'approved findings')} in modules this run's tests reach, reviewed when locked`] : []),

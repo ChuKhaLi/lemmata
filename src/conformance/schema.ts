@@ -89,7 +89,13 @@ export const CaseFileSchema = z
     stepOutcomes: z.array(z.string().regex(OUTCOME_PATTERN, 'a step outcome must be accept, reject or reject:<code>').refine((o) => o !== 'value', 'a step cannot answer a value; put it into end')).min(1).optional(),
     examples: z.array(ExampleSchema),
     probes: z
-      .object({ seed: z.number().int().min(0).max(4294967295), count: count.max(MAX_PROBES, `probes.count must be at most ${MAX_PROBES}`), generators: z.record(GenSchema) })
+      .object({
+        seed: z.number().int().min(0).max(4294967295),
+        count: count.max(MAX_PROBES, `probes.count must be at most ${MAX_PROBES}`),
+        generators: z.record(GenSchema),
+        /** Sites that get no generated inputs, each with the reason: only their examples check them. */
+        notApplicable: z.record(siteId, z.string().regex(/^\S[^\r\n]*$/, 'the reason must be one line of text')).optional(),
+      })
       .strict()
       .optional(),
     probeInputs: z.array(ProbeInputSchema).optional(),
@@ -156,6 +162,19 @@ export const CaseFileSchema = z
 
 export type CaseFile = z.infer<typeof CaseFileSchema>;
 
+/** Why a site gets no generated inputs, locked or fresh; undefined when it gets them like every other. */
+export function noGenerated(file: Pick<CaseFile, 'probes'>, site: string): string | undefined {
+  const why = file.probes?.notApplicable;
+  return why !== undefined && Object.hasOwn(why, site) ? why[site] : undefined;
+}
+
+export const NONE_TO_COMPARE = 'without a reference function no other site is left to compare them with';
+/** The site whose generated inputs show nothing: it alone gets them, and no reference function says what is right. */
+export function leftAlone(file: Pick<CaseFile, 'probes'>, siteIds: readonly string[], hasReference: boolean): string | undefined {
+  const left = siteIds.filter((s) => noGenerated(file, s) === undefined);
+  return !hasReference && left.length === 1 && left.length < siteIds.length ? left[0] : undefined;
+}
+
 /**
  * What makes a case set unusable for the sites registered for its rule: a case naming a site the rule does not have,
  * or a site no example applies to (the grader would give it conformance-no-cases).
@@ -168,6 +187,7 @@ export function caseSiteProblems(file: CaseFile, siteIds: readonly string[]): st
   };
   for (const e of file.examples) unknown(e.id, [...(e.sites ?? []), ...Object.keys(e.notApplicable ?? {})]);
   for (const p of file.probeInputs ?? []) unknown(p.id, p.sites ?? []);
+  for (const s of Object.keys(file.probes?.notApplicable ?? {})) if (!known.has(s)) problems.push(`probes.notApplicable names site "${s}", which is not a site of ${file.rule}`);
   problems.push(...offReferenceProblems(file, siteIds));
   for (const s of siteIds) {
     const reached = file.examples.some((e) => (e.sites === undefined || e.sites.includes(s)) && !(e.notApplicable && Object.hasOwn(e.notApplicable, s)));

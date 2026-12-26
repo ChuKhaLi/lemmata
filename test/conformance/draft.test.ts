@@ -177,6 +177,33 @@ export function reference(input: Input): { outcome: 'value'; value: { steps: str
     for (const p of expandProbes(drawnFrom(many)!).slice(0, 5)) expect(read(REVIEW)).toContain(`${p.id}: ${JSON.stringify(p.input)}`);
     expect(md).toContain('An end is: how many covers the call has and whether it is open');
   });
+  it('a meaning that ends in a full stop gets no second one', async () => {
+    await setup();
+    await draftCases(root, deps({ 'conformance:R-cover-cap-001': priced('the price of all covers.') }), ['R-cover-cap-001']);
+    expect(read(REVIEW)).toContain('A value is: the price of all covers. Check that');
+  });
+  it('a site that gets no generated inputs: kept in the draft, and said with its reason in the review', async () => {
+    await setup();
+    const probes = { count: 12, generatorsJson: JSON.stringify(generators), notApplicable: [{ site: 'web', reason: 'the form has two digits' }] };
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': answer({ probes }) }), ['R-cover-cap-001']);
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(JSON.parse(read(DRAFT)).probes.notApplicable).toEqual({ web: 'the form has two digits' });
+    expect(read(REVIEW)).toContain('web gets no generated inputs, only the examples that apply to it (2 of 3): the form has two digits');
+  });
+  it('a reason over several lines becomes one, and two reasons for one site are both kept', async () => {
+    await setup();
+    const probes = { count: 12, generatorsJson: JSON.stringify(generators), notApplicable: [{ site: 'web', reason: ' two\n digits ' }, { site: 'web', reason: 'no field' }] };
+    const r = await draftCases(root, deps({ 'conformance:R-cover-cap-001': answer({ probes }) }), ['R-cover-cap-001']);
+    expect(r.exitCode, r.summary).toBe(0);
+    expect(JSON.parse(read(DRAFT)).probes.notApplicable).toEqual({ web: 'two digits; no field' });
+    expect(read(REVIEW)).toContain('api gets the generated inputs, but without a reference function no other site is left to compare them with');
+  });
+  it('a site left out of examples that still gets the generated inputs is pointed out', async () => {
+    await setup();
+    await draftCases(root, deps({ 'conformance:R-cover-cap-001': answer() }), ['R-cover-cap-001']);
+    expect(read(REVIEW)).toContain('api is left out of 1 example(s) (api gives the code), yet gets every generated input. If it cannot take them, add `"notApplicable": { "api": "<reason>" }` to `probes`');
+    expect(read(REVIEW)).not.toMatch(/web is left out/);
+  });
   it('without --sequence the model decides; asked for one and given single calls, the draft says so', async () => {
     await setup();
     const own = deps({ 'conformance:R-cover-cap-001': story() });
@@ -368,6 +395,28 @@ export function reference(input: Input): Outcome {
     for (const hidden of ['at-limit', '987', '654', 'Kotlin', 'gradlew']) expect(call.user + call.system).not.toContain(hidden);
   });
 
+  it('the review leads with what the spec leaves open, as the reference read it', async () => {
+    await setup();
+    const open = source().replace('  return { outcome: \'accept\' };', '  // Open: the spec does not say what 0 covers are; taken as accepted.\n  // plain comment\n  return { outcome: \'accept\' };');
+    const d = deps({ ...both(), [`reference:${ID}`]: { source: open } });
+    await draft(d);
+    const md = read(REVIEW);
+    expect(d.llm.calls[1]!.system).toContain('// Open:');
+    expect(md).toContain('## The spec leaves this open (1): decide each');
+    expect(md).toContain('- line 5: the spec does not say what 0 covers are; taken as accepted.');
+    expect(md).not.toContain('- line 6');
+    expect(md.indexOf('leaves this open')).toBeLessThan(md.indexOf('## Mistakes the examples would miss'));
+  });
+  it('a mistake only an input beyond the generators shows is not offered as an example to add', async () => {
+    await setup();
+    const probes = { count: 12, generatorsJson: '{"count":{"type":"integer","min":0,"max":40}}' };
+    const examples = answer().examples as unknown[];
+    const far = source().replace('  if (input.count', '  if (input.count > 90) return { outcome: \'accept\' };\n  if (input.count');
+    await draft(deps({ [`conformance:${ID}`]: answer({ probes, examples }), [`reference:${ID}`]: { source: far } }));
+    const md = read(REVIEW);
+    expect(md).toMatch(/Only an input that the generators do not make shows these\. If it cannot happen, leave them; if it can, widen the generators:\n\n- line 4: /);
+    expect(md).not.toContain('beyond what the probes generate');
+  });
   it('the review leads with what to decide, then the missed mistakes with inputs, and shows the function', async () => {
     await setup();
     await draft(deps(both('>=')));

@@ -2127,6 +2127,25 @@ describe('acceptDrafts: conformance case sets', () => {
     for (const [id, sites] of Object.entries(map)) lines.push(`    ${id}: [${sites.join(', ')}]`);
     writeFileSync(join(root, '.lemmata/config.yaml'), lines.join('\n') + '\n');
   }
+  it('locking names each site that gets no generated inputs: the first time, and as a change to approve', async () => {
+    await setup();
+    const exempt = (web: string) => cases({ probes: { ...probes, notApplicable: { web } } });
+    putCases(exempt('two digits'));
+    const first = await acceptDrafts(root, { allowChanges: false });
+    expect(first.exitCode, first.summary).toBe(0);
+    expect(first.summary).toContain('R-cover-cap-001: web gets no generated inputs: two digits');
+    putCases(exempt('no field'));
+    const changed = await acceptDrafts(root, { allowChanges: false });
+    expect(changed.exitCode).toBe(2);
+    expect(changed.summary).toContain('conformance: R-cover-cap-001: web gets no generated inputs: no field');
+    rmSync(join(root, DRAFT));
+    const locked = JSON.parse(readFileSync(join(root, CASES), 'utf8')) as { probes: { notApplicable: Record<string, string> } };
+    locked.probes.notApplicable = { api: 'by hand' };
+    writeFileSync(join(root, CASES), JSON.stringify(locked));
+    const byHand = await acceptDrafts(root, { allowChanges: false });
+    expect(byHand.exitCode).toBe(2);
+    expect(byHand.summary).toContain('conformance: R-cover-cap-001: api gets no generated inputs: by hand');
+  });
   const putCases = (c: unknown, id = 'R-cover-cap-001') => {
     mkdirSync(join(root, '.lemmata/drafts'), { recursive: true });
     writeFileSync(join(root, `.lemmata/drafts/${id}.cases.json`), JSON.stringify(c, null, 2));

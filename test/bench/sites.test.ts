@@ -96,7 +96,7 @@ describe('honest sites', () => {
     // the api refuses amounts of 41, and an example says so
     const differs = harness('return c.input.asked % 50 === 41 ? 0 : right(c.input);');
     const r = await run(differs, { second: true, over: { expect: { value: 0 }, sites: ['api'], offReference: 'the api refuses 41' } });
-    expect(r.report).toContain('Fresh inputs: 20 at web (seed 1234); none at api, which some example says is meant to differ from the rule');
+    expect(r.report).toContain('Fresh inputs: 20 at web (seed 1234); none at api: an example says the rule differs there or does not apply');
     expect(r.exitCode, r.summary).toBe(0);
   });
 });

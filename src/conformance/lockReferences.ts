@@ -108,7 +108,8 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
   const had = lockedSource !== null || (before?.probeInputs ?? []).some((p) => p.expect !== undefined);
   // Locked probes whose outcomes still hold are left as they are: a newer lemmata choosing others is no change to
   // approve. A case file edited by hand may have new generators, so its probes are drawn again.
-  const edited = disk !== null && (await readLock(root))?.files[casesRel(id)] !== (await hashFile(casesPath(root, id)));
+  const lockedHash = (await readLock(root))?.files[casesRel(id)];
+  const edited = disk !== null && lockedHash !== (await hashFile(casesPath(root, id)));
   const kept = !draft.touched && !edited && before !== null ? withProbeOutcomes(program, before) : null;
   const holds = kept !== null && 'file' in kept && canonicalJson(kept.file) === canonicalJson(before);
   const filled = holds || (program === null && !had && !draft.touched) ? { file: base } : chooseProbes(program, base);
@@ -118,6 +119,13 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
     return;
   }
   const after = filled.file;
+
+  // An exemption switches a check off, so it is named and never hides behind "cases changed".
+  if (edited || canonicalJson(before?.probes?.notApplicable ?? {}) !== canonicalJson(base.probes?.notApplicable ?? {})) {
+    const exempt = Object.entries(base.probes?.notApplicable ?? {}).map(([site, why]) => `${id}: ${site} gets no generated inputs: ${why}`);
+    if (disk !== null && lockedHash !== undefined) plan.approvals.push(...exempt.map((l) => `conformance: ${l}`));
+    else plan.notes.push(...exempt);
+  }
 
   const same = before !== null && canonicalJson(before) === canonicalJson(after);
   if (!same) {

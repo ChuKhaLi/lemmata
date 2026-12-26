@@ -3,7 +3,7 @@ import type { Color, RuleStatus } from '../grade/grade.js';
 import type { SiteResult } from './collect.js';
 import { normaliseOutcome, ranAtMs, type ResultFile } from './results.js';
 import type { FreshInput, Strength } from './reference.js';
-import type { CaseFile, Expected } from './schema.js';
+import { leftAlone, NONE_TO_COMPARE, noGenerated, type CaseFile, type Expected } from './schema.js';
 import { brokenLine, failureOf, firstDifference, noAnswer, sameSequence, type SequenceFailure } from './sequence.js';
 import { canonicalJson } from './store.js';
 
@@ -17,11 +17,13 @@ export type SiteState = {
   detail?: string;
   /** A self-reported result's file, relative to the repo root when inside it (set by verify, not the grader). */
   file?: string;
+  /** Why the site gets no generated inputs, so that its examples alone check it. */
+  noGenerated?: string;
 };
 /** bySite: what each applicable site returned (its result line without the case id; null when it gave none). */
 /** fresh: an input drawn for this run only. */
 export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown>; fresh?: true; /** For a sequence: where the first of these sites goes another way. */ sequence?: SequenceFailure };
-/** differ: `run` sites left out, since some example says they are meant to differ. dropped: see `freshInputs`. */
+/** differ: `run` sites left out, since some example says they differ or cannot take it. dropped: see `freshInputs`. */
 export type FreshStatus = { seed: number; count: number; sites: string[]; differ: string[]; dropped: string[] };
 /** conformanceOnly: the rule has no TypeScript evidence, so its sites alone decide its color. */
 /** reference: how many planted mistakes the cases catch; absent when the rule has no reference function. */
@@ -137,6 +139,11 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
     const named = [...(c.sites ?? []), ...Object.keys(('notApplicable' in c ? c.notApplicable : undefined) ?? {})];
     for (const s of named) if (!siteIds.includes(s) && !unknown.has(s)) unknown.set(s, c.id);
   }
+  for (const s of Object.keys(cases.probes?.notApplicable ?? {})) {
+    if (siteIds.includes(s) || unknown.has(s)) continue;
+    states.push({ site: s, state: 'error', detail: `probes.notApplicable names unknown site ${s}` });
+    siteReasons.push(`conformance-error:${s}`);
+  }
   for (const [s, caseId] of unknown) {
     states.push({ site: s, state: 'error', detail: `case ${caseId} names unknown site ${s}` });
     siteReasons.push(`conformance-error:${s}`);
@@ -150,6 +157,12 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   if (unreached.length > 0) siteReasons.push('conformance-no-cases');
   for (const st of states) {
     if (unreached.includes(st.site) && st.state === 'ok') Object.assign(st, { state: 'no-cases', detail: 'no example applies to this site' });
+  }
+
+  const alone = leftAlone(cases, siteIds, (cases.probeInputs ?? []).some((p) => p.expect !== undefined));
+  for (const st of states) {
+    const why = !siteIds.includes(st.site) ? undefined : st.site === alone ? NONE_TO_COMPARE : noGenerated(cases, st.site);
+    if (why !== undefined) st.noGenerated = why;
   }
 
   const failing = new Set<string>();
@@ -168,9 +181,9 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
 
   // A probe whose outcome the reference function gave is checked like an example, though it never counts as reaching a
   // site: a person read the examples one by one, and only the function behind the probe.
-  const expecting: { id: string; input?: unknown; expect: Expected; sites?: string[]; notApplicable?: Record<string, string>; fresh?: true }[] = [
+  const expecting: { id: string; input?: unknown; expect: Expected; sites?: string[]; notApplicable?: Record<string, string> | undefined; fresh?: true }[] = [
     ...cases.examples,
-    ...(cases.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect }])),
+    ...(cases.probeInputs ?? []).flatMap((p) => (p.expect === undefined ? [] : [{ ...p, expect: p.expect, notApplicable: cases.probes?.notApplicable }])),
     ...(input.fresh?.inputs ?? []).map((f) => ({ ...f, sites: input.fresh!.sites, fresh: true as const })),
   ];
   for (const ex of expecting) {
@@ -203,7 +216,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
 
   for (const probe of cases.probeInputs ?? []) {
     if (probe.expect !== undefined) continue;
-    const at = applicable(probe.sites, undefined);
+    const at = applicable(probe.sites, cases.probes?.notApplicable);
     // An error is no wrong answer here, since two errors agree; anything else that does not answer the steps is one.
     const broken = brokenAt(at, probe.id);
     const missing = at.filter((s) => {

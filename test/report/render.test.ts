@@ -416,6 +416,10 @@ describe('conformance in the report', () => {
     expect(md).toContain('- wbe — error: case e3 names unknown site wbe');
   });
 
+  it('says which site got no generated inputs, and why', () => {
+    const s = st('R-a-001', 'green', { achieved: 'L2', conformance: conf([ok('api'), ok('web', { noGenerated: 'it never goes offline' })]) });
+    expect(renderMarkdown(set(), [s])).toContain('- web — ok (lemmata ran); no generated inputs, examples only: it never goes offline');
+  });
   it('a site no example reaches does not count as conforming', () => {
     const sites = [ok('api'), ok('web', { state: 'no-cases', detail: 'no example applies to this site' })];
     const s = st('R-a-001', 'red', { achieved: 'L0', reasons: ['conformance-no-cases'], conformance: conf(sites, { conformanceOnly: true }) });

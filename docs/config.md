@@ -722,6 +722,11 @@ outcome (the examples are the oracle), edit the draft, then `lemmata lock --acce
   `{"type": "oneOf", "of": [<generator>, ...]}` is what one of them makes), a `seed` (drafted from the rule id) and a `count` (at most 1000). `lock --accept` expands them into
   `probeInputs`: edge values first, then random inputs, the same on every machine. Generated string lengths count UTF-16
   code units. A probe has no expected outcome; every site it applies to must agree on it.
+  `"notApplicable": { "web": "it never goes offline" }` in `probes` names sites that get no generated inputs, neither these
+  nor [fresh](#reference-functions) ones, because they cannot take them. Such a site is checked by its examples alone, so give it enough of its
+  own; the report says so beside the site, with the reason, and `lock --accept` names it. If that leaves one site and there is no
+  reference function, the generated inputs show nothing there either, which the report also says. A proof (`L4`) still tries every generated
+  input. A site that merely answers differently does not belong here.
 
 A case set needs at least one example, and every site of the rule must be reached by an example: probes only show that
 sites agree, which they may also do on the same mistake, so they never make a rule green alone. `lock --accept` refuses
@@ -804,15 +809,19 @@ model is called, and the review file is written again. The review file shows, in
 1. **Examples the reference disagrees with.** Fix the side that is wrong. `lock --accept` refuses while any is left, also
    with `--allow-changes`. Where some (not all) of the rule's sites are meant to differ, give the example `"offReference": "<reason>"` and its
    `sites`.
-2. **Mistakes the examples would miss.** lemmata plants one small mistake at a time in the reference (`<` for `<=`, a
+2. **What the spec leaves open.** The reference had to take one reading, and marks it with a comment that starts with
+   `// Open:`. A site may have taken another: decide, say it in the spec, and add an example.
+3. **Mistakes the examples would miss.** lemmata plants one small mistake at a time in the reference (`<` for `<=`, a
    dropped condition, a number off by one, `min` for `max`, another outcome) and checks whether a site making it would
-   fail a case. Each one missed comes with an input that shows it; check the outcome against the spec before you add it.
+   fail a case. Each one missed comes with an input that shows it; check the outcome against the spec before you add it. Those that only
+   an input beyond the generators shows are listed apart: such an input may be one that cannot happen.
 
 `lock --accept` locks the reference in `.lemmata/conformance/<ruleId>.reference.ts` and writes each probe's outcome into
 the case file. The outcomes are written again on every accept, so to change or remove a reference edit or delete the
 locked file and run `lock --accept --allow-changes`. A `report` site is then `conformance-stale` until its CI runs again.
 A probe with an outcome is graded like an example. A site that treats some generated inputs differently on purpose
-fails those probes: narrow the generators to what every site takes, and use examples for the rest.
+fails those probes: narrow the generators to what every site takes, and use examples for the rest. A site that cannot take
+most of them goes into `probes.notApplicable`.
 
 **Probes are shared out by outcome.** Random inputs mostly stop at a rule's first check. With a reference, lemmata draws
 many inputs from the generators, keeps the `edge` inputs first, and fills up to `count` with inputs for the outcomes that
@@ -836,8 +845,8 @@ Reference function: cases catch 18/18 planted mistakes (examples alone 16/18; 1 
 with the reference's answers, which are written nowhere. A difference is `conformance-fresh:<site>:<case>`. It can
 appear with no change in the repo: the code was wrong before, and this run tried an input that shows it. The report gives
 the input; add it as an example to keep it. The same inputs again: `lemmata verify --fresh-seed <seed in the report>`.
-A site that an example names in `offReference` or `notApplicable` is meant to differ somewhere and gets none; the report
-says so.
+A site that an example names in `offReference` or `notApplicable`, or that `probes.notApplicable` names, gets none; the
+report says so.
 
 The file is a small part of TypeScript that lemmata reads and evaluates itself; it is never run as JavaScript. Allowed:
 type aliases, top-level `const`, functions without recursion, `const`, `let`, assignment to a variable, `if`, `return`,

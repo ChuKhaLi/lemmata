@@ -63,8 +63,8 @@ Before this state existed, such a rule was red when its criticality was in `bloc
   misread the spec the same way in the code, the examples and the reference, so read the function against the spec.
 - **Self-reported sites:** for a `report` site, lemmata reads a file another CI wrote. It did not run that code.
 
-`## This result also relies on` in a report names the ones that vary from run to run: self-reported sites, reference
-functions, proofs, approved findings, generated files that are not scanned, extra Node builtins, a Node without the permission model, weaker witness
+`## This result also relies on` in a report names the ones that vary from run to run: self-reported sites, sites that get no
+generated inputs, reference functions, proofs, approved findings, generated files that are not scanned, extra Node builtins, a Node without the permission model, weaker witness
 or guard modes, and mutation scores that were cached or skipped.
 
 ## What is not claimed
@@ -101,6 +101,8 @@ lemmata's own tests hold a set of small repos that cheat on purpose (`test/bench
 - Two sites that part only when things happen at the very same time, or between the steps of a [sequence](config.md#sequences):
   a harness runs one step after the other.
 - A site's harness that looks the answers up in the locked files or runs the reference function itself. With a reference
-  function the first is caught by fresh inputs.
+  function the first is caught by fresh inputs, except at a site that gets none.
+- A site that `probes.notApplicable` keeps the generated inputs from is checked by its examples alone: a mistake none of
+  them shows passes there.
 - Without a reference function, probes only compare sites with each other, so a mistake every site shares passes them:
   [Reference functions](config.md#reference-functions).
