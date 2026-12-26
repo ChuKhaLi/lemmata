@@ -193,6 +193,10 @@ if commit: header["commit"] = commit
 with open(out_file, "w", encoding="utf-8") as f: json.dump({**header, "results": results}, f, ensure_ascii=False)
 ```
 
+`json.dump` writes `value` numbers Python's way; only the case file's hash needs JavaScript's number format, values are
+compared after parsing. The example's `canonical` does not handle integers beyond 2^53, `-0.0`, lone surrogates or
+non-finite numbers (`NaN`, `Infinity`); lemmata never writes them in a case set.
+
 ## Sequences
 
 A case set with `stepOutcomes` holds sequences: what counts is a history, not one call
@@ -250,10 +254,6 @@ def outcome_of(inp):
         except Exception as e: return {"error": f"step {i + 1}: {e!r}"}
     return {"outcome": "value", "value": {"steps": steps, "end": {"open": order.open, "qty": order.qty}}}
 ```
-
-`json.dump` writes `value` numbers Python's way; only the case file's hash needs JavaScript's number format, values are
-compared after parsing. The example's `canonical` does not handle integers beyond 2^53, `-0.0`, lone surrogates or
-non-finite numbers (`NaN`, `Infinity`); lemmata never writes them in a case set.
 
 All four examples are run by lemmata's own tests (`test/conformance/e2e.test.ts`) against a real case set, so they stay
 in step with this page.

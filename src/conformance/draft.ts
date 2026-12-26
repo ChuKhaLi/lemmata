@@ -10,7 +10,7 @@ import type { Rule, RuleSet } from '../rules/schema.js';
 import { draftsDir, loadRuleSets } from '../rules/store.js';
 import { isSuperseded, supersedeState } from '../rules/supersede.js';
 import type { CliResult } from '../verify.js';
-import { expandProbes } from './probes.js';
+import { drawnFrom, expandProbes } from './probes.js';
 import type { Site } from '../config.js';
 import { endShape, inputShape } from './inputShape.js';
 import { answerText, disagreementLine } from './lockReferences.js';
@@ -199,7 +199,7 @@ function renderReview(rule: Rule, sites: SiteLabel[], result: { file: CaseFile }
     '',
   );
   if (f.probes) {
-    const sample = expandProbes({ ...f.probes, count: Math.min(f.probes.count, SAMPLE_PROBES) });
+    const sample = expandProbes({ ...drawnFrom(f)!, count: Math.min(f.probes.count, SAMPLE_PROBES) });
     out.push(
       '## Probes',
       '',

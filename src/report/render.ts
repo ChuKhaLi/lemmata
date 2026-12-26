@@ -1,6 +1,6 @@
 import type { CaseFailure, ConformanceStatus, FreshStatus, SiteState } from '../conformance/grade.js';
 import { strengthLine } from '../conformance/reference.js';
-import type { FirstDifference, Sequence } from '../conformance/sequence.js';
+import type { Sequence, SequenceFailure } from '../conformance/sequence.js';
 import { ASSUMPTION, type Color, type RuleStatus } from '../grade/grade.js';
 import type { WitnessMode } from '../config.js';
 import type { UnreachedPlace } from '../evidence/survivors.js';
@@ -112,35 +112,36 @@ const gotText = (line: unknown): string => {
   return l.outcome === 'value' ? ('value' in l ? `value ${json(l.value)}` : 'value (none)') : String(l.outcome);
 };
 
-/** What a site said at a step; null: its answer has no such step. */
-const saidAt = (line: unknown, i: number): string | null => {
-  const steps = (line as { value?: { steps?: unknown } } | null)?.value?.steps;
-  return Array.isArray(steps) && typeof steps[i] === 'string' ? (steps[i] as string) : null;
+const cut = (s: string): string => (s.length > MAX_JSON ? `${s.slice(0, MAX_JSON)}...` : s);
+/** What an answer says at a step. */
+const saidAt = (line: unknown, i: number): string => {
+  const { steps } = (line as { value: { steps: unknown[] } }).value;
+  if (i >= steps.length) return 'no answer';
+  return typeof steps[i] === 'string' ? cut(steps[i] as string) : `${json(steps[i])} (not a text)`;
 };
-const endOf = (line: unknown): unknown => (line as { value?: { end?: unknown } } | null)?.value?.end;
+const endOf = (line: unknown): unknown => (line as { value: { end: unknown } }).value.end;
 const KEEP_IT = 'new input; add it as an example to keep it';
 
 /** A failing sequence, told step by step up to where the first site went another way: what comes after follows from it. */
-function sequenceLines(f: CaseFailure, d: FirstDifference): string[] {
+function sequenceLines(f: CaseFailure, d: SequenceFailure): string[] {
   const { start, steps } = f.input as Sequence;
-  const sites = Object.entries(f.bySite);
-  const head = (what: string): string => `- ${esc(`${f.caseId} — ${what} — start ${json(start)}`)}`;
-  const keep = f.fresh ? [`  (${KEEP_IT})`] : [];
-  if (d.step === null && d.end.length === 0 && !sites.some(([, l]) => endOf(l) !== undefined)) {
-    return [`${head('no answer to compare')} — ${esc(sites.map(([s, l]) => `${s}: ${gotText(l)}`).join('; '))}`, ...keep];
+  const broken = Object.entries(d.broken);
+  const sites = Object.entries(f.bySite).filter(([s]) => !Object.hasOwn(d.broken, s));
+  const all = (say: (line: unknown) => string): string => sites.map(([s, l]) => `${s}: ${say(l)}`).join('; ');
+  const differs = d.step !== null || d.end.length > 0;
+  const what = !differs
+    ? `no answer to compare from ${broken.map(([s]) => s).join(', ')}`
+    : d.step === null
+      ? `only the end differs${d.end.join() === 'end' ? '' : ` (${cut(d.end.join(', '))})`}`
+      : d.step >= steps.length ? `more answers than the ${steps.length} steps` : `differs at step ${d.step + 1} of ${steps.length}`;
+  const out = [`- ${esc(`${f.caseId} — ${what} — start ${json(start)}`)}`];
+  if (differs) {
+    const line = (i: number, rest: string): string => `  ${i + 1}. ${esc(`${i < steps.length ? json(steps[i]) : '(no such step)'}${rest}`)}`;
+    for (let i = 0; i < Math.min(d.step ?? steps.length, steps.length); i++) out.push(line(i, f.expected === undefined ? '' : ` — ${saidAt(f.expected, i)}`));
+    if (d.step !== null) out.push(line(d.step, `${f.expected === undefined || d.step >= steps.length ? '' : ` — expected ${saidAt(f.expected, d.step)}`} — ${all((l) => saidAt(l, d.step!))}`));
+    else out.push(`  - ${esc(`end:${f.expected === undefined ? '' : ` expected ${json(endOf(f.expected))} —`} ${all((l) => json(endOf(l)))}`)}`);
   }
-  const shown = d.step === null ? steps.length : d.step;
-  const line = (i: number, rest: string): string => `  ${i + 1}. ${esc(`${i < steps.length ? json(steps[i]) : '(no such step)'}${rest}`)}`;
-  const out = [head(d.step === null ? `only the end differs${d.end.length > 0 ? ` (${d.end.join(', ')})` : ''}` : `differs at step ${d.step + 1} of ${steps.length}`)];
-  for (let i = 0; i < shown; i++) {
-    const want = saidAt(f.expected, i);
-    out.push(line(i, want === null ? '' : ` — ${want}`));
-  }
-  if (d.step !== null) {
-    const want = f.expected === undefined ? '' : ` — expected ${saidAt(f.expected, d.step) ?? 'nothing more'}`;
-    out.push(line(d.step, `${want} — ${sites.map(([s, l]) => `${s}: ${saidAt(l, d.step!) ?? (l !== null && (l as { error?: string }).error !== undefined ? gotText(l) : 'no answer')}`).join('; ')}`));
-  } else out.push(`  - ${esc(`end:${f.expected === undefined ? '' : ` expected ${json(endOf(f.expected))} —`} ${sites.map(([s, l]) => `${s}: ${endOf(l) === undefined ? gotText(l) : json(endOf(l))}`).join('; ')}`)}`);
-  return [...out, ...keep];
+  return [...out, ...broken.map(([s, why]) => `  - ${esc(`${s}: ${why}`)}`), ...(f.fresh ? [`  (${KEEP_IT})`] : [])];
 }
 
 /** `Fresh inputs: 20 at api (seed 7); none at web, which is meant to differ from the rule` */

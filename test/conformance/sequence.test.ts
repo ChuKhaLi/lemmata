@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Site } from '../../src/config.js';
 import { gradeConformance, type CaseFailure } from '../../src/conformance/grade.js';
-import { expandProbes } from '../../src/conformance/probes.js';
+import { drawnFrom, expandProbes } from '../../src/conformance/probes.js';
 import { chooseProbes, disagreements, freshInputs, measureStrength, parseFor, probesLine } from '../../src/conformance/reference.js';
 import type { ResultFile } from '../../src/conformance/results.js';
 import { otherHistories } from '../../src/conformance/sequence.js';
@@ -185,17 +185,70 @@ describe('grading sequences', () => {
     expect(go(said('p1', ['accept', 'reject'], END))).toEqual([]);
     expect(go(said('p1', ['accept', 'accept'], END))).toEqual(['conformance-diverge:api/web:p1']);
     expect(go(said('p1', ['accept', 'reject'], { ...END, qty: 2 }))).toEqual(['conformance-diverge:api/web:p1']);
-    expect(go(said('p1', ['accept'], END))).toEqual(['conformance-diverge:api/web:p1']);
+    expect(go(said('p1', ['accept'], END))).toEqual(['conformance-wrong:web:p1']);
   });
   it('names the first step that differs, or the fields of the end', () => {
-    expect(failure(said(ID, ['reject:zero', 'accept'], END))!.sequence).toEqual({ step: 0, end: [] });
-    expect(failure(said(ID, ['accept', 'accept'], { open: true, qty: 9 }))!.sequence).toEqual({ step: 1, end: [] });
-    expect(failure(said(ID, ['accept'], END))!.sequence).toEqual({ step: 1, end: [] });
-    expect(failure(said(ID, ['accept', 'reject:closed'], { open: false, qty: 3, by: 'x' }))!.sequence).toEqual({ step: null, end: ['qty', 'by'] });
-    expect(failure(said(ID, ['accept', 'reject:closed'], 7))!.sequence).toEqual({ step: null, end: [] });
-    expect(failure({ case: ID, error: 'boom' } as Line)!.sequence).toEqual({ step: null, end: [] });
+    expect(failure(said(ID, ['reject:zero', 'accept'], END))!.sequence).toEqual({ step: 0, end: [], broken: {} });
+    expect(failure(said(ID, ['accept', 'accept'], { open: true, qty: 9 }))!.sequence).toEqual({ step: 1, end: [], broken: {} });
+    expect(failure(said(ID, ['accept'], END))!.sequence).toEqual({ step: 1, end: [], broken: {} });
+    expect(failure(said(ID, ['accept', 'reject:closed'], { open: false, qty: 3, by: 'x' }))!.sequence).toEqual({ step: null, end: ['qty', 'by'], broken: {} });
+    expect(failure(said(ID, ['accept', 'reject:closed'], 7))!.sequence).toEqual({ step: null, end: ['end'], broken: {} });
     const two = grade(one, { api: [said(ID, ['accept', 'accept'], END)], web: [said(ID, ['reject', 'reject'], END)] }).status.failures[0]!;
-    expect(two.sequence).toEqual({ step: 0, end: [] });
+    expect(two.sequence).toEqual({ step: 0, end: [], broken: {} });
+  });
+  it('a site with no answer to compare is told apart from those that have one', () => {
+    const none = { step: null, end: [] };
+    expect(failure({ case: ID, error: 'step 2: boom' } as Line)!.sequence).toEqual({ ...none, broken: { api: 'error step 2: boom' } });
+    expect(failure({ case: ID, outcome: 'accept' } as Line)!.sequence).toEqual({ ...none, broken: { api: 'answered accept, not a value with steps and end' } });
+    for (const line of [said(ID, ['accept', 'reject:closed'], END, { note: 1 }), said(ID, 3, END), said(ID, ['accept', 'reject:closed'], undefined)]) {
+      expect(failure(line)!.sequence).toEqual({ ...none, broken: { api: 'the value is not exactly a list steps and an end' } });
+    }
+    const both = grade(one, { api: [{ case: ID, error: 'boom' } as Line], web: [said(ID, ['accept', 'accept'], END)] }).status.failures[0]!;
+    expect(both.sequence).toEqual({ step: 1, end: [], broken: { api: 'error boom' } });
+    expect(grade(one, { api: [], web: [said(ID, ['accept', 'reject'], END)] }).status.failures[0]!.sequence).toEqual({ ...none, broken: { api: 'no result' } });
+  });
+  describe('probes without a reference', () => {
+    const f: CaseFile = { ...one, probeInputs: [{ id: 'p1', input: GOOD[1]!.input }] };
+    const go = (answers: Record<string, Line>, map: Record<string, Site> = { ...sites, ios: sites.api! }) =>
+      grade(f, Object.fromEntries(Object.entries(answers).map(([s, l]) => [s, [said(ID, ['accept', s === 'web' ? 'reject' : 'reject:closed'], END), l]])), map);
+    it.each<[string, Line, string]>([
+      ['no texts', said('p1', [], null), '0 answers for 2 steps'], ['too many texts', said('p1', ['accept', 'accept', 'accept'], END), '3 answers for 2 steps'], ['an unknown text', said('p1', ['banana', 'accept'], END), 'step 1 answers "banana", which is not in stepOutcomes'],
+      ['no list', said('p1', null, END), 'the value is not exactly a list steps and an end'], ['no end', said('p1', ['accept', 'accept'], undefined), 'the value is not exactly a list steps and an end'], ['a bare outcome', { case: 'p1', outcome: 'accept' } as Line, 'answered accept, not a value with steps and end'],
+    ])('two sites that agree on %s are both wrong, and so is one alone', (_name, line, why) => {
+      expect(go({ api: line }).status.failures[0]!.sequence).toEqual({ step: null, end: [], broken: { api: why } });
+      expect(go({ api: line, ios: line }).reasons).toEqual(['conformance-wrong:api:p1', 'conformance-wrong:ios:p1']);
+      expect(go({ api: line }).reasons).toEqual(['conformance-wrong:api:p1']);
+    });
+    it('a coarser text is fine only for a site that says so', () => {
+      expect(go({ api: said('p1', ['accept', 'reject:closed'], END), web: said('p1', ['accept', 'reject'], END) }).reasons).toEqual([]);
+      expect(go({ api: said('p1', ['accept', 'reject'], END) }).reasons).toEqual(['conformance-wrong:api:p1']);
+    });
+    it('of three sites that part in several places, the earliest is told', () => {
+      const r = go({ api: said('p1', ['accept', 'reject:closed'], END), ios: said('p1', ['accept', 'reject:closed'], { ...END, qty: 5 }), web: said('p1', ['reject', 'reject'], END) });
+      expect(r.status.failures[0]!.sequence).toEqual({ step: 0, end: [], broken: {} });
+    });
+    it('two errors still agree', () => {
+      expect(go({ api: { case: 'p1', error: 'a' } as Line, ios: { case: 'p1', error: 'b' } as Line }).reasons).toEqual([]);
+    });
+  });
+});
+
+describe('edges of the start', () => {
+  const edges = (n: number): Gen => ({ type: 'object', fields: Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}`, { type: 'integer', min: 0, max: 99, edge: [0, 1, 98, 99] }])) }) as Gen;
+  it('come with steps, and leave half of the probes to chance', () => {
+    const f = file({ probes: { seed: 4, count: 20, generators: { start: edges(5), steps: STEPS } } });
+    const r = chooseProbes(null, f);
+    if ('problems' in r) throw new Error('no probes');
+    const inputs = r.file.probeInputs!.map((p) => p.input as { start: Record<string, number>; steps: unknown[] });
+    expect(inputs).toHaveLength(20);
+    expect(inputs.slice(0, 10).every((x) => x.steps.length > 0)).toBe(true);
+    expect(inputs[0]!.start.f0).toBe(0);
+    expect(inputs.slice(10).filter((x) => Object.values(x.start).some((v) => ![0, 1, 98, 99].includes(v)))).toHaveLength(10);
+  });
+  it('a list of steps that is always empty still ends', () => {
+    const f = file({ probes: { seed: 4, count: 6, generators: { start: edges(1), steps: { ...STEPS, maxItems: 0 } } } });
+    const r = chooseProbes(null, f);
+    expect('file' in r && r.file.probeInputs).toHaveLength(6);
   });
 });
 
@@ -210,5 +263,5 @@ it('otherHistories: every way to leave out, repeat or swap one step, each once',
 it('probes of a set without a reference are drawn as always', () => {
   const f = file();
   const r = chooseProbes(null, f);
-  expect('file' in r && r.file.probeInputs).toEqual(expandProbes(f.probes!));
+  expect('file' in r && r.file.probeInputs).toEqual(expandProbes(drawnFrom(f)!));
 });

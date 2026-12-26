@@ -1,4 +1,4 @@
-import type { Gen } from './schema.js';
+import type { CaseFile, Gen } from './schema.js';
 
 type ObjectGen = Extract<Gen, { type: 'object' }>;
 
@@ -163,15 +163,28 @@ function edgeValues(g: Gen): unknown[] {
   }
 }
 
+/** sequences: the inputs are `{ start, steps }`, told by the case file's `stepOutcomes`. */
+type Drawing = { seed: number; count: number; generators: Record<string, Gen>; sequences?: boolean };
+/** What a case file's probes are drawn from; null when it has none. */
+export const drawnFrom = (file: Pick<CaseFile, 'probes' | 'stepOutcomes'>): Drawing | null => (file.probes ? { ...file.probes, ...(file.stepOutcomes ? { sequences: true } : {}) } : null);
+
 /** Without end: the edge inputs, then random ones. One at a time, since inputs can be long. */
-export function* probeStream(p: { seed: number; generators: Record<string, Gen> }): Generator<{ input: unknown; edge: boolean }> {
+export function* probeStream(p: Drawing): Generator<{ input: unknown; edge: boolean }> {
   const root: ObjectGen = { type: 'object', fields: p.generators };
-  for (const input of edgeValues(root)) yield { input, edge: true };
   const rnd = mulberry32(p.seed);
+  if (p.sequences) {
+    // An edge of the start says something only with steps after it, and must not take the place of all other histories.
+    const steps = (): unknown[] => {
+      let out: unknown[] = [];
+      for (let i = 0; i < 20 && out.length === 0; i++) out = randomValue(p.generators.steps!, rnd) as unknown[];
+      return out;
+    };
+    for (const start of edgeValues(p.generators.start!).slice(0, Math.ceil(p.count / 2))) yield { input: { start, steps: steps() }, edge: true };
+  } else for (const input of edgeValues(root)) yield { input, edge: true };
   for (;;) yield { input: randomObject(root, rnd), edge: false };
 }
 
-export function expandProbes(p: { seed: number; count: number; generators: Record<string, Gen> }): { id: string; input: unknown }[] {
+export function expandProbes(p: Drawing): { id: string; input: unknown }[] {
   const out: { id: string; input: unknown }[] = [];
   for (const { input } of probeStream(p)) {
     if (out.length >= p.count) break;

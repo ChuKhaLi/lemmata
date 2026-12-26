@@ -473,7 +473,7 @@ describe('conformance in the report', () => {
       return renderMarkdown(set(), [{ ...st('R-a-001', 'red'), conformance: { sites: [], failures: [failure], conformanceOnly: true } } as never]);
     };
     it('is told step by step, up to the first one a site answered otherwise', () => {
-      expect(text({ bySite: { ios: got(['accept', 'accept', 'accept'], { open: true }), web: got(['accept', 'accept', 'reject:closed'], { open: false }) }, sequence: { step: 2, end: [] } })).toContain([
+      expect(text({ bySite: { ios: got(['accept', 'accept', 'accept'], { open: true }), web: got(['accept', 'accept', 'reject:closed'], { open: false }) }, sequence: { step: 2, end: [], broken: {} } })).toContain([
         '- p7 — differs at step 3 of 3 — start {"open":true}',
         '  1. {"do":"edit","qty":3} — accept',
         '  2. {"do":"cancel"} — accept',
@@ -481,14 +481,27 @@ describe('conformance in the report', () => {
       ].join('\n'));
     });
     it('says so when a site gave no answer for the step, or only the end differs', () => {
-      expect(text({ bySite: { ios: got(['accept'], {}) }, sequence: { step: 1, end: [] }, fresh: true })).toContain('  2. {"do":"cancel"} — expected accept — ios: no answer\n  (new input; add it as an example to keep it)');
-      const end = text({ bySite: { ios: got(['accept', 'accept', 'reject:closed'], { open: true, by: 'x' }) }, sequence: { step: null, end: ['open', 'by'] } });
+      expect(text({ bySite: { ios: got(['accept'], {}) }, sequence: { step: 1, end: [], broken: {} }, fresh: true })).toContain('  2. {"do":"cancel"} — expected accept — ios: no answer\n  (new input; add it as an example to keep it)');
+      const end = text({ bySite: { ios: got(['accept', 'accept', 'reject:closed'], { open: true, by: 'x' }) }, sequence: { step: null, end: ['open', 'by'], broken: {} } });
       expect(end).toContain('- p7 — only the end differs (open, by) — start {"open":true}');
       expect(end).toContain('  3. {"do":"sync"} — reject:closed\n  - end: expected {"open":false} — ios: {"open":true,"by":"x"}');
+      expect(text({ bySite: { ios: got(['accept', 'accept', 'reject:closed'], 7) }, sequence: { step: null, end: ['end'], broken: {} } })).toContain('- p7 — only the end differs — start');
     });
-    it('without an expected answer shows what each site said, and errors as they are', () => {
-      expect(text({ expected: undefined, bySite: { ios: got(['accept', 'accept'], {}), web: got(['accept', 'reject'], {}) }, sequence: { step: 1, end: [] } })).toContain('  1. {"do":"edit","qty":3}\n  2. {"do":"cancel"} — ios: accept; web: reject');
-      expect(text({ bySite: { ios: { error: 'step 2: boom' }, web: null, api: { outcome: 'value', value: 7 } }, sequence: { step: null, end: [] } })).toContain('- p7 — no answer to compare — start {"open":true} — ios: error step 2: boom; web: no result; api: value 7');
+    it('without an expected answer shows what each site said', () => {
+      expect(text({ expected: undefined, bySite: { ios: got(['accept', 'accept'], {}), web: got(['accept', 'reject'], {}) }, sequence: { step: 1, end: [], broken: {} } })).toContain('  1. {"do":"edit","qty":3}\n  2. {"do":"cancel"} — ios: accept; web: reject');
+    });
+    it('a site with no answer to compare has a line of its own, beside those that have one', () => {
+      const broken = { ios: 'error step 2: boom' };
+      expect(text({ bySite: { ios: { error: 'step 2: boom' }, web: got(['accept', 'accept', 'reject:closed'], { open: false }) }, sequence: { step: null, end: [], broken } })).toContain('- p7 — no answer to compare from ios — start {"open":true}\n  - ios: error step 2: boom\n');
+      const both = text({ bySite: { ios: { error: 'step 2: boom' }, web: got(['reject', 'accept', 'accept'], {}) }, sequence: { step: 0, end: [], broken } });
+      expect(both).toContain('- p7 — differs at step 1 of 3 — start {"open":true}\n  1. {"do":"edit","qty":3} — expected accept — web: reject\n  - ios: error step 2: boom\n');
+    });
+    it('shows an answer that is no text, cuts long ones, and says when there are more answers than steps', () => {
+      expect(text({ bySite: { ios: got([42 as never, 'accept'], {}) }, sequence: { step: 0, end: [], broken: {} } })).toContain('expected accept — ios: 42 (not a text)');
+      const long = text({ bySite: { ios: got(['x'.repeat(5000)], {}) }, sequence: { step: 0, end: [], broken: {} } });
+      expect(long).toContain(`ios: ${'x'.repeat(120)}...`);
+      expect(long).not.toContain('x'.repeat(121));
+      expect(text({ bySite: { ios: got(['accept', 'accept', 'reject:closed', 'accept'], {}) }, sequence: { step: 3, end: [], broken: {} } })).toContain('- p7 — more answers than the 3 steps — start {"open":true}');
     });
   });
 });

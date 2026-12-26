@@ -57,8 +57,39 @@ export function sameSequence(a: unknown, b: unknown, maps: readonly Map[], sameE
   return x.steps.every((s, i) => said(s, maps) !== null && said(s, maps) === said(y.steps![i], maps)) && sameEnd(x.end, y.end);
 }
 
-/** step: index of the first step answered otherwise; null when it is not a step. end: the fields of `end` that differ. */
+type SiteLine = { outcome?: string | undefined; value?: unknown; error?: string | undefined } | undefined;
+/** Why a site's line has no steps to compare, or null. A wrong number of steps is a difference like any other. */
+export function brokenLine(line: SiteLine): string | null {
+  if (line === undefined) return 'no result';
+  if (line.error !== undefined) return `error ${line.error}`;
+  if (line.outcome !== 'value') return `answered ${line.outcome}, not a value with steps and end`;
+  const v = line.value;
+  return isRecord(v) && hasExactly(v, 'steps', 'end') && Array.isArray(v.steps) && v.end !== undefined ? null : 'the value is not exactly a list steps and an end';
+}
+
+/** Why a line is no answer to these steps at all, or null: with no expected answer, sites could agree on nonsense. */
+export function noAnswer(line: SiteLine, input: unknown, stepOutcomes: readonly string[], map: Map): string | null {
+  const broken = brokenLine(line);
+  if (broken !== null) return broken;
+  const value = line!.value as SequenceAnswer;
+  const own = { ...value, steps: value.steps.map((s) => (typeof s === 'string' ? normaliseOutcome(s, map) : s)) };
+  return answerProblem(own, (input as Sequence).steps.length, stepOutcomes.map((o) => normaliseOutcome(o, map)));
+}
+
+/**
+ * step: index of the first step answered otherwise; null when it is not a step. end: the fields of `end` that differ, or just
+ * `end` when it has none.
+ */
 export type FirstDifference = { step: number | null; end: string[] };
+/** broken: why the sites that gave no answer to compare did not (see `brokenLine`). */
+export type SequenceFailure = FirstDifference & { broken: Record<string, string> };
+
+/** The difference that comes first: an earlier step before a later one, a step before the end. */
+export function failureOf(all: FirstDifference[], broken: Record<string, string>): SequenceFailure {
+  const rank = (d: FirstDifference): number => d.step ?? Number.MAX_SAFE_INTEGER;
+  const first = all.filter((d) => d.step !== null || d.end.length > 0).sort((x, y) => rank(x) - rank(y))[0];
+  return { ...(first ?? { step: null, end: [] }), broken };
+}
 
 export function firstDifference(a: unknown, b: unknown, maps: readonly Map[], sameEnd: (x: unknown, y: unknown) => boolean): FirstDifference {
   const [x, y] = [partsOf(a), partsOf(b)];
@@ -67,7 +98,7 @@ export function firstDifference(a: unknown, b: unknown, maps: readonly Map[], sa
     const [p, q] = [said(x.steps[i], maps), said(y.steps[i], maps)];
     if (p === null || p !== q) return { step: i, end: [] };
   }
-  if (!isRecord(x.end) || !isRecord(y.end)) return { step: null, end: [] };
+  if (!isRecord(x.end) || !isRecord(y.end)) return { step: null, end: sameEnd(x.end, y.end) ? [] : ['end'] };
   const [p, q] = [x.end, y.end];
   return { step: null, end: [...new Set([...Object.keys(p), ...Object.keys(q)])].filter((k) => !(Object.hasOwn(p, k) && Object.hasOwn(q, k) && sameEnd(p[k], q[k]))) };
 }

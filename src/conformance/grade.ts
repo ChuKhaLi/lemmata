@@ -4,7 +4,7 @@ import type { SiteResult } from './collect.js';
 import { normaliseOutcome, ranAtMs, type ResultFile } from './results.js';
 import type { FreshInput, Strength } from './reference.js';
 import type { CaseFile, Expected } from './schema.js';
-import { firstDifference, sameSequence, type FirstDifference } from './sequence.js';
+import { brokenLine, failureOf, firstDifference, noAnswer, sameSequence, type SequenceFailure } from './sequence.js';
 import { canonicalJson } from './store.js';
 
 export type SiteState = {
@@ -20,7 +20,7 @@ export type SiteState = {
 };
 /** bySite: what each applicable site returned (its result line without the case id; null when it gave none). */
 /** fresh: an input drawn for this run only. */
-export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown>; fresh?: true; /** For a sequence: where the first of these sites goes another way. */ sequence?: FirstDifference };
+export type CaseFailure = { caseId: string; input: unknown; expected?: unknown; bySite: Record<string, unknown>; fresh?: true; /** For a sequence: where the first of these sites goes another way. */ sequence?: SequenceFailure };
 /** differ: `run` sites left out, since some example says they are meant to differ. dropped: see `freshInputs`. */
 export type FreshStatus = { seed: number; count: number; sites: string[]; differ: string[]; dropped: string[] };
 /** conformanceOnly: the rule has no TypeScript evidence, so its sites alone decide its color. */
@@ -158,6 +158,11 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   const lineOf = (site: string, caseId: string): Line | undefined => linesBySite.get(site)!.get(caseId);
   const outcome = (site: string, line: Line): string =>
     line.error !== undefined ? `error:${line.error}` : normaliseOutcome(line.outcome!, sites[site]?.outcomeMap);
+  /** Sequences: the sites whose line has no steps to compare, and why. */
+  const brokenAt = (at: string[], caseId: string): Record<string, string> => Object.fromEntries(at.flatMap((s) => {
+    const why = brokenLine(lineOf(s, caseId));
+    return why === null ? [] : [[s, why]];
+  }));
   const applicable = (only: string[] | undefined, notApplicable: Record<string, string> | undefined): string[] =>
     siteIds.filter((s) => checked.has(s) && scoped(only, notApplicable, s));
 
@@ -191,14 +196,23 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       failing.add(site);
     }
     const { expect } = ex;
-    const parted = cases.stepOutcomes && typeof expect === 'object' ? earliest(wrongAt.map((s) => firstDifference(lineOf(s, ex.id)?.value, expect.value, [sites[s]?.outcomeMap], (a, b) => sameValue(a, b, expect.tolerance)))) : null;
+    const broken = brokenAt(at, ex.id);
+    const parted = cases.stepOutcomes && typeof expect === 'object' ? failureOf(wrongAt.filter((s) => !Object.hasOwn(broken, s)).map((s) => firstDifference(lineOf(s, ex.id)!.value, expect.value, [sites[s]?.outcomeMap], (a, b) => sameValue(a, b, expect.tolerance))), broken) : null;
     failures.push({ caseId: ex.id, input: ex.input, expected: ex.expect, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, ex.id))])), ...(ex.fresh ? { fresh: true as const } : {}), ...(parted ? { sequence: parted } : {}) });
   }
 
   for (const probe of cases.probeInputs ?? []) {
     if (probe.expect !== undefined) continue;
     const at = applicable(probe.sites, undefined);
-    const missing = at.filter((s) => lineOf(s, probe.id) === undefined);
+    // An error is no wrong answer here, since two errors agree; anything else that does not answer the steps is one.
+    const broken = brokenAt(at, probe.id);
+    const missing = at.filter((s) => {
+      const line = lineOf(s, probe.id);
+      if (line === undefined) return true;
+      const why = cases.stepOutcomes && line.error === undefined ? noAnswer(line, probe.input, cases.stepOutcomes, sites[s]?.outcomeMap) : null;
+      if (why !== null) broken[s] = why;
+      return why !== null;
+    });
     for (const site of missing) {
       caseReasons.push(`conformance-wrong:${site}:${probe.id}`);
       failing.add(site);
@@ -210,7 +224,9 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       failing.add(pair[0]).add(pair[1]);
     }
     if (missing.length > 0 || pair !== undefined) {
-      const parted = cases.stepOutcomes && pair ? firstDifference(lineOf(pair[0], probe.id)?.value, lineOf(pair[1], probe.id)?.value, [sites[pair[0]]?.outcomeMap, sites[pair[1]]?.outcomeMap], (a, b) => canonicalJson(a) === canonicalJson(b)) : null;
+      const whole = at.filter((s) => !Object.hasOwn(broken, s));
+      const pairs = whole.flatMap((x, i) => whole.slice(i + 1).map((y) => [x, y] as const));
+      const parted = cases.stepOutcomes ? failureOf(pairs.map(([x, y]) => firstDifference(lineOf(x, probe.id)!.value, lineOf(y, probe.id)!.value, [sites[x]?.outcomeMap, sites[y]?.outcomeMap], (a, b) => canonicalJson(a) === canonicalJson(b))), broken) : null;
       failures.push({ caseId: probe.id, input: probe.input, bySite: Object.fromEntries(at.map((s) => [s, shown(lineOf(s, probe.id))])), ...(parted ? { sequence: parted } : {}) });
     }
   }
@@ -226,12 +242,6 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       failures: failures.slice(0, MAX_FAILURES),
     },
   };
-}
-
-/** The one that comes first: an earlier step before a later one, a step before the end, the end before no answer at all. */
-function earliest(all: FirstDifference[]): FirstDifference {
-  const rank = (d: FirstDifference): number => d.step ?? (d.end.length > 0 ? Number.MAX_SAFE_INTEGER - 1 : Number.MAX_SAFE_INTEGER);
-  return all.reduce((a, b) => (rank(b) < rank(a) ? b : a));
 }
 
 /**

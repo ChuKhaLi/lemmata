@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadConfig, type Config } from '../config.js';
-import { expandProbes } from '../conformance/probes.js';
+import { drawnFrom, expandProbes } from '../conformance/probes.js';
 import { caseSiteProblems, type CaseFile } from '../conformance/schema.js';
 import { planReferences, referenceDraftIds, type ReferencePlan } from '../conformance/lockReferences.js';
 import { REFERENCE_SUFFIX, referenceRel } from '../conformance/reference.js';
@@ -818,7 +818,7 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   // probes become concrete inputs here, so the locked file (and its hash) holds exactly what every site runs
   const expanded = cases.map((c) => ({
     ruleId: c.ruleId,
-    file: { ...c.file, ...(c.file.probes ? { probeInputs: expandProbes(c.file.probes) } : {}) } as CaseFile,
+    file: { ...c.file, ...(c.file.probes ? { probeInputs: expandProbes(drawnFrom(c.file)!) } : {}) } as CaseFile,
   }));
   let conformance: ReferencePlan;
   let linkPlan: LinkPlan;

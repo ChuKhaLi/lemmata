@@ -6,7 +6,7 @@ import { parseReference } from '../reference/parse.js';
 import { run, type Answer } from '../reference/run.js';
 import type { Program } from '../reference/tree.js';
 import { sameValue } from './grade.js';
-import { expandProbes, probeStream } from './probes.js';
+import { drawnFrom, expandProbes, probeStream } from './probes.js';
 import { normaliseOutcome } from './results.js';
 import type { CaseFile, Expected, Gen } from './schema.js';
 import { answerProblem, inputProblem, otherHistories, sameSequence, stepKinds, type Sequence } from './sequence.js';
@@ -108,7 +108,7 @@ const MAX_DRAWN_TEXT = 5_000_000;
  */
 export function chooseProbes(program: Program | null, file: CaseFile): { file: CaseFile } | { problems: string[] } {
   if (file.probes === undefined) return withProbeOutcomes(program, file);
-  if (program === null) return { file: { ...file, probeInputs: expandProbes(file.probes) } };
+  if (program === null) return { file: { ...file, probeInputs: expandProbes(drawnFrom(file)!) } };
   const { chosen, repeats, problems } = draw(program, file, file.probes, { edges: true, known: [] });
   if (problems.length > 0) return { problems };
   // Generators with few possible inputs: the number of probes stays what the case set says.
@@ -170,7 +170,7 @@ function draw(
   };
   let drawn = 0;
   let text = 0;
-  for (const { input, edge } of probeStream(probes)) {
+  for (const { input, edge } of probeStream({ ...probes, ...(file.stepOutcomes ? { sequences: true } : {}) })) {
     if (drawn >= count && (drawn >= MAX_DRAWN || spent.steps > MAX_DRAW_STEPS || text > MAX_DRAWN_TEXT)) break;
     drawn++;
     const key = canonicalJson(input);
@@ -361,7 +361,7 @@ function searchPool(program: Program, file: CaseFile, spent: { steps: number }):
     if (file.stepOutcomes) yield* inTurn(probes.map(otherHistories), MAX_CHANGED);
     if (file.probes) {
       let n = 0;
-      for (const { input } of probeStream({ ...file.probes, seed: (file.probes.seed ^ 0x9e3779b9) >>> 0 })) {
+      for (const { input } of probeStream({ ...drawnFrom(file)!, seed: (file.probes.seed ^ 0x9e3779b9) >>> 0 })) {
         if (++n > 300) break;
         yield input;
       }
