@@ -890,8 +890,9 @@ small function and link that.
 cannot be proved. Null is covered only where a `nullable` generator (or an `enum` or `const` holding null) says so; where an
 example has null and the range has not, the report says `null is not covered: prev`. Every number on the way must stay exact (within `Number.MAX_SAFE_INTEGER`), so give amounts a real
 maximum. Each list item the code looks at multiplies the paths, so long lists end as "not proved";
-fields that neither the function nor the reference reads cost nothing, also when the link copies them into an object
-(`note: input.note === null ? undefined : input.note`). `export const maxItems = 3;` in the link
+fields that neither the function nor the reference reads cost nothing, also when the link copies them straight into an
+object (`note: input.note`, `note: input.note === null ? undefined : input.note` or `note: input.note ?? undefined`). A copy
+through a variable, destructuring, a list or `?.` counts as reading. `export const maxItems = 3;` in the link
 caps lists for the proof alone; the report then says `lists up to 3 (the probes go to 30)`.
 
 **Limits.** A proof stops after 500 paths, 200,000 steps, or a question Z3 does not answer within a fixed amount of work,
