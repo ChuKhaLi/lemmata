@@ -67,8 +67,7 @@ describe('previewDrafts', () => {
     for (const n of p.needs) expect(accept.summary).toContain(n);
   });
 
-  // TypeScript crashes on such a file on Windows and reports it elsewhere, where lemmata goes on without its options.
-  it('answers as the accept does for drafted evidence of a suite whose tsconfig does not parse', async () => {
+  it('refuses drafted evidence of a suite whose tsconfig does not parse, in the words of the accept', async () => {
     repo.put('.lemmata/config.yaml', `suites:\n  web:\n    runner: vitest\n    root: packages/web\n    evidenceDir: packages/web/evidence\n${configYaml()}`);
     repo.put('packages/web/package.json', JSON.stringify({ name: 'web', type: 'module' }));
     repo.put('packages/web/tsconfig.json', '{ "compilerOptions": { "strict": ');
@@ -76,7 +75,9 @@ describe('previewDrafts', () => {
     repo.draft(`evidence-web/limit/${LIMIT}.test.ts`, `export const id = '${LIMIT}';\n`);
     const p = await previewDrafts(repo.root, {});
     const accept = await acceptDrafts(repo.root, { allowChanges: true });
-    expect('refusal' in p ? 2 : 0).toBe(accept.exitCode);
+    expect(accept.exitCode).toBe(2);
+    expect(p).toEqual({ refusal: accept.summary });
+    expect(accept.summary).toContain('Cannot read packages/web/tsconfig.json (line 1)');
   });
 
   it('names, before the first lock, files of a suite without an import guard', async () => {
