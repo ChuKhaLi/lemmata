@@ -1,10 +1,10 @@
 import { execSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { useTempRoot } from './helpers/tempRoot.js';
 
-export default function setup(): void {
-  // Tests put whole repos into the temp dir, and %TEMP% may be a short name (RUNNER~1 on GitHub's Windows): see src/root.ts.
-  if (process.platform === 'win32') process.env.TEMP = process.env.TMP = realpathSync.native(tmpdir());
+export default async function setup(): Promise<() => Promise<void>> {
+  // Tests put whole repos into the temp dir, and not all of them clean up.
+  const done = await useTempRoot('lemmata-run');
   // Fixtures import `lemmata/witness`, which resolves to dist/.
   execSync('pnpm build', { stdio: 'inherit' });
+  return done;
 }
