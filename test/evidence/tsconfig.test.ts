@@ -41,6 +41,28 @@ describe('a tsconfig that does not parse', () => {
   });
 });
 
+describe('a tsconfig whose base cannot be used', () => {
+  const cfg = 'packages/web/tsconfig.json';
+  it.each([
+    ['missing', '{ "extends": "./base.json" }', {}, /^Cannot read what packages\/web\/tsconfig\.json extends: .*base\.json/],
+    ['malformed', '{ "extends": "./base.json" }', { 'packages/web/base.json': '{ "compilerOptions": { "paths": ' }, /^Cannot read what packages\/web\/tsconfig\.json extends: .*base\.json \(line 1\): Expression expected/],
+    ['missing further up', '{ "extends": "./a.json" }', { 'packages/web/a.json': '{ "extends": "./none.json" }' }, /none\.json/],
+    ['a package that is not installed', '{ "extends": "@tsconfig/none/tsconfig.json" }', {}, /@tsconfig\/none/],
+    ['itself', '{ "extends": "./tsconfig.json" }', {}, /[Cc]ircular/],
+  ])('%s: stops, since the aliases it holds are lost', (_, text, others, says) => {
+    put(cfg, text);
+    for (const [rel, t] of Object.entries(others)) put(rel, t);
+    expect(() => loadOptions(root, cfg)).toThrow(says);
+    expect(() => reachableImports(root, [], cfg)).toThrow(says);
+  });
+
+  it('settings this TypeScript does not know do not stop it: the repo may use a newer one', () => {
+    put('packages/web/base.json', '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }');
+    put(cfg, '{ "extends": "./base.json", "compilerOptions": { "someNewOption": true, "module": "future" } }');
+    expect(loadOptions(root, cfg).paths).toEqual({ '@/*': ['./src/*'] });
+  });
+});
+
 it('a tsconfig with comments and a trailing comma still loads, and a missing one is no error', () => {
   put('tsconfig.json', '{\n  // aliases\n  "compilerOptions": { "strict": true, "paths": { "@/*": ["./src/*"] }, },\n}\n');
   expect(loadOptions(root)).toMatchObject({ strict: true, paths: { '@/*': ['./src/*'] } });
