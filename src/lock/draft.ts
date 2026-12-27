@@ -951,7 +951,7 @@ async function accept(root: string, opts: AcceptOpts, preview?: (plan: DraftPlan
   if (preview) {
     let atLock: string[];
     try {
-      atLock = await lockNeeds(root, { approved, drafted: new Set(evidence.map((f) => f.suite)) });
+      atLock = await lockNeeds(root, { approved, drafted: new Set(evidence.filter((f) => /\.test\.tsx?$/.test(f.path)).map((f) => f.suite)) });
     } catch (e) {
       return fail(`lemmata: ${(e as Error).message}`);
     }
