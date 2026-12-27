@@ -31,7 +31,10 @@ export type FreshStatus = { seed: number; count: number; sites: string[]; differ
 export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean; reference?: Strength; fresh?: FreshStatus; open?: OpenStatus };
 /** Points the reference marks as open in the spec; tried: those with an input on which some site would show the other reading. */
 export type OpenStatus = { points: number; tried: number };
-export type ConformanceGrade = { reasons: string[]; status: Omit<ConformanceStatus, 'conformanceOnly'> };
+/** What a site was asked, and how many of its answers were wrong or, for a probe without an outcome, unlike another site's. */
+export type SiteTally = { asked: number; wrong: number };
+/** tally: per site whose cases were checked; every case counts, also those the reasons and failures leave out. */
+export type ConformanceGrade = { reasons: string[]; status: Omit<ConformanceStatus, 'conformanceOnly'>; tally: Record<string, SiteTally> };
 
 export type GradeConformanceInput = {
   cases: CaseFile | null;
@@ -133,7 +136,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
 
   if (cases === null || siteIds.length === 0) {
     const noCases = (s: SiteState): SiteState => (s.state === 'ok' ? { ...s, state: 'no-cases', detail: cases === null ? 'no locked cases' : 'no example applies to this site' } : s);
-    return { reasons: [...siteReasons, 'conformance-no-cases'], status: { sites: states.map(noCases), failures: [] } };
+    return { reasons: [...siteReasons, 'conformance-no-cases'], status: { sites: states.map(noCases), failures: [] }, tally: {} };
   }
 
   // A case naming a site the rule does not have is a typo or a removed site: its scoping would silently mean nothing.
@@ -169,6 +172,14 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   }
 
   const failing = new Set<string>();
+  const counts = new Map<string, SiteTally>([...checked.keys()].map((s) => [s, { asked: 0, wrong: 0 }]));
+  const tallied = (at: string[], wrongAt: Iterable<string>): void => {
+    for (const s of at) counts.get(s)!.asked++;
+    for (const s of new Set(wrongAt)) {
+      counts.get(s)!.wrong++;
+      failing.add(s);
+    }
+  };
   // Each site's lines by case id, built once: a rule may have up to a thousand probes and several sites.
   const linesBySite = new Map([...checked].map(([site, file]) => [site, new Map(file.results.map((l) => [l.case, l]))]));
   const lineOf = (site: string, caseId: string): Line | undefined => linesBySite.get(site)!.get(caseId);
@@ -206,11 +217,9 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       const same = (a: unknown, b: unknown): boolean => sameValue(a, b, tolerance);
       return !(cases.stepOutcomes ? sameSequence(line.value, value, [sites[site]?.outcomeMap], same) : same(line.value, value));
     });
+    tallied(at, wrongAt);
     if (wrongAt.length === 0) continue;
-    for (const site of wrongAt) {
-      caseReasons.push(`conformance-${ex.fresh ? 'fresh' : 'wrong'}:${site}:${ex.id}`);
-      failing.add(site);
-    }
+    for (const site of wrongAt) caseReasons.push(`conformance-${ex.fresh ? 'fresh' : 'wrong'}:${site}:${ex.id}`);
     const { expect } = ex;
     const broken = brokenAt(at, ex.id);
     const parted = cases.stepOutcomes && typeof expect === 'object' ? failureOf(wrongAt.filter((s) => !Object.hasOwn(broken, s)).map((s) => firstDifference(lineOf(s, ex.id)!.value, expect.value, [sites[s]?.outcomeMap], (a, b) => sameValue(a, b, expect.tolerance))), broken) : null;
@@ -229,16 +238,11 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       if (why !== null) broken[s] = why;
       return why !== null;
     });
-    for (const site of missing) {
-      caseReasons.push(`conformance-wrong:${site}:${probe.id}`);
-      failing.add(site);
-    }
+    for (const site of missing) caseReasons.push(`conformance-wrong:${site}:${probe.id}`);
     const answered = at.filter((s) => !missing.includes(s)).sort();
     const pair = firstDivergence(answered, (s) => lineOf(s, probe.id)!, sites, cases.stepOutcomes !== undefined);
-    if (pair !== undefined) {
-      caseReasons.push(`conformance-diverge:${pair[0]}/${pair[1]}:${probe.id}`);
-      failing.add(pair[0]).add(pair[1]);
-    }
+    if (pair !== undefined) caseReasons.push(`conformance-diverge:${pair[0]}/${pair[1]}:${probe.id}`);
+    tallied(at, [...missing, ...(pair ?? [])]);
     if (missing.length > 0 || pair !== undefined) {
       const whole = at.filter((s) => !Object.hasOwn(broken, s));
       const pairs = whole.flatMap((x, i) => whole.slice(i + 1).map((y) => [x, y] as const));
@@ -258,6 +262,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       sites: states.map((s) => (failing.has(s.site) ? { ...s, state: 'failing' as const } : s)),
       failures: failures.slice(0, MAX_FAILURES).map((f) => (asks.has(f.caseId) ? { ...f, asks: asks.get(f.caseId)! } : f)),
     },
+    tally: Object.fromEntries(counts),
   };
 }
 

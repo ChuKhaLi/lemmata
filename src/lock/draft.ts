@@ -5,7 +5,7 @@ import { parse, stringify } from 'yaml';
 import { loadConfig, type Config } from '../config.js';
 import { drawnFrom, expandProbes } from '../conformance/probes.js';
 import { caseSiteProblems, type CaseFile } from '../conformance/schema.js';
-import { planReferences, referenceDraftIds, type ReferencePlan } from '../conformance/lockReferences.js';
+import { planReferences, referenceDraftIds, type PlannedRule, type ReferencePlan } from '../conformance/lockReferences.js';
 import { REFERENCE_SUFFIX, referenceRel } from '../conformance/reference.js';
 import { LINK_SUFFIX, linkedRules, linkRel } from '../proof/link.js';
 import { planLinks, type LinkPlan } from '../proof/lockLinks.js';
@@ -573,10 +573,39 @@ const referenceRefusal = (plan: ReferencePlan): string =>
   ['lemmata: refusing conformance cases that do not fit their reference function (--allow-changes cannot approve this):', ...plan.problems.map((p) => `  ${p}`)].join(NL);
 
 /**
+ * What `lock --accept` would do with the drafts. refusal: what it says when it takes them on no terms. any: whether there
+ * are drafts at all. needs: what it asks --allow-changes for. rules: the case sets as they would be locked.
+ */
+export type DraftPlan = { any: boolean; needs: string[]; notes: string[]; rules: PlannedRule[] };
+export type DraftPreview = { refusal: string } | DraftPlan;
+
+/**
+ * Takes the drafts through every check of an accept, up to where it would write; nothing is written. Only findings in
+ * modules the promoted tests newly reach stay unknown: they are looked for once the files are in place.
+ */
+export async function previewDrafts(root: string, opts: { spec?: string }): Promise<DraftPreview> {
+  const seen: DraftPlan[] = [];
+  const r = await accept(root, { allowChanges: true, ...opts }, (plan) => void seen.push(plan));
+  return seen[0] ?? { refusal: r.summary };
+}
+
+/**
  * Promote reviewed drafts and re-lock. spec: only that spec's drafts; other specs' drafts stay in .lemmata/drafts/.
  * keepDrafts: promote none and only re-lock what is already locked (e.g. an edited config) while drafts stay pending.
  */
-export async function acceptDrafts(root: string, opts: { allowChanges: boolean; spec?: string; keepDrafts?: boolean }): Promise<CliResult> {
+export async function acceptDrafts(root: string, opts: AcceptOpts): Promise<CliResult> {
+  return accept(root, opts);
+}
+
+type AcceptOpts = { allowChanges: boolean; spec?: string; keepDrafts?: boolean };
+const PREVIEWED: CliResult = { exitCode: 0, summary: '' };
+
+/** preview: is given the plan instead of anything being written. */
+async function accept(root: string, opts: AcceptOpts, preview?: (plan: DraftPlan) => void): Promise<CliResult> {
+  const nothing = (): CliResult => {
+    preview!({ any: false, needs: [], notes: [], rules: [] });
+    return PREVIEWED;
+  };
   // Nothing to accept outside a project: without this, a run from the wrong folder (e.g. inside .lemmata/) wrote an
   // empty lock there and reported success.
   if (!(await exists(join(root, '.lemmata')))) {
@@ -627,11 +656,12 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
     lockedContracts = await Promise.all(contracts.map((c) => loadContract(root, c.specId, 'locked')));
     ruleFiles = await draftRuleFiles(root, only);
     if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0 && cases.length === 0 && references.length === 0 && links.length === 0) {
+      if (preview) return nothing();
       return fail(`lemmata: no drafts for spec "${only}" in .lemmata/drafts/ (give the specId written inside the draft, not a file name or path)`);
     }
   }
   if (drafts.length === 0 && evidence.length === 0 && contracts.length === 0 && supersedes.length === 0 && cases.length === 0 && references.length === 0 && links.length === 0) {
-    return relockOnly(root, opts.allowChanges);
+    return preview ? nothing() : relockOnly(root, opts.allowChanges);
   }
 
   // a rule of a suite that is not configured could never be run or graded: never approvable
@@ -914,6 +944,12 @@ export async function acceptDrafts(root: string, opts: { allowChanges: boolean; 
   });
   if (invalid.length > 0) {
     return fail(['lemmata: refusing to write rule sets that would not load:', ...invalid.map((c) => `  ${c}`)].join(NL));
+  }
+
+  if (preview) {
+    const needs = [...tampered.map((t) => `edited since lock: ${shownViolation(t)}`), ...needsApproval];
+    preview({ any: true, needs, notes: [...conformance.notes, ...markerNotes, ...contractNotes], rules: conformance.rules });
+    return PREVIEWED;
   }
 
   // Promote transactionally: any failure restores every file touched and keeps the drafts.

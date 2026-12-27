@@ -42,7 +42,8 @@ export async function collectSite(root: string, siteId: string, site: Site, inpu
 }
 
 function oneLine(s: string): string {
-  const line = s.replace(/\s+/g, ' ').trim();
+  // Control characters too: this ends up on a terminal.
+  const line = s.replace(/[\s\p{Cc}]+/gu, ' ').trim();
   return line.length > MAX_DETAIL ? `${line.slice(0, MAX_DETAIL - 1)}…` : line;
 }
 

@@ -6,7 +6,7 @@ import { createClaudeClient } from './llm/claude.js';
 import { CostMeter } from './llm/meter.js';
 import type { LlmClient } from './llm/types.js';
 import { runEvidence } from './evidence/command.js';
-import { runDraftTrial } from './evidence/trialDrafts.js';
+import { runTrial } from './trial.js';
 import { draftCases } from './conformance/draft.js';
 import { draftProofs } from './proof/draft.js';
 import { runInit } from './init/command.js';
@@ -210,13 +210,13 @@ program
 program
   .command('trial')
   .description(
-    'run the evidence drafts waiting for review (.lemmata/drafts/) against the current code and list each test that does not pass; no model call, the drafts are not changed',
+    'try the drafts waiting for review (.lemmata/drafts/): whether lock --accept would take them, what the implementation sites answer to drafted cases, and which drafted tests do not pass; no model call, nothing is locked or changed',
   )
-  .option('--spec <specId>', 'run the drafts of this spec only')
-  .option('--suite <name>', 'run the drafts of this suite (default: main)')
+  .option('--spec <specId>', 'try the drafts of this spec only')
+  .option('--suite <name>', 'run only the evidence drafts of this suite')
   .option('--root <dir>', 'repository root', '.')
   .action(async (o: { spec?: string; suite?: string; root: string }) =>
-    finish(await runDraftTrial(rootDir(o.root), {}, { spec: o.spec, suite: o.suite })),
+    finish(await runTrial(rootDir(o.root), { onProgress: (line) => void process.stderr.write(`${line}\n`) }, { spec: o.spec, suite: o.suite })),
   );
 
 async function initCmd(o: { spec?: string; expect?: string; root: string }): Promise<CliResult> {
