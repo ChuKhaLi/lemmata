@@ -70,6 +70,14 @@ describe('gradeConformance', () => {
     ]);
   });
 
+  it('counts per site what it was asked and what it got wrong, past the number of failures it lists', () => {
+    const many: CaseFile = { ...cases, probeInputs: Array.from({ length: 80 }, (_, i) => ({ id: `p${i}`, input: i, expect: 'accept' })) };
+    const lines = (outcome: string): Line[] => [...good.slice(0, 2), ...many.probeInputs!.map((p) => ({ case: p.id, outcome }))];
+    const g = grade({ cases: many, results: [res('api', lines('accept')), res('web', lines('reject'), {}, 'reported')] });
+    expect(g.tally).toEqual({ api: { asked: 82, wrong: 0 }, web: { asked: 82, wrong: 80 } });
+    expect(g.status.failures).toHaveLength(50);
+  });
+
   it('names the site and case an example is wrong at, with what each site returned', () => {
     const g = grade({ results: [res('api', good), res('web', replace(good, { case: 'e2', outcome: 'accept' }), {}, 'reported')] });
     expect(g.reasons).toEqual(['conformance-wrong:web:e2']);

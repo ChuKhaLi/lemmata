@@ -30,13 +30,12 @@ import { byPlace, cheatLine, META_WITNESS_LINE, renderMarkdown, renderSummary, s
 import { reliesOn } from './report/relies.js';
 import { loadRuleSets } from './rules/store.js';
 import { activeRules, isSuperseded, ruleKey, supersedeState, type SupersedeState } from './rules/supersede.js';
-import { collectSite, type SiteInput, type SiteResult } from './conformance/collect.js';
-import { applyConformance, gradeConformance, type ConformanceGrade } from './conformance/grade.js';
-import { ranAtMs } from './conformance/results.js';
-import { exampleOutcomes, freshInputs, lockedReference, meantToDiffer, measureStrength, openStatus, readReference } from './conformance/reference.js';
-import { noGenerated, type CaseFile } from './conformance/schema.js';
+import { applyConformance, type ConformanceGrade } from './conformance/grade.js';
+import { gradeSites } from './conformance/run.js';
+import { lockedReference, readReference } from './conformance/reference.js';
+import type { CaseFile } from './conformance/schema.js';
 import type { Program } from './reference/tree.js';
-import { casesHash, handedCases, loadCases } from './conformance/store.js';
+import { loadCases } from './conformance/store.js';
 
 export type CliResult = { exitCode: 0 | 1 | 2; summary: string };
 
@@ -455,20 +454,7 @@ async function planConformance(root: string, config: Config, sets: RuleSet[], st
   return plan;
 }
 
-const DAY_MS = 86_400_000;
-
-/** `conformance R-x api: ran in 3s` / `... ios: reported 2d ago` / `... web: error <detail>`. */
-function progressLine(ruleId: string, r: SiteResult, ms: number, now: number): string {
-  const what =
-    'problem' in r
-      ? `${r.problem} ${r.detail}`
-      : r.via === 'ran'
-        ? `ran in ${Math.round(ms / 1000)}s`
-        : `reported ${Math.max(0, Math.floor((now - ranAtMs(r.result)) / DAY_MS))}d ago`;
-  return `conformance ${ruleId} ${r.site}: ${what}`;
-}
-
-/** Each (rule, site) pair collected once, sites one after another (harnesses can be heavy), then graded per rule. */
+/** Each rule's sites collected and graded, one rule after another. */
 async function collectConformance(
   root: string,
   config: Config,
@@ -477,59 +463,10 @@ async function collectConformance(
   onProgress: ((line: string) => void) | undefined,
 ): Promise<Map<string, ConformanceGrade>> {
   const grades = new Map<string, ConformanceGrade>();
-  const conf = config.conformance;
-  if (!conf) return grades;
+  if (!config.conformance) return grades;
   for (const p of plan) {
-    const hash = p.cases === null ? null : casesHash(p.cases);
-    const results: SiteResult[] = [];
-    const running = p.siteIds.filter((id) => conf.sites[id]!.run !== undefined);
-    const differ = new Set(p.cases === null ? [] : meantToDiffer(p.cases));
-    const exempt = (id: string): boolean => p.cases !== null && noGenerated(p.cases, id) !== undefined;
-    const freshSites = running.filter((id) => !differ.has(id) && !exempt(id));
-    const fresh =
-      p.reference !== null && p.cases!.probes !== undefined && conf.freshInputs > 0 && running.length > 0
-        ? freshInputs(p.reference, p.cases!, freshSeed, freshSites.length > 0 ? conf.freshInputs : 0)
-        : null;
-    for (const id of p.siteIds) {
-      const site = conf.sites[id]!;
-      const start = Date.now();
-      // With no locked cases a harness has nothing to run; a reported result is still read and listed.
-      let cases: SiteInput['cases'];
-      if (p.cases !== null && hash !== null) {
-        const handed = handedCases(p.cases, freshSites.includes(id) ? fresh?.inputs : [], id);
-        cases = { bytes: handed.bytes, hash, handedHash: handed.hash };
-      }
-      const r = await collectSite(root, id, site, { ruleId: p.ruleId, ...(cases ? { cases } : {}) }, conf.timeoutSeconds * 1000);
-      onProgress?.(progressLine(p.ruleId, r, Date.now() - start, Date.now()));
-      results.push(r);
-    }
-    const grade = gradeConformance({
-      cases: p.cases,
-      casesHash: hash,
-      sites: conf.sites,
-      siteIds: p.siteIds,
-      results,
-      now: Date.now(),
-      maxReportAgeDays: conf.maxReportAgeDays,
-      ...(p.reference !== null ? { finer: exampleOutcomes(p.reference, p.cases!) } : {}),
-      ...(fresh ? { fresh: { inputs: fresh.inputs, sites: freshSites } } : {}),
-    });
-    // A `ran` result's file was a temp file, gone by now; a reported one is named so the reader can find it.
-    const reported = new Map(results.flatMap((r) => ('via' in r && r.via === 'reported' ? [[r.site, r.file] as const] : [])));
-    grade.status.sites = grade.status.sites.map((s) => {
-      const file = reported.get(s.site);
-      if (file === undefined) return s;
-      const rel = relative(root, file);
-      // A folder named ..ci inside the root is still inside it.
-      const outside = rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
-      return { ...s, file: outside ? file : posix(rel) };
-    });
-    if (p.reference !== null) grade.status.open = openStatus(p.reference, (await readReference(root, p.ruleId, 'locked')) ?? '', p.cases!, { sites: conf.sites, siteIds: p.siteIds });
-    if (p.reference !== null) grade.status.reference = measureStrength(p.reference, p.cases!, { sites: conf.sites, siteIds: p.siteIds });
-    // The line of an exempt site says itself that it gets none.
-    const differing = running.filter((id) => differ.has(id) && !exempt(id));
-    if (fresh && freshSites.length + differing.length > 0) grade.status.fresh = { seed: freshSeed, count: fresh.inputs.length, sites: freshSites, differ: differing, dropped: fresh.dropped };
-    grades.set(p.ruleId, grade);
+    const source = p.reference === null ? '' : ((await readReference(root, p.ruleId, 'locked')) ?? '');
+    grades.set(p.ruleId, await gradeSites(root, config.conformance, { ...p, source }, { freshSeed, ...(onProgress ? { onProgress } : {}) }));
   }
   return grades;
 }

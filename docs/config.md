@@ -733,6 +733,11 @@ outcome (the examples are the oracle), edit the draft, then `lemmata lock --acce
   reference function, the generated inputs show nothing there either, which the report also says. A proof (`L4`) still tries every generated
   input. A site that merely answers differently does not belong here.
 
+**Try it before you lock it.** `lemmata trial` runs drafted cases (and a drafted reference) at every `run` site and prints how many answers were
+right and which were not, fresh inputs included. It also takes all drafts through the checks of `lock --accept`, says why they would be refused or
+what will need `--allow-changes`, and writes nothing. A `report` site is named as not tried: its CI cannot have run cases
+that are not locked. One thing only `lock --accept` itself can find: new findings in modules that drafted evidence reaches for the first time.
+
 A case set needs at least one example, and every site of the rule must be reached by an example: probes only show that
 sites agree, which they may also do on the same mistake, so they never make a rule green alone. `lock --accept` refuses
 (and `--allow-changes` cannot approve) a case set whose rule is not locked or being accepted, is superseded, has no

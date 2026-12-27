@@ -16,6 +16,9 @@ const idsWith = async (dir: string, suffix: string): Promise<string[]> =>
 
 export const referenceDraftIds = (root: string): Promise<string[]> => idsWith(join(root, '.lemmata', 'drafts'), REFERENCE_SUFFIX);
 
+/** A rule whose cases or reference are drafted: its case set as it gets locked, and its reference. */
+export type PlannedRule = { ruleId: string; file: CaseFile; program: Program | null; source: string };
+
 export type ReferencePlan = {
   /** Why nothing may be locked; --allow-changes cannot approve these. */
   problems: string[];
@@ -25,6 +28,7 @@ export type ReferencePlan = {
   approvals: string[];
   /** One strength line per rule whose cases or reference this accept changes. */
   notes: string[];
+  rules: PlannedRule[];
 };
 
 export const disagreementLine = (d: Disagreement): string => {
@@ -46,7 +50,7 @@ export async function planReferences(
   drafts: { cases: { ruleId: string; file: CaseFile }[]; references: string[] },
   refusal: (ruleId: string) => string | null,
 ): Promise<ReferencePlan> {
-  const plan: ReferencePlan = { problems: [], writes: [], approvals: [], notes: [] };
+  const plan: ReferencePlan = { problems: [], writes: [], approvals: [], notes: [], rules: [] };
   const dir = join(root, '.lemmata', 'conformance');
   const drafted = new Map(drafts.cases.map((c) => [c.ruleId, c.file]));
   const touched = new Set([...drafted.keys(), ...drafts.references]);
@@ -120,6 +124,7 @@ async function planRule(root: string, config: Config, id: string, draft: { file:
     return;
   }
   const after = filled.file;
+  if (draft.touched) plan.rules.push({ ruleId: id, file: after, program, source: source ?? '' });
 
   // An exemption switches a check off, so it is named and never hides behind "cases changed".
   if (edited || canonicalJson(before?.probes?.notApplicable ?? {}) !== canonicalJson(base.probes?.notApplicable ?? {})) {

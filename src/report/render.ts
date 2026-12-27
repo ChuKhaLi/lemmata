@@ -125,7 +125,7 @@ const KEEP_IT = 'new input; add it as an example to keep it';
 
 const openText = (f: CaseFailure): string => (f.asks === undefined ? '' : ` (the spec leaves this open: ${cut(f.asks)})`);
 /** A failing sequence, told step by step up to where the first site went another way: what comes after follows from it. */
-function sequenceLines(f: CaseFailure, d: SequenceFailure): string[] {
+function sequenceLines(f: CaseFailure, d: SequenceFailure, show: (s: string) => string): string[] {
   const { start, steps } = f.input as Sequence;
   const broken = Object.entries(d.broken);
   const sites = Object.entries(f.bySite).filter(([s]) => !Object.hasOwn(d.broken, s));
@@ -136,14 +136,14 @@ function sequenceLines(f: CaseFailure, d: SequenceFailure): string[] {
     : d.step === null
       ? `only the end differs${d.end.join() === 'end' ? '' : ` (${cut(d.end.join(', '))})`}`
       : d.step >= steps.length ? `more answers than the ${steps.length} steps` : `differs at step ${d.step + 1} of ${steps.length}`;
-  const out = [`- ${esc(`${f.caseId}${openText(f)} — ${what} — start ${json(start)}`)}`];
+  const out = [`- ${show(`${f.caseId}${openText(f)} — ${what} — start ${json(start)}`)}`];
   if (differs) {
-    const line = (i: number, rest: string): string => `  ${i + 1}. ${esc(`${i < steps.length ? json(steps[i]) : '(no such step)'}${rest}`)}`;
+    const line = (i: number, rest: string): string => `  ${i + 1}. ${show(`${i < steps.length ? json(steps[i]) : '(no such step)'}${rest}`)}`;
     for (let i = 0; i < Math.min(d.step ?? steps.length, steps.length); i++) out.push(line(i, f.expected === undefined ? '' : ` — ${saidAt(f.expected, i)}`));
     if (d.step !== null) out.push(line(d.step, `${f.expected === undefined || d.step >= steps.length ? '' : ` — expected ${saidAt(f.expected, d.step)}`} — ${all((l) => saidAt(l, d.step!))}`));
-    else out.push(`  - ${esc(`end:${f.expected === undefined ? '' : ` expected ${json(endOf(f.expected))} —`} ${all((l) => json(endOf(l)))}`)}`);
+    else out.push(`  - ${show(`end:${f.expected === undefined ? '' : ` expected ${json(endOf(f.expected))} —`} ${all((l) => json(endOf(l)))}`)}`);
   }
-  return [...out, ...broken.map(([s, why]) => `  - ${esc(`${s}: ${cut(why)}`)}`), ...(f.fresh ? [`  (${KEEP_IT})`] : [])];
+  return [...out, ...broken.map(([s, why]) => `  - ${show(`${s}: ${cut(why)}`)}`), ...(f.fresh ? [`  (${KEEP_IT})`] : [])];
 }
 
 /** `Fresh inputs: 20 at api (seed 7); none at web, where an example says ...` */
@@ -152,6 +152,26 @@ function freshLine(f: FreshStatus): string {
   const none = f.differ.length > 0 ? [`none at ${f.differ.join(', ')}: an example says the rule differs there or does not apply`] : [];
   const dropped = f.dropped.length > 0 ? [`some inputs were left out: ${f.dropped[0]}`] : [];
   return `Fresh inputs: ${[...some, ...none, ...dropped].join('; ')}`;
+}
+
+/**
+ * The failing cases, one item each. show: how text gets onto the page (default: escaped for markdown). say: name the
+ * expected outcome as such, where no heading does.
+ */
+export function failureLines(failures: CaseFailure[], opts: { show?: (s: string) => string; say?: true } = {}): string[] {
+  const show = opts.show ?? esc;
+  const lines: string[] = [];
+  for (const f of failures.slice(0, MAX_CONFORMANCE_FAILURES)) {
+    if (f.sequence) {
+      lines.push(...sequenceLines(f, f.sequence, show));
+      continue;
+    }
+    const expected = opts.say && f.expected !== undefined ? 'expected ' : '';
+    const got = Object.entries(f.bySite).map(([site, line]) => `${site}: ${gotText(line)}`);
+    lines.push(`- ${show(`${f.caseId}${openText(f)} — ${json(f.input)} — ${expected}${expectedText(f.expected)} — ${got.join('; ')}${f.fresh ? ` (${KEEP_IT})` : ''}`)}`);
+  }
+  if (failures.length > MAX_CONFORMANCE_FAILURES) lines.push(`… and ${failures.length - MAX_CONFORMANCE_FAILURES} more failing cases`);
+  return lines;
 }
 
 function conformanceLines(c: ConformanceStatus): string[] {
@@ -166,15 +186,7 @@ function conformanceLines(c: ConformanceStatus): string[] {
   if (c.open && c.open.points > 0) lines.push('', esc(openLine(c.open)));
   if (c.fresh) lines.push('', esc(freshLine(c.fresh)));
   if (c.failures.length > 0) lines.push('');
-  for (const f of c.failures.slice(0, MAX_CONFORMANCE_FAILURES)) {
-    if (f.sequence) {
-      lines.push(...sequenceLines(f, f.sequence));
-      continue;
-    }
-    const got = Object.entries(f.bySite).map(([site, line]) => `${site}: ${gotText(line)}`);
-    lines.push(`- ${esc(`${f.caseId}${openText(f)} — ${json(f.input)} — ${expectedText(f.expected)} — ${got.join('; ')}${f.fresh ? ` (${KEEP_IT})` : ''}`)}`);
-  }
-  if (c.failures.length > MAX_CONFORMANCE_FAILURES) lines.push(`… and ${c.failures.length - MAX_CONFORMANCE_FAILURES} more failing cases`);
+  lines.push(...failureLines(c.failures));
   return lines;
 }
 
