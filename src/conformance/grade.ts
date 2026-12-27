@@ -31,8 +31,12 @@ export type FreshStatus = { seed: number; count: number; sites: string[]; differ
 export type ConformanceStatus = { sites: SiteState[]; failures: CaseFailure[]; conformanceOnly: boolean; reference?: Strength; fresh?: FreshStatus; open?: OpenStatus };
 /** Points the reference marks as open in the spec; tried: those with an input on which some site would show the other reading. */
 export type OpenStatus = { points: number; tried: number };
-/** What a site was asked, and how many of its answers were wrong or, for a probe without an outcome, unlike another site's. */
-export type SiteTally = { asked: number; wrong: number };
+/**
+ * asked, wrong: cases with an expected outcome. The rest are generated inputs without one, where sites can only be
+ * compared: alike or unlike the others that answered, unanswered (an error counts, also when every site errs), or alone,
+ * which no other answer was there to check.
+ */
+export type SiteTally = { asked: number; wrong: number; alike: number; unlike: number; unanswered: number; alone: number };
 /** tally: per site whose cases were checked; every case counts, also those the reasons and failures leave out. */
 export type ConformanceGrade = { reasons: string[]; status: Omit<ConformanceStatus, 'conformanceOnly'>; tally: Record<string, SiteTally> };
 
@@ -172,14 +176,7 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
   }
 
   const failing = new Set<string>();
-  const counts = new Map<string, SiteTally>([...checked.keys()].map((s) => [s, { asked: 0, wrong: 0 }]));
-  const tallied = (at: string[], wrongAt: Iterable<string>): void => {
-    for (const s of at) counts.get(s)!.asked++;
-    for (const s of new Set(wrongAt)) {
-      counts.get(s)!.wrong++;
-      failing.add(s);
-    }
-  };
+  const counts = new Map<string, SiteTally>([...checked.keys()].map((s) => [s, { asked: 0, wrong: 0, alike: 0, unlike: 0, unanswered: 0, alone: 0 }]));
   // Each site's lines by case id, built once: a rule may have up to a thousand probes and several sites.
   const linesBySite = new Map([...checked].map(([site, file]) => [site, new Map(file.results.map((l) => [l.case, l]))]));
   const lineOf = (site: string, caseId: string): Line | undefined => linesBySite.get(site)!.get(caseId);
@@ -217,9 +214,13 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       const same = (a: unknown, b: unknown): boolean => sameValue(a, b, tolerance);
       return !(cases.stepOutcomes ? sameSequence(line.value, value, [sites[site]?.outcomeMap], same) : same(line.value, value));
     });
-    tallied(at, wrongAt);
+    for (const site of at) counts.get(site)!.asked++;
     if (wrongAt.length === 0) continue;
-    for (const site of wrongAt) caseReasons.push(`conformance-${ex.fresh ? 'fresh' : 'wrong'}:${site}:${ex.id}`);
+    for (const site of wrongAt) {
+      caseReasons.push(`conformance-${ex.fresh ? 'fresh' : 'wrong'}:${site}:${ex.id}`);
+      failing.add(site);
+      counts.get(site)!.wrong++;
+    }
     const { expect } = ex;
     const broken = brokenAt(at, ex.id);
     const parted = cases.stepOutcomes && typeof expect === 'object' ? failureOf(wrongAt.filter((s) => !Object.hasOwn(broken, s)).map((s) => firstDifference(lineOf(s, ex.id)!.value, expect.value, [sites[s]?.outcomeMap], (a, b) => sameValue(a, b, expect.tolerance))), broken) : null;
@@ -238,11 +239,23 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
       if (why !== null) broken[s] = why;
       return why !== null;
     });
-    for (const site of missing) caseReasons.push(`conformance-wrong:${site}:${probe.id}`);
+    for (const site of missing) {
+      caseReasons.push(`conformance-wrong:${site}:${probe.id}`);
+      failing.add(site);
+    }
     const answered = at.filter((s) => !missing.includes(s)).sort();
-    const pair = firstDivergence(answered, (s) => lineOf(s, probe.id)!, sites, cases.stepOutcomes !== undefined);
-    if (pair !== undefined) caseReasons.push(`conformance-diverge:${pair[0]}/${pair[1]}:${probe.id}`);
-    tallied(at, [...missing, ...(pair ?? [])]);
+    const agree = agreement((s) => lineOf(s, probe.id)!, sites, cases.stepOutcomes !== undefined);
+    const pair = firstDivergence(answered, agree);
+    if (pair !== undefined) {
+      caseReasons.push(`conformance-diverge:${pair[0]}/${pair[1]}:${probe.id}`);
+      failing.add(pair[0]).add(pair[1]);
+    }
+    const spoke = answered.filter((s) => lineOf(s, probe.id)!.error === undefined);
+    for (const s of at) {
+      const others = spoke.filter((o) => o !== s);
+      const how = !spoke.includes(s) ? 'unanswered' : others.length === 0 ? 'alone' : others.every((o) => agree(...([s, o].sort() as [string, string]))) ? 'alike' : 'unlike';
+      counts.get(s)![how]++;
+    }
     if (missing.length > 0 || pair !== undefined) {
       const whole = at.filter((s) => !Object.hasOwn(broken, s));
       const pairs = whole.flatMap((x, i) => whole.slice(i + 1).map((y) => [x, y] as const));
@@ -271,8 +284,8 @@ export function gradeConformance(input: GradeConformanceInput): ConformanceGrade
  * `reject:*` to `reject` cannot say more) and values match as canonical JSON, or when both errored (messages differ by
  * stack).
  */
-function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record<string, Site>, sequences: boolean): [string, string] | undefined {
-  const agree = (a: string, b: string): boolean => {
+function agreement(line: (s: string) => Line, sites: Record<string, Site>, sequences: boolean): (a: string, b: string) => boolean {
+  return (a, b) => {
     const la = line(a);
     const lb = line(b);
     if (la.error !== undefined || lb.error !== undefined) return la.error !== undefined && lb.error !== undefined;
@@ -289,6 +302,9 @@ function firstDivergence(ids: string[], line: (s: string) => Line, sites: Record
     const [ma, mb] = [sites[a]?.outcomeMap, sites[b]?.outcomeMap];
     return sequences ? sameSequence(la.value, lb.value, [ma, mb], same) || sameSequence(la.value, lb.value, [mb, ma], same) : same(la.value, lb.value);
   };
+}
+
+function firstDivergence(ids: string[], agree: (a: string, b: string) => boolean): [string, string] | undefined {
   for (let i = 0; i < ids.length; i++) {
     for (let j = i + 1; j < ids.length; j++) if (!agree(ids[i]!, ids[j]!)) return [ids[i]!, ids[j]!];
   }

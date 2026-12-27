@@ -70,11 +70,24 @@ describe('gradeConformance', () => {
     ]);
   });
 
+  it('counts generated inputs without an expected outcome apart: alike, unlike another site, unanswered, or compared with nothing', () => {
+    const line = (outcome: string): Line[] => [...good.slice(0, 2), { case: 'p1', outcome }];
+    const crash: Line[] = [...good.slice(0, 2), { case: 'p1', error: 'boom' }];
+    const none = { asked: 2, wrong: 0, alike: 0, unlike: 0, unanswered: 0, alone: 0 };
+    const three = { ...sites, form: { label: 'Form', run: 'node form.js' } };
+    const at = (...r: [string, Line[]][]) => grade({ sites: three, siteIds: r.map(([s]) => s), results: r.map(([s, l]) => res(s, l)) }).tally;
+    expect(at(['api', line('accept')], ['web', line('accept')])).toEqual({ api: { ...none, alike: 1 }, web: { ...none, alike: 1 } });
+    expect(at(['api', line('accept')])).toEqual({ api: { ...none, alone: 1 } });
+    expect(at(['api', crash], ['web', crash])).toEqual({ api: { ...none, unanswered: 1 }, web: { ...none, unanswered: 1 } });
+    // every site that disagrees with another, not only the first pair the reasons name
+    expect(at(['api', line('accept')], ['form', line('reject')], ['web', line('reject:too-long')])).toEqual({ api: { ...none, unlike: 1 }, form: { ...none, unlike: 1 }, web: { ...none, unlike: 1 } });
+  });
+
   it('counts per site what it was asked and what it got wrong, past the number of failures it lists', () => {
     const many: CaseFile = { ...cases, probeInputs: Array.from({ length: 80 }, (_, i) => ({ id: `p${i}`, input: i, expect: 'accept' })) };
     const lines = (outcome: string): Line[] => [...good.slice(0, 2), ...many.probeInputs!.map((p) => ({ case: p.id, outcome }))];
     const g = grade({ cases: many, results: [res('api', lines('accept')), res('web', lines('reject'), {}, 'reported')] });
-    expect(g.tally).toEqual({ api: { asked: 82, wrong: 0 }, web: { asked: 82, wrong: 80 } });
+    expect(g.tally).toMatchObject({ api: { asked: 82, wrong: 0 }, web: { asked: 82, wrong: 80 } });
     expect(g.status.failures).toHaveLength(50);
   });
 

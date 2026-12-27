@@ -1,7 +1,9 @@
 import { randomInt } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadConfig, type Config } from './config.js';
+import type { SiteTally } from './conformance/grade.js';
 import { gradeSites, NOT_TRIED } from './conformance/run.js';
 import type { TrialRunner } from './evidence/trial.js';
 import { runDraftTrial } from './evidence/trialDrafts.js';
@@ -21,13 +23,14 @@ export type TrialDeps = { runner?: TrialRunner; onProgress?: (line: string) => v
  */
 export async function runTrial(root: string, deps: TrialDeps, opts: { spec?: string; suite?: string }): Promise<CliResult> {
   if (opts.suite !== undefined) return runDraftTrial(root, deps, opts);
+  if (!existsSync(join(root, '.lemmata'))) return { exitCode: 2, summary: `lemmata: no .lemmata/ folder in ${root}: run from the repository root (or pass --root)${NL}` };
   try {
     const config = await loadConfig(root);
     const spec = opts.spec === undefined ? {} : { spec: opts.spec };
     const plan = await previewDrafts(root, spec);
     const withEvidence = await suitesWithEvidence(root, config, opts.spec);
     const evidence = withEvidence.some((s) => s.name === MAIN_SUITE);
-    if (!('refusal' in plan) && !plan.any && withEvidence.length === 0) {
+    if (!('refusal' in plan) && !plan.any) {
       return opts.spec === undefined
         ? { exitCode: 0, summary: `lemmata trial: no drafts to try (.lemmata/drafts/ is empty)${NL}` }
         : { exitCode: 2, summary: `lemmata: no drafts for spec "${opts.spec}" in .lemmata/drafts/ (give the specId written inside the draft, not a file name or path)${NL}` };
@@ -43,6 +46,8 @@ export async function runTrial(root: string, deps: TrialDeps, opts: { spec?: str
       const sites = await trySites(root, config, plan, deps);
       lines.push(...sites.lines);
       bad = sites.bad;
+      lines.push(...plan.links.map((id) => `${id}: the drafted link to the code is not tried here; verify proves it`));
+      if (plan.evidence) lines.push('new findings in modules that the drafted tests are the first to reach show only at lock --accept');
     }
     lines.push(...withEvidence.filter((s) => s.name !== MAIN_SUITE).map((s) => `evidence drafts of suite ${s.name} not run here${s.trial ? `; run them with --suite ${s.name}` : ': review them by reading them'}`));
     const head: CliResult = { exitCode: bad ? 1 : 0, summary: lines.join(NL) + NL };
@@ -68,6 +73,17 @@ async function suitesWithEvidence(root: string, config: Config, spec: string | u
   return out;
 }
 
+/** Generated inputs without an expected outcome show no answer to be right: at most that sites agree. */
+function comparedText(t: SiteTally): string {
+  const parts = [
+    [t.alike, 'answered like the other sites'],
+    [t.unlike, 'unlike another site'],
+    [t.unanswered, 'not answered'],
+    [t.alone, 'compared with nothing'],
+  ].flatMap(([n, what]) => (n === 0 ? [] : [`${n} ${what}`]));
+  return parts.length === 0 ? '' : `; generated inputs, no expected outcome: ${parts.join(', ')}`;
+}
+
 async function trySites(root: string, config: Config, plan: DraftPlan, deps: TrialDeps): Promise<{ lines: string[]; bad: boolean }> {
   const lines: string[] = [];
   let bad = false;
@@ -85,16 +101,18 @@ async function trySites(root: string, config: Config, plan: DraftPlan, deps: Tri
       { ruleId: r.ruleId, siteIds, cases: r.file, reference: r.program, source: r.source },
       { freshSeed, skipReported: true, ...(deps.onProgress ? { onProgress: deps.onProgress } : {}) },
     );
-    const skipped = new Set(grade.status.sites.filter((s) => s.detail === NOT_TRIED).map((s) => s.site));
+    const skipped = new Set(siteIds.filter((id) => conf.sites[id]!.run === undefined));
     lines.push(`${r.ruleId}:`);
     for (const s of grade.status.sites) {
-      const t = grade.tally[s.site];
+      const t = Object.hasOwn(grade.tally, s.site) ? grade.tally[s.site] : undefined;
       if (skipped.has(s.site)) lines.push(`  ${s.site}: ${NOT_TRIED}`);
       else if (t === undefined) lines.push(`  ${s.site}: ${s.state}${s.detail === undefined ? '' : ` (${plain(s.detail)})`}`);
-      else lines.push(`  ${s.site}: ${t.asked - t.wrong} of ${t.asked} answers right${s.noGenerated === undefined ? '' : ` (examples only: ${s.noGenerated})`}`);
+      else lines.push(`  ${s.site}: ${t.asked - t.wrong} of ${t.asked} answers right${comparedText(t)}${s.noGenerated === undefined ? '' : ` (examples only: ${s.noGenerated})`}`);
     }
     if (skipped.size === siteIds.length) lines.push('  no site was run: nothing here shows that the code keeps the rule');
     lines.push(...indent(failureLines(grade.status.failures, { show: plain, say: true })));
+    // `verify` lets sites agree on an error; before a lock, a harness that cannot take an input is worth a look.
+    if (Object.values(grade.tally).some((t) => t.unanswered > 0)) bad = true;
     if (grade.reasons.some((x) => ![...skipped].some((s) => x === `conformance-missing:${s}`))) bad = true;
   }
   return { lines, bad };

@@ -57,10 +57,11 @@ export async function gradeSites(
       const handed = handedCases(p.cases, freshSites.includes(id) ? fresh?.inputs : [], id);
       cases = { bytes: handed.bytes, hash, handedHash: handed.hash };
     }
-    const r: SiteResult = opts.skipReported && site.run === undefined
+    const skip = opts.skipReported === true && site.run === undefined;
+    const r: SiteResult = skip
       ? { site: id, problem: 'missing', detail: NOT_TRIED }
       : await collectSite(root, id, site, { ruleId: p.ruleId, ...(cases ? { cases } : {}) }, conf.timeoutSeconds * 1000);
-    if (!('problem' in r && r.detail === NOT_TRIED)) opts.onProgress?.(progressLine(p.ruleId, r, Date.now() - start, Date.now()));
+    if (!skip) opts.onProgress?.(progressLine(p.ruleId, r, Date.now() - start, Date.now()));
     results.push(r);
   }
   const grade = gradeConformance({
