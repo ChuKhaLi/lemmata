@@ -91,6 +91,15 @@ describe('previewDrafts', () => {
     expect(accept.summary).toContain('web-evidence/limit/helpers/a.ts (added)');
   });
 
+  it('a drafted helper alone does not make a tsconfig matter, as for the accept', async () => {
+    repo.put('.lemmata/config.yaml', `evidenceDir: evidence\n${configYaml()}`);
+    repo.put('tsconfig.json', '{ "compilerOptions": { "strict": ');
+    repo.draft('evidence/limit/helpers/a.ts', 'export const a = 1;\n');
+    const p = await previewDrafts(repo.root, {});
+    expect((await acceptDrafts(repo.root, { allowChanges: true })).exitCode).toBe(0);
+    expect(p).not.toHaveProperty('refusal');
+  });
+
   it('with no drafts there is nothing to preview, and an edited locked file is not re-locked', async () => {
     expect((await acceptDrafts(repo.root, { allowChanges: false })).exitCode).toBe(0);
     const before = tree(repo.root);

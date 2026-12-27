@@ -618,7 +618,7 @@ async function planLock(root: string, opts: LockChanges) {
 
 /**
  * What `lockAccept` would refuse without allowChanges, for the files as they are now; nothing is written. drafted: the
- * suites with evidence about to be promoted; one whose tsconfig does not load throws here, as it would in `lockAccept`.
+ * suites with tests about to be promoted; one whose tsconfig does not load throws here, as it would in `lockAccept`.
  */
 export async function lockNeeds(root: string, opts: LockChanges & { drafted: ReadonlySet<string> }): Promise<string[]> {
   const { config, unguarded } = await planLock(root, opts);
