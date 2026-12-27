@@ -1,16 +1,13 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { readTsconfig } from './tsconfig.js';
 
 const posix = (p: string): string => p.split(path.sep).join('/');
 
 export function loadOptions(root: string, tsconfig: string | null = null): ts.CompilerOptions {
-  const cfg = path.join(root, tsconfig ?? 'tsconfig.json');
-  if (!existsSync(cfg)) return {};
-  const read = ts.readConfigFile(cfg, ts.sys.readFile);
-  if (read.error) return {};
-  // Relative include/paths/baseUrl resolve against the config's own directory.
-  return ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(cfg), undefined, cfg).options;
+  const cfg = tsconfig ?? 'tsconfig.json';
+  return existsSync(path.join(root, cfg)) ? readTsconfig(root, cfg).options : {};
 }
 
 /** Transitive relative imports of the test files, repo-relative posix, minus evidence/tests/decls. */

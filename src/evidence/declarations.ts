@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { readTsconfig } from './tsconfig.js';
 import { isRepoRelativePosixPath } from './contract.js';
 
 export type DeclarationFailure = { file: string; reason: string };
@@ -18,9 +19,7 @@ function compilerOptions(root: string, tsconfig: string): ts.CompilerOptions {
     skipLibCheck: true,
   };
   if (existsSync(configPath)) {
-    const read = ts.readConfigFile(configPath, ts.sys.readFile);
-    if (read.error) throw new Error(`Cannot read ${configPath}: ${msg(read.error)}`);
-    const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(configPath), undefined, configPath);
+    const parsed = readTsconfig(root, tsconfig);
     // TS18003 (no inputs found) is irrelevant: root names are passed explicitly.
     const errors = parsed.errors.filter((e) => e.code !== 18003);
     if (errors.length > 0) throw new Error(`Invalid ${configPath}: ${msg(errors[0]!)}`);
