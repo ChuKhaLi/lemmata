@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { acceptDrafts } from '../src/lock/draft.js';
 import { runTrial } from '../src/trial.js';
@@ -92,6 +93,52 @@ describe('lemmata trial on rule, case and reference drafts', () => {
     const r = await trial();
     expect(r.exitCode).toBe(1);
     expect(r.summary).toContain('(probe)');
+  });
+
+  describe('without a reference', () => {
+    beforeEach(() => removeDir(`${repo.root}/.lemmata/drafts/${LIMIT}.reference.ts`));
+
+    it('generated inputs that nothing checks are never called right', async () => {
+      repo.put('.lemmata/config.yaml', configYaml({ only: 'api, ios' }));
+      repo.put('harness/api.mjs', harness('api', '[1, 50].includes(guests)'));
+      const r = await trial();
+      expect(r.summary).toMatch(/api: 4 of 4 answers right; .*20 compared with nothing/);
+    });
+
+    it('sites that fail alike on generated inputs do not pass', async () => {
+      for (const s of ['api', 'form']) {
+        repo.put(`harness/${s}.mjs`, harness(s, 'guests >= 1 && guests <= 50').replace("outcome: accepts(c.input.guests) ? 'accept' : 'reject'", "...(c.id.startsWith('p') ? { error: 'boom' } : { outcome: accepts(c.input.guests) ? 'accept' : 'reject' })"));
+      }
+      const r = await trial();
+      expect(r.summary).toMatch(/api: 4 of 4 answers right; .*20 not answered/);
+      expect(r.exitCode).toBe(1);
+    });
+  });
+
+  it('a harness that says it was not tried has failed', async () => {
+    repo.put('harness/form.mjs', "console.error('not tried: its own CI reports the result'); process.exit(1);\n");
+    const r = await trial();
+    expect(r.exitCode).toBe(1);
+    expect(r.summary).toMatch(/form: error/);
+  });
+
+  it('a site named like a member of every object', async () => {
+    repo.put('.lemmata/config.yaml', configYaml().replace('    form:', '    constructor:').replace('api, form', 'api, constructor').replace('harness/form.mjs', 'harness/none.mjs'));
+    const r = await trial();
+    expect(r.exitCode).toBe(1);
+    expect(r.summary).toMatch(/constructor: error/);
+  });
+
+  it('outside a project: exit 2', async () => {
+    await removeDir(`${repo.root}/.lemmata`);
+    expect((await trial()).exitCode).toBe(2);
+  });
+
+  it('empty evidence folders are no drafts', async () => {
+    expect((await acceptDrafts(repo.root, { allowChanges: false })).exitCode).toBe(0);
+    mkdirSync(`${repo.root}/.lemmata/drafts/evidence/limit`, { recursive: true });
+    expect((await trial()).summary).toContain('no drafts to try');
+    expect((await trial({ spec: 'limit' })).exitCode).toBe(2);
   });
 
   it('--spec: only that spec, also when it has no evidence; an unknown one is exit 2', async () => {

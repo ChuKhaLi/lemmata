@@ -25,6 +25,7 @@ import type { Level, Rule, RuleSet } from './rules/schema.js';
 import { listSuites, MAIN_SUITE, suiteOfPath, suiteOfRule, type Suite } from './suites.js';
 import { emptyRun, gradeSuites } from './verify/suites.js';
 import { fold, scanReach } from './verify/reach.js';
+import { reachableImports } from './evidence/imports.js';
 import { prepareFailed, runAllPrepares } from './verify/prepare.js';
 import { byPlace, cheatLine, META_WITNESS_LINE, renderMarkdown, renderSummary, suiteWitnessLine } from './report/render.js';
 import { reliesOn } from './report/relies.js';
@@ -522,99 +523,117 @@ function refusalReasons(kinds: ReadonlySet<RefusalKind>): string {
   return `${parts.slice(0, -1).join(', ')}, or ${parts[parts.length - 1]}`;
 }
 
+type LockChanges = { approved?: ReadonlySet<string>; strict?: boolean };
+
+/** The lock as it would be written, and every change since the prior one that needs approval. */
+async function planLock(root: string, opts: LockChanges) {
+  const config = await loadConfig(root);
+  const lock = await computeLock(root, config);
+  const prior = await readLock(root);
+  const old = prior?.files ?? {};
+  const unguarded: string[] = [];
+  const hit = new Set<string>();
+  const kinds = new Set<RefusalKind>();
+  const suiteOf = unguardedSuiteOf(root, config);
+  for (const [path, hash] of Object.entries(lock.files)) {
+    if (opts.approved?.has(path)) continue;
+    const change = !Object.hasOwn(old, path) ? 'added' : old[path] !== hash ? 'modified' : null;
+    const suite = change ? suiteOf(path) : null;
+    if (change && suite) {
+      unguarded.push(`${path} (${change})`);
+      kinds.add('suite');
+      hit.add(suite);
+    } else if (change && prior && (opts.strict || path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
+      // A hand edit to a locked rules or contract file can narrow a scope or lower a target_level unseen; with
+      // strict, so can an edit to config (mutationThreshold), evidence or protected setup.
+      unguarded.push(`${path} (${change})`);
+      kinds.add(isRulesOrContract(path) ? 'hand' : 'locked');
+    }
+  }
+  // Deleting a locked rules or contract file by hand silently drops its rules or scopes (strict: any locked file).
+  for (const path of Object.keys(old)) {
+    if (!Object.hasOwn(lock.files, path) && !opts.approved?.has(path) && (opts.strict || path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
+      unguarded.push(`${path} (removed)`);
+      kinds.add(isRulesOrContract(path) ? 'hand' : 'locked');
+    }
+  }
+  // A changed test target record re-points what ng test loads; a first lock has no record to compare.
+  if (prior && !opts.approved?.has('angular.json')) {
+    for (const { suite, violation } of testTargetViolations(prior, lock)) {
+      unguarded.push(`${violation.path} (${violation.change})`);
+      kinds.add('suite');
+      hit.add(suite);
+    }
+  }
+  // A renamed package re-scopes the Symbol.for keys reached modules may use; recording a name into a prior lock
+  // that had none is approved the same way. A first lock (no prior) records it freely.
+  if (prior) {
+    for (const v of packageNameViolations(prior, lock, config)) {
+      if (opts.approved?.has(v.path)) continue;
+      unguarded.push(`${v.path} (${v.change})`);
+      kinds.add('package');
+      if (v.path === 'package.json') {
+        for (const s of listSuites(config)) if (config.suites?.[s.name]?.runner === 'angular') hit.add(s.name);
+      } else {
+        const owner = listSuites(config).find((s) => s.root !== null && `${s.root}/package.json` === v.path);
+        // a vitest suite runs under the runtime import guard: listed, but no reminder
+        if (owner && config.suites?.[owner.name]?.runner === 'angular') hit.add(owner.name);
+      }
+    }
+  }
+  // A changed evidence.allowBuiltins changes which Node builtins reached modules may load: approved the same way.
+  if (prior && !opts.approved?.has('.lemmata/config.yaml')) {
+    const widened = allowBuiltinsViolation(prior, lock);
+    if (widened) {
+      unguarded.push(`${widened.path} (${widened.change})`);
+      kinds.add('builtins');
+    }
+    // A changed evidence.permissions changes what the processes running evidence may do: approved the same way.
+    const perms = permissionsViolation(prior, lock);
+    if (perms) {
+      unguarded.push(`${perms.path} (${perms.change})`);
+      kinds.add('builtins');
+    }
+  }
+  // Reached-module findings (the evidence as it is now, promoted drafts included) against the approved baseline.
+  // A first lock records them all and lists them; after it, a new or changed one needs approval. `approved` paths
+  // never exempt a finding; baseline entries no longer found drop out of the new baseline.
+  // Only findings a baseline can hold are listed: one without an approvable code or a source line stays a cheat at
+  // verify whatever is approved here (each fingerprintable finding matches the baseline built from all of them).
+  const { reachedFindings } = await scanReach(root, config);
+  const baseline = toBaseline(reachedFindings);
+  const approvable = matchFindings(reachedFindings, baseline).approved;
+  const firstLock: string[] = [];
+  if (prior) {
+    for (const c of matchFindings(approvable, prior.approvedFindings ?? []).fresh.sort(byPlace)) {
+      unguarded.push(findingLine(c));
+      kinds.add('findings');
+    }
+  } else {
+    firstLock.push(...approvable.sort(byPlace).map(findingLine));
+  }
+  lock.approvedFindings = baseline;
+  return { config, lock, unguarded, hit, kinds, firstLock };
+}
+
+/**
+ * What `lockAccept` would refuse without allowChanges, for the files as they are now; nothing is written. drafted: the
+ * suites with evidence about to be promoted; one whose tsconfig does not load throws here, as it would in `lockAccept`.
+ */
+export async function lockNeeds(root: string, opts: LockChanges & { drafted: ReadonlySet<string> }): Promise<string[]> {
+  const { config, unguarded } = await planLock(root, opts);
+  for (const s of listSuites(config)) if (opts.drafted.has(s.name)) reachableImports(root, [], s.tsconfig);
+  return unguarded;
+}
+
 /**
  * Hash and write lock.json. Without allowChanges it refuses edits since the prior lock that could weaken checking unseen;
  * strict (a re-lock with nothing promoted) refuses an edit to any locked file, config, evidence and protected setup
  * included. `approved`: paths the caller already had approved.
  */
-export async function lockAccept(root: string, opts: { allowChanges?: boolean; approved?: ReadonlySet<string>; strict?: boolean } = {}): Promise<CliResult> {
+export async function lockAccept(root: string, opts: LockChanges & { allowChanges?: boolean } = {}): Promise<CliResult> {
   try {
-    const config = await loadConfig(root);
-    const lock = await computeLock(root, config);
-    const prior = await readLock(root);
-    const old = prior?.files ?? {};
-    const unguarded: string[] = [];
-    const hit = new Set<string>();
-    const kinds = new Set<RefusalKind>();
-    const suiteOf = unguardedSuiteOf(root, config);
-    for (const [path, hash] of Object.entries(lock.files)) {
-      if (opts.approved?.has(path)) continue;
-      const change = !Object.hasOwn(old, path) ? 'added' : old[path] !== hash ? 'modified' : null;
-      const suite = change ? suiteOf(path) : null;
-      if (change && suite) {
-        unguarded.push(`${path} (${change})`);
-        kinds.add('suite');
-        hit.add(suite);
-      } else if (change && prior && (opts.strict || path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
-        // A hand edit to a locked rules or contract file can narrow a scope or lower a target_level unseen; with
-        // strict, so can an edit to config (mutationThreshold), evidence or protected setup.
-        unguarded.push(`${path} (${change})`);
-        kinds.add(isRulesOrContract(path) ? 'hand' : 'locked');
-      }
-    }
-    // Deleting a locked rules or contract file by hand silently drops its rules or scopes (strict: any locked file).
-    for (const path of Object.keys(old)) {
-      if (!Object.hasOwn(lock.files, path) && !opts.approved?.has(path) && (opts.strict || path.startsWith('.lemmata/rules/') || path.startsWith('.lemmata/contracts/'))) {
-        unguarded.push(`${path} (removed)`);
-        kinds.add(isRulesOrContract(path) ? 'hand' : 'locked');
-      }
-    }
-    // A changed test target record re-points what ng test loads; a first lock has no record to compare.
-    if (prior && !opts.approved?.has('angular.json')) {
-      for (const { suite, violation } of testTargetViolations(prior, lock)) {
-        unguarded.push(`${violation.path} (${violation.change})`);
-        kinds.add('suite');
-        hit.add(suite);
-      }
-    }
-    // A renamed package re-scopes the Symbol.for keys reached modules may use; recording a name into a prior lock
-    // that had none is approved the same way. A first lock (no prior) records it freely.
-    if (prior) {
-      for (const v of packageNameViolations(prior, lock, config)) {
-        if (opts.approved?.has(v.path)) continue;
-        unguarded.push(`${v.path} (${v.change})`);
-        kinds.add('package');
-        if (v.path === 'package.json') {
-          for (const s of listSuites(config)) if (config.suites?.[s.name]?.runner === 'angular') hit.add(s.name);
-        } else {
-          const owner = listSuites(config).find((s) => s.root !== null && `${s.root}/package.json` === v.path);
-          // a vitest suite runs under the runtime import guard: listed, but no reminder
-          if (owner && config.suites?.[owner.name]?.runner === 'angular') hit.add(owner.name);
-        }
-      }
-    }
-    // A changed evidence.allowBuiltins changes which Node builtins reached modules may load: approved the same way.
-    if (prior && !opts.approved?.has('.lemmata/config.yaml')) {
-      const widened = allowBuiltinsViolation(prior, lock);
-      if (widened) {
-        unguarded.push(`${widened.path} (${widened.change})`);
-        kinds.add('builtins');
-      }
-      // A changed evidence.permissions changes what the processes running evidence may do: approved the same way.
-      const perms = permissionsViolation(prior, lock);
-      if (perms) {
-        unguarded.push(`${perms.path} (${perms.change})`);
-        kinds.add('builtins');
-      }
-    }
-    // Reached-module findings (the evidence as it is now, promoted drafts included) against the approved baseline.
-    // A first lock records them all and lists them; after it, a new or changed one needs approval. `approved` paths
-    // never exempt a finding; baseline entries no longer found drop out of the new baseline.
-    // Only findings a baseline can hold are listed: one without an approvable code or a source line stays a cheat at
-    // verify whatever is approved here (each fingerprintable finding matches the baseline built from all of them).
-    const { reachedFindings } = await scanReach(root, config);
-    const baseline = toBaseline(reachedFindings);
-    const approvable = matchFindings(reachedFindings, baseline).approved;
-    const firstLock: string[] = [];
-    if (prior) {
-      for (const c of matchFindings(approvable, prior.approvedFindings ?? []).fresh.sort(byPlace)) {
-        unguarded.push(findingLine(c));
-        kinds.add('findings');
-      }
-    } else {
-      firstLock.push(...approvable.sort(byPlace).map(findingLine));
-    }
-    lock.approvedFindings = baseline;
+    const { config, lock, unguarded, hit, kinds, firstLock } = await planLock(root, opts);
     const reminders = listSuites(config)
       .filter((s) => hit.has(s.name))
       .map((s) => unguardedReminder(s.name));

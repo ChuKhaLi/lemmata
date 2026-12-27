@@ -25,7 +25,7 @@ import { renderSupersedeSection } from '../supersede/review.js';
 import { loadSupersedesDrafts, saveSupersedesDraft, supersedesDraftPath, supersedesReviewPath } from '../supersede/store.js';
 import { rulePrefix } from '../specs/superpowers.js';
 import type { SpecAdapter, SpecDoc } from '../specs/types.js';
-import { lockAccept, unguardedReminder, unguardedSuiteOf, type CliResult } from '../verify.js';
+import { lockAccept, lockNeeds, unguardedReminder, unguardedSuiteOf, type CliResult } from '../verify.js';
 import { hashFile } from './hash.js';
 import { checkLock, readLock, type LockViolation } from './lock.js';
 
@@ -574,14 +574,15 @@ const referenceRefusal = (plan: ReferencePlan): string =>
 
 /**
  * What `lock --accept` would do with the drafts. refusal: what it says when it takes them on no terms. any: whether there
- * are drafts at all. needs: what it asks --allow-changes for. rules: the case sets as they would be locked.
+ * are drafts at all. needs: what it asks --allow-changes for. rules: the case sets as they would be locked. evidence: there
+ * are evidence drafts. links: rules whose link to the code is drafted.
  */
-export type DraftPlan = { any: boolean; needs: string[]; notes: string[]; rules: PlannedRule[] };
+export type DraftPlan = { any: boolean; needs: string[]; notes: string[]; rules: PlannedRule[]; evidence: boolean; links: string[] };
 export type DraftPreview = { refusal: string } | DraftPlan;
 
 /**
  * Takes the drafts through every check of an accept, up to where it would write; nothing is written. Only findings in
- * modules the promoted tests newly reach stay unknown: they are looked for once the files are in place.
+ * modules the drafted tests are the first to reach stay unknown: they are looked for once the files are in place.
  */
 export async function previewDrafts(root: string, opts: { spec?: string }): Promise<DraftPreview> {
   const seen: DraftPlan[] = [];
@@ -603,7 +604,7 @@ const PREVIEWED: CliResult = { exitCode: 0, summary: '' };
 /** preview: is given the plan instead of anything being written. */
 async function accept(root: string, opts: AcceptOpts, preview?: (plan: DraftPlan) => void): Promise<CliResult> {
   const nothing = (): CliResult => {
-    preview!({ any: false, needs: [], notes: [], rules: [] });
+    preview!({ any: false, needs: [], notes: [], rules: [], evidence: false, links: [] });
     return PREVIEWED;
   };
   // Nothing to accept outside a project: without this, a run from the wrong folder (e.g. inside .lemmata/) wrote an
@@ -946,9 +947,16 @@ async function accept(root: string, opts: AcceptOpts, preview?: (plan: DraftPlan
     return fail(['lemmata: refusing to write rule sets that would not load:', ...invalid.map((c) => `  ${c}`)].join(NL));
   }
 
+  const approved = new Set([...creating, ...relockedPaths, ...tampered.map((t) => t.path)]);
   if (preview) {
-    const needs = [...tampered.map((t) => `edited since lock: ${shownViolation(t)}`), ...needsApproval];
-    preview({ any: true, needs, notes: [...conformance.notes, ...markerNotes, ...contractNotes], rules: conformance.rules });
+    let atLock: string[];
+    try {
+      atLock = await lockNeeds(root, { approved, drafted: new Set(evidence.map((f) => f.suite)) });
+    } catch (e) {
+      return fail(`lemmata: ${(e as Error).message}`);
+    }
+    const needs = [...tampered.map((t) => `edited since lock: ${shownViolation(t)}`), ...needsApproval, ...atLock];
+    preview({ any: true, needs, notes: [...conformance.notes, ...markerNotes, ...contractNotes], rules: conformance.rules, evidence: evidence.length > 0, links });
     return PREVIEWED;
   }
 
@@ -997,7 +1005,7 @@ async function accept(root: string, opts: AcceptOpts, preview?: (plan: DraftPlan
       await writeFile(join(root, x.rel), x.text, 'utf8');
     }
     // promoted drafts and approved edits are listed here; anything else unguarded still needs the flag
-    locked2 = await lockAccept(root, { allowChanges: opts.allowChanges, approved: new Set([...creating, ...relockedPaths, ...tampered.map((t) => t.path)]) });
+    locked2 = await lockAccept(root, { allowChanges: opts.allowChanges, approved });
   } catch (e) {
     return rollback(`lemmata: ${(e as Error).message}`);
   }
@@ -1041,9 +1049,9 @@ async function accept(root: string, opts: AcceptOpts, preview?: (plan: DraftPlan
   const unguarded = suites.filter((s) => unguardedSuites.has(s.name)).map((s) => unguardedReminder(s.name));
   const accepted = [...parts, ...unguarded].map((p) => p + NL).join('');
   const approvedLines = [...tampered.map((t) => `edited since lock: ${shownViolation(t)}`), ...approvals];
-  const approved =
+  const approvedText =
     approvedLines.length > 0 ? `Changes approved:${NL}${approvedLines.map((c) => `  ${c}${NL}`).join('')}` : '';
   const noted = [...markerNotes, ...contractNotes].map((n) => `${n}${NL}`).join('');
   const l3 = fastCheckWarning(root, drafts.flatMap((d) => d.rules));
-  return { exitCode: 0, summary: accepted + approved + noted + (l3 ? l3 + NL : '') + locked2.summary };
+  return { exitCode: 0, summary: accepted + approvedText + noted + (l3 ? l3 + NL : '') + locked2.summary };
 }
